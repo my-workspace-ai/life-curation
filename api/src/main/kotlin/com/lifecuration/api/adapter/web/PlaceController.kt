@@ -14,9 +14,9 @@ class PlaceController(
     private val analyzePlaceUseCase: AnalyzePlaceUseCase,
 ) {
     @PostMapping("/analyze")
-    fun analyze(@RequestBody request: AnalyzeRequest): ResponseEntity<Place> {
-        val result = analyzePlaceUseCase.analyze(request.youtubeUrl)
-        return ResponseEntity.ok(result)
+    fun analyze(@RequestBody request: AnalyzeRequest): ResponseEntity<List<Place>> {
+        val results = analyzePlaceUseCase.analyze(request.youtubeUrl)
+        return ResponseEntity.ok(results)
     }
 }
 

@@ -105,42 +105,46 @@ def _clean_vtt(vtt: str) -> str:
     return " ".join(deduped)
 
 
-def parse_with_claude(info: dict) -> dict:
-    """Claude API로 맛집/장소 정보 파싱"""
+def parse_with_claude(info: dict) -> list:
+    """Claude API로 맛집/장소 정보 파싱 — 복수 장소 배열로 반환"""
     client = anthropic.Anthropic()
 
-    subtitle_section = f"자막:\n{info['subtitle']}" if info["subtitle"] else "자막: 없음 (자막이 없는 영상입니다)"
+    subtitle_section = f"자막:\n{info['subtitle']}" if info["subtitle"] else "자막: 없음"
 
-    prompt = f"""다음은 YouTube 영상 정보입니다. 이 영상에서 소개된 맛집 또는 장소 정보를 추출해주세요.
+    prompt = f"""다음은 YouTube 영상 정보입니다. 영상에서 소개된 맛집/장소를 추출해주세요.
 
+[영상 정보]
 제목: {info['title']}
 설명: {info['description']}
 {subtitle_section}
 
-아래 JSON 형식으로만 답변하세요. JSON 외 다른 텍스트는 포함하지 마세요.
-정보를 알 수 없는 필드는 null로 표시하세요.
+[추출 규칙]
+1. 특정 상호명이 언급된 경우 → 각 장소를 개별 객체로 분리해 배열로 반환
+2. 상호명을 알 수 없어도 지역/분위기 정보가 있으면 → 해당 정보로 1개 이상의 객체를 반환
+3. 음악/뷰티/게임 등 맛집·장소와 전혀 무관한 영상 → 빈 배열 [] 반환
 
-{{
-  "place_name": "맛집/장소 이름",
-  "address": "주소",
-  "category": "한식/카페/이탈리안/일식/데이트 등",
-  "recommended_menu": ["추천 메뉴1", "추천 메뉴2"],
-  "mood": "분위기 키워드 (예: 감성, 오션뷰, 조용한)",
-  "thumbnail_url": "{info['thumbnail_url']}"
-}}"""
+[필드 규칙]
+- place_name: 직접 언급된 상호명. 없으면 null
+- address: 구/동/역 단위로 최대한 구체적으로. 없으면 null
+- category: 한식/일식/중식/양식/카페/디저트/술집/패스트푸드 중 추론해서 작성. 전혀 알 수 없으면 null
+- recommended_menu: 언급된 메뉴만. 없으면 빈 배열
+- mood: 분위기·특징 키워드 2~4개를 콤마로 구분한 하나의 문자열 (예: "데이트, 분위기 좋은, 가성비") — 배열 금지
+- thumbnail_url: "{info['thumbnail_url']}" 고정
+
+JSON 배열만 반환하고 다른 텍스트는 포함하지 마세요."""
 
     message = client.messages.create(
         model="claude-sonnet-4-6",
-        max_tokens=1024,
+        max_tokens=2048,
         messages=[{"role": "user", "content": prompt}],
     )
 
     response_text = message.content[0].text.strip()
 
-    # JSON 블록 추출 (마크다운 코드블록 포함 대응)
-    json_match = re.search(r"\{[\s\S]*\}", response_text)
+    # JSON 배열 추출 (마크다운 코드블록 포함 대응)
+    json_match = re.search(r"\[[\s\S]*\]", response_text)
     if not json_match:
-        raise ValueError(f"Claude 응답에서 JSON을 찾을 수 없음: {response_text}")
+        raise ValueError(f"Claude 응답에서 JSON 배열을 찾을 수 없음: {response_text}")
 
     return json.loads(json_match.group())
 
@@ -154,8 +158,8 @@ def main():
 
     try:
         info = extract_youtube_info(url)
-        result = parse_with_claude(info)
-        print(json.dumps(result, ensure_ascii=False, indent=2))
+        results = parse_with_claude(info)
+        print(json.dumps(results, ensure_ascii=False, indent=2))
     except Exception as e:
         print(json.dumps({"error": str(e)}, ensure_ascii=False))
         sys.exit(1)

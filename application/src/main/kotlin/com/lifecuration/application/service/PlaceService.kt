@@ -11,10 +11,10 @@ class PlaceService(
     private val youtubeAnalyzerPort: YoutubeAnalyzerPort,
 ) : AnalyzePlaceUseCase {
 
-    override fun analyze(youtubeUrl: String): Place {
+    override fun analyze(youtubeUrl: String): List<Place> {
         logger.debug { "YouTube URL 분석 시작: $youtubeUrl" }
-        val result = youtubeAnalyzerPort.analyze(youtubeUrl)
-        logger.debug { "파싱 결과: $result" }
-        return result
+        val results = youtubeAnalyzerPort.analyze(youtubeUrl)
+        results.forEachIndexed { i, place -> logger.debug { "파싱 결과 [${i + 1}/${results.size}]: $place" } }
+        return results
     }
 }
