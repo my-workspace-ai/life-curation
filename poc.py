@@ -13,6 +13,9 @@ import tempfile
 import os
 import re
 
+# yt-dlp가 PATH에 없는 경우(pip3 사용자 설치)를 대비해 모듈 방식으로 호출
+YTDLP_CMD = [sys.executable, "-m", "yt_dlp"]
+
 import anthropic
 
 
@@ -22,7 +25,7 @@ def extract_youtube_info(url: str) -> dict:
         # 메타데이터 추출
         meta_result = subprocess.run(
             [
-                "yt-dlp",
+                *YTDLP_CMD,
                 "--skip-download",
                 "--write-info-json",
                 "--no-warnings",
@@ -45,7 +48,7 @@ def extract_youtube_info(url: str) -> dict:
         for lang in ["ko", "en"]:
             sub_result = subprocess.run(
                 [
-                    "yt-dlp",
+                    *YTDLP_CMD,
                     "--skip-download",
                     "--write-auto-subs",
                     "--sub-lang", lang,
