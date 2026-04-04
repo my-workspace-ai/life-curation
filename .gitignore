@@ -1,7 +1,7 @@
 # Gradle
-api/.gradle/
-api/build/
-!api/gradle/wrapper/gradle-wrapper.jar
+.gradle/
+**/build/
+!gradle/wrapper/gradle-wrapper.jar
 
 # IntelliJ IDEA
 .idea/

@@ -9,6 +9,7 @@ spring:
     hibernate:
       ddl-auto: create-drop
     show-sql: false
+    open-in-view: false
   jackson:
     property-naming-strategy: SNAKE_CASE
 
