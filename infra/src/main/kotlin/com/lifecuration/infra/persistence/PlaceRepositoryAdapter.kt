@@ -12,11 +12,11 @@ class PlaceRepositoryAdapter(
     override fun save(place: Place): Place =
         placeJdbcRepository.save(PlaceEntity.from(place)).toDomain()
 
-    override fun findAll(): List<Place> =
-        placeJdbcRepository.findAll().map { it.toDomain() }
+    override fun findAllByUserId(userId: Long): List<Place> =
+        placeJdbcRepository.findAllByUserId(userId).map { it.toDomain() }
 
-    override fun findById(id: Long): Place? =
-        placeJdbcRepository.findById(id).orElse(null)?.toDomain()
+    override fun findByIdAndUserId(id: Long, userId: Long): Place? =
+        placeJdbcRepository.findByIdAndUserId(id, userId).orElse(null)?.toDomain()
 
     override fun deleteById(id: Long) =
         placeJdbcRepository.deleteById(id)

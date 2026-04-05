@@ -9,6 +9,7 @@ import java.time.LocalDateTime
 @Table("place")
 data class PlaceEntity(
     @Id @Column("id") val id: Long? = null,
+    @Column("user_id") val userId: Long?,
     @Column("place_name") val placeName: String?,
     @Column("address") val address: String?,
     @Column("category") val category: String?,
@@ -19,6 +20,7 @@ data class PlaceEntity(
 ) {
     fun toDomain() = Place(
         id = id,
+        userId = userId,
         placeName = placeName,
         address = address,
         category = category,
@@ -29,6 +31,7 @@ data class PlaceEntity(
 
     companion object {
         fun from(place: Place) = PlaceEntity(
+            userId = place.userId,
             placeName = place.placeName,
             address = place.address,
             category = place.category,

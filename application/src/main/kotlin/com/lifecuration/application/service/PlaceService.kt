@@ -29,10 +29,11 @@ class PlaceService(
     }
 
     override fun getByUserId(userId: Long): List<Place> =
-        placeRepositoryPort.findAll()
+        placeRepositoryPort.findAllByUserId(userId)
 
     override fun delete(id: Long, userId: Long) {
-        placeRepositoryPort.findById(id) ?: throw NoSuchElementException("장소를 찾을 수 없습니다.")
+        placeRepositoryPort.findByIdAndUserId(id, userId)
+            ?: throw NoSuchElementException("장소를 찾을 수 없거나 권한이 없습니다.")
         placeRepositoryPort.deleteById(id)
     }
 }
