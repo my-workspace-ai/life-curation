@@ -8,17 +8,34 @@ YouTube URL → Spring API → Python 스크립트 → Claude API 파싱 → JSO
 ### 사전 요건
 - Java 21+
 - Python 3.9+
-- `ANTHROPIC_API_KEY` 환경변수 설정
+- Node.js 18+
 
-### Python 환경
+### 1. 환경변수 설정 (필수)
+`.env.example`을 참고하여 아래 환경변수를 설정합니다.
+
+```bash
+export ANTHROPIC_API_KEY=sk-ant-...   # Anthropic Console에서 발급
+```
+
+> ⚠️ `ANTHROPIC_API_KEY` 미설정 시 Spring Boot 시작이 실패합니다.
+
+### 2. Python 환경
 ```bash
 pip install -r requirements.txt
 ```
 
-### Spring Boot 실행
+### 3. Spring Boot 실행
 ```bash
 cd api
 ./gradlew bootRun
+```
+
+### 4. Next.js 실행
+```bash
+cd frontend
+cp .env.local.example .env.local   # 최초 1회
+npm install
+npm run dev
 ```
 
 ### API 호출 테스트
