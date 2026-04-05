@@ -10,7 +10,7 @@ private val logger = KotlinLogging.logger {}
 @Component
 class EnvValidationConfig : ApplicationRunner {
 
-    private val required = listOf("ANTHROPIC_API_KEY")
+    private val required = listOf("ANTHROPIC_API_KEY", "KAKAO_CLIENT_ID", "KAKAO_CLIENT_SECRET")
 
     override fun run(args: ApplicationArguments) {
         val missing = required.filter { System.getenv(it).isNullOrBlank() }
