@@ -36,3 +36,53 @@ curl -X POST http://localhost:8080/api/places/analyze \
 - `poc.py`는 자막이 있는 YouTube 영상만 지원 (Whisper STT 미포함)
 - DB 저장 없음 (H2 스키마만 세팅)
 - `app.python-script-path`는 `api/` 기준 상대경로 (`../poc.py`)
+
+## 개발 컨벤션
+
+### 브랜치 전략
+모든 작업은 아래 순서를 따릅니다:
+
+1. **GitHub 이슈 생성** — 작업 내용과 체크리스트 작성
+2. **Feature 브랜치 생성** — `feature/{이슈번호}-{작업-설명}` 형식
+   ```bash
+   git checkout -b feature/1-frontend-env-setup
+   ```
+3. **작업 진행 및 커밋** — 작은 단위로 커밋
+4. **PR 생성** — 이슈 번호 연결 (`Closes #1`)
+5. **Merge** — PR 리뷰 후 main 브랜치에 병합
+
+### 브랜치 네이밍
+```
+feature/{이슈번호}-{작업-설명}   # 새 기능
+fix/{이슈번호}-{작업-설명}       # 버그 수정
+chore/{이슈번호}-{작업-설명}     # 설정/도구 변경
+```
+
+### 커밋 메시지
+티켓 번호를 prefix로 반드시 기입합니다.
+
+```
+#1 feat: 프론트엔드 초기 환경 설정
+#2 fix: API 연동 오류 수정
+#1 chore: ESLint 설정 추가
+```
+
+형식: `#{이슈번호} {type}: {설명}`
+
+| type | 용도 |
+|------|------|
+| `feat` | 새 기능 |
+| `fix` | 버그 수정 |
+| `chore` | 설정, 도구, 의존성 변경 |
+| `docs` | 문서 작업 |
+| `refactor` | 기능 변경 없는 코드 정리 |
+| `style` | 포맷, 린트 등 코드 스타일 |
+
+### PR Merge 전략
+**Squash and Merge** 를 사용합니다.
+
+- 브랜치의 여러 커밋을 하나로 합쳐 main 브랜치 히스토리를 깔끔하게 유지
+- Squash 커밋 메시지 형식: `#{이슈번호} {작업 요약} (#{PR번호})`
+  ```
+  #1 프론트엔드 개발 환경 초기 설정 (#2)
+  ```
