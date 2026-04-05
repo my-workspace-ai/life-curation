@@ -1,9 +1,9 @@
-package com.lifecuration.api
+package com.lifecuration
 
 import org.springframework.boot.autoconfigure.SpringBootApplication
 import org.springframework.boot.runApplication
 
-@SpringBootApplication(scanBasePackages = ["com.lifecuration"])
+@SpringBootApplication
 class LifeCurationApplication
 
 fun main(args: Array<String>) {

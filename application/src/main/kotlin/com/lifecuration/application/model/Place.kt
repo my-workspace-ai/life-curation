@@ -1,6 +1,7 @@
 package com.lifecuration.application.model
 
 data class Place(
+    val id: Long? = null,
     val placeName: String?,
     val address: String?,
     val category: String?,
