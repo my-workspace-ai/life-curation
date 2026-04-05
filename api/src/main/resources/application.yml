@@ -10,6 +10,8 @@ spring:
 
 app:
   python-script-path: ../poc.py
+  cors:
+    allowed-origins: http://localhost:3000
 
 logging:
   level:
