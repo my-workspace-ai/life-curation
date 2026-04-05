@@ -42,10 +42,7 @@ export default function PlaceCard({ place }: Props) {
       {menus.length > 0 && menus[0] && (
         <div className="mt-3 flex flex-wrap gap-1.5">
           {menus.map((menu, i) => (
-            <span
-              key={i}
-              className="rounded-full bg-gray-100 px-3 py-1 text-xs text-gray-600"
-            >
+            <span key={i} className="rounded-full bg-gray-100 px-3 py-1 text-xs text-gray-600">
               {menu}
             </span>
           ))}
