@@ -48,8 +48,8 @@ curl -X POST http://localhost:8080/api/places/analyze \
    git checkout -b feature/1-frontend-env-setup
    ```
 3. **작업 진행 및 커밋** — 작은 단위로 커밋
-4. **PR 생성** — 이슈 번호 연결 (`Closes #1`)
-5. **Merge** — PR 리뷰 후 main 브랜치에 병합
+4. **PR 생성** — body에 `Closes #N` 반드시 포함 (merge 시 이슈 자동 close)
+5. **Squash Merge** — main 브랜치에 병합, 이슈 자동 Done 처리
 
 ### 브랜치 네이밍
 ```
@@ -86,3 +86,13 @@ chore/{이슈번호}-{작업-설명}     # 설정/도구 변경
   ```
   #1 프론트엔드 개발 환경 초기 설정 (#2)
   ```
+
+### 이슈 자동 close
+PR body에 `Closes #N` 키워드를 포함하면 Squash Merge 시 연결된 이슈가 자동으로 **Done(closed)** 상태로 변경됩니다.
+
+```markdown
+Closes #5        # 단일 이슈
+Closes #5, #6    # 복수 이슈
+```
+
+> GitHub 지원 키워드: `Closes`, `Fixes`, `Resolves` (대소문자 무관)
