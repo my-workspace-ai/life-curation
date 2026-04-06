@@ -6,7 +6,7 @@ import { useEffect, useState } from 'react';
 
 const CATEGORIES = ['전체', '카페', '음식점', '맛집', '관광지', '숙소', '쇼핑'];
 
-export default function MyPlaceList() {
+export default function MyPlaceList({ onSaveCountChange }: { onSaveCountChange?: () => void }) {
   const [places, setPlaces] = useState<Place[]>([]);
   const [filter, setFilter] = useState('전체');
   const [loading, setLoading] = useState(true);
@@ -24,6 +24,7 @@ export default function MyPlaceList() {
     try {
       await deletePlace(id);
       setPlaces((prev) => prev.filter((p) => p.id !== id));
+      onSaveCountChange?.();
     } finally {
       setDeletingId(null);
     }
