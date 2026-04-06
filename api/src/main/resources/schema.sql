@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE TABLE IF NOT EXISTS user_plan (
     id           BIGINT AUTO_INCREMENT PRIMARY KEY,
     user_id      BIGINT NOT NULL UNIQUE,
-    plan         VARCHAR(20) NOT NULL DEFAULT 'free',  -- free | premium | admin
+    plan         VARCHAR(20) NOT NULL DEFAULT 'free',  -- free(기본) | premium(결제·유료) | admin(무제한·무료)
     started_at   TIMESTAMP,
     expires_at   TIMESTAMP,
     created_at   TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
