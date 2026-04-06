@@ -2,6 +2,8 @@ package com.lifecuration.api.auth
 
 import com.fasterxml.jackson.annotation.JsonProperty
 import com.lifecuration.application.model.User
+import com.lifecuration.application.model.UserPlan
+import com.lifecuration.application.port.UserPlanRepositoryPort
 import com.lifecuration.application.port.UserRepositoryPort
 import io.github.oshai.kotlinlogging.KotlinLogging
 import org.springframework.beans.factory.annotation.Value
@@ -18,6 +20,7 @@ private val logger = KotlinLogging.logger {}
 @Service
 class KakaoOAuthService(
     private val userRepositoryPort: UserRepositoryPort,
+    private val userPlanRepositoryPort: UserPlanRepositoryPort,
     private val restTemplate: RestTemplate,
     @Value("\${app.kakao.client-id}") private val clientId: String,
     @Value("\${app.kakao.client-secret}") private val clientSecret: String,
@@ -65,7 +68,7 @@ class KakaoOAuthService(
         val kakaoId = kakaoUser.id.toString()
         return userRepositoryPort.findByKakaoId(kakaoId) ?: run {
             logger.info { "신규 유저 가입: kakaoId=$kakaoId" }
-            userRepositoryPort.save(
+            val newUser = userRepositoryPort.save(
                 User(
                     id = 0,
                     kakaoId = kakaoId,
@@ -74,6 +77,9 @@ class KakaoOAuthService(
                     profileImage = kakaoUser.kakaoAccount?.profile?.profileImageUrl,
                 )
             )
+            userPlanRepositoryPort.save(UserPlan(userId = newUser.id, plan = "free"))
+            logger.info { "신규 유저 user_plan 생성: userId=${newUser.id}, plan=free" }
+            newUser
         }
     }
 
