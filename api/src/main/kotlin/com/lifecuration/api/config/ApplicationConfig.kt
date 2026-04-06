@@ -1,6 +1,7 @@
 package com.lifecuration.api.config
 
 import com.lifecuration.application.port.PlaceRepositoryPort
+import com.lifecuration.application.port.UserPlanRepositoryPort
 import com.lifecuration.application.port.YoutubeAnalyzerPort
 import com.lifecuration.application.service.PlaceService
 import com.lifecuration.application.usecase.AnalyzePlaceUseCase
@@ -21,7 +22,8 @@ class ApplicationConfig {
     fun placeService(
         youtubeAnalyzerPort: YoutubeAnalyzerPort,
         placeRepositoryPort: PlaceRepositoryPort,
-    ): PlaceService = PlaceService(youtubeAnalyzerPort, placeRepositoryPort)
+        userPlanRepositoryPort: UserPlanRepositoryPort,
+    ): PlaceService = PlaceService(youtubeAnalyzerPort, placeRepositoryPort, userPlanRepositoryPort)
 
     @Bean
     fun analyzePlaceUseCase(placeService: PlaceService): AnalyzePlaceUseCase = placeService

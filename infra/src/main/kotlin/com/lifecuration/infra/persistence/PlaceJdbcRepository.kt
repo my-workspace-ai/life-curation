@@ -6,6 +6,7 @@ import java.util.Optional
 
 @Repository
 interface PlaceJdbcRepository : JdbcRepository<PlaceEntity, Long> {
+    fun countByUserId(userId: Long): Int
     fun findAllByUserId(userId: Long): List<PlaceEntity>
     fun findByIdAndUserId(id: Long, userId: Long): Optional<PlaceEntity>
 }
