@@ -1,7 +1,20 @@
+'use client';
+
 import Link from 'next/link';
 import MyPlaceList from '@/components/MyPlaceList';
+import PlanCard from '@/components/PlanCard';
+import { getMyPlan, PlanInfo } from '@/lib/userApi';
+import { useEffect, useState } from 'react';
 
 export default function MyPlacesPage() {
+  const [plan, setPlan] = useState<PlanInfo | null>(null);
+
+  useEffect(() => {
+    getMyPlan()
+      .then(setPlan)
+      .catch(() => null);
+  }, []);
+
   return (
     <main className="min-h-screen bg-gray-50">
       <div className="mx-auto max-w-2xl px-4 py-10">
@@ -14,7 +27,14 @@ export default function MyPlacesPage() {
             + YouTube 추가
           </Link>
         </div>
-        <MyPlaceList />
+        {plan && <PlanCard plan={plan} />}
+        <MyPlaceList
+          onSaveCountChange={() =>
+            getMyPlan()
+              .then(setPlan)
+              .catch(() => null)
+          }
+        />
       </div>
     </main>
   );

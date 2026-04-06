@@ -2,9 +2,11 @@
 
 import { analyzePlaces, savePlaces } from '@/lib/placeApi';
 import { Place } from '@/types/place';
+import axios from 'axios';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import PlaceCard from './PlaceCard';
+import UpgradeModal from './UpgradeModal';
 
 export default function AnalyzeForm() {
   const router = useRouter();
@@ -14,6 +16,7 @@ export default function AnalyzeForm() {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [showUpgradeModal, setShowUpgradeModal] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -56,8 +59,12 @@ export default function AnalyzeForm() {
     try {
       await savePlaces(toSave);
       router.push('/my-places');
-    } catch {
-      setError('저장에 실패했습니다. 다시 시도해주세요.');
+    } catch (err) {
+      if (axios.isAxiosError(err) && err.response?.status === 403) {
+        setShowUpgradeModal(true);
+      } else {
+        setError('저장에 실패했습니다. 다시 시도해주세요.');
+      }
     } finally {
       setSaving(false);
     }
@@ -65,6 +72,7 @@ export default function AnalyzeForm() {
 
   return (
     <div className="w-full max-w-2xl mx-auto">
+      {showUpgradeModal && <UpgradeModal onClose={() => setShowUpgradeModal(false)} />}
       <form onSubmit={handleSubmit} className="flex flex-col gap-3">
         <label htmlFor="youtube-url" className="text-sm font-medium text-gray-700">
           YouTube URL
