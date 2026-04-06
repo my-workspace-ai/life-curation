@@ -18,6 +18,15 @@ CREATE TABLE IF NOT EXISTS user_plan (
     FOREIGN KEY (user_id) REFERENCES users(id)
 );
 
+CREATE TABLE IF NOT EXISTS admin_audit_log (
+    id           BIGINT AUTO_INCREMENT PRIMARY KEY,
+    target_id    BIGINT NOT NULL,        -- 변경 대상 유저
+    action       VARCHAR(50) NOT NULL,   -- PLAN_CHANGE
+    before_value VARCHAR(50),
+    after_value  VARCHAR(50),
+    created_at   TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS place (
     id               BIGINT AUTO_INCREMENT PRIMARY KEY,
     user_id          BIGINT,

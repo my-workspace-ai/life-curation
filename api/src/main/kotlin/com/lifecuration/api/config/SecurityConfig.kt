@@ -19,6 +19,7 @@ class SecurityConfig(private val jwtFilter: JwtFilter) {
             .authorizeHttpRequests {
                 it.requestMatchers(
                     "/api/auth/**",
+                    "/api/admin/**",
                     "/h2-console/**",
                 ).permitAll()
                 it.anyRequest().authenticated()
