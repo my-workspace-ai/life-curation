@@ -38,6 +38,14 @@ npm install
 npm run dev
 ```
 
+### 5. Admin 툴 실행 (내부 전용, 로컬호스트만 접근 가능)
+```bash
+cd admin
+cp .env.local.example .env.local   # 최초 1회
+npm install
+npm run dev   # http://localhost:3001
+```
+
 ### API 호출 테스트
 ```bash
 curl -X POST http://localhost:8080/api/places/analyze \
