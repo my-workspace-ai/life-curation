@@ -12,6 +12,9 @@ class PlaceRepositoryAdapter(
     override fun save(place: Place): Place =
         placeJdbcRepository.save(PlaceEntity.from(place)).toDomain()
 
+    override fun countByUserId(userId: Long): Int =
+        placeJdbcRepository.countByUserId(userId)
+
     override fun findAllByUserId(userId: Long): List<Place> =
         placeJdbcRepository.findAllByUserId(userId).map { it.toDomain() }
 

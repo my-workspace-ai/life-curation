@@ -1,11 +1,16 @@
 package com.lifecuration.api.adapter.web
 
+import com.lifecuration.application.exception.PlanLimitExceededException
 import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.ExceptionHandler
 import org.springframework.web.bind.annotation.RestControllerAdvice
 
 @RestControllerAdvice
 class GlobalExceptionHandler {
+
+    @ExceptionHandler(PlanLimitExceededException::class)
+    fun handlePlanLimit(e: PlanLimitExceededException): ResponseEntity<ErrorResponse> =
+        ResponseEntity.status(403).body(ErrorResponse(e.message ?: "저장 한도를 초과했습니다."))
 
     @ExceptionHandler(NoSuchElementException::class)
     fun handleNotFound(e: NoSuchElementException): ResponseEntity<ErrorResponse> =

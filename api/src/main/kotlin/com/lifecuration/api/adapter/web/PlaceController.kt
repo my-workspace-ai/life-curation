@@ -35,7 +35,7 @@ class PlaceController(
         @AuthenticationPrincipal userId: Long,
     ): ResponseEntity<List<Place>> {
         val placesWithOwner = request.places.map { it.copy(userId = userId) }
-        val saved = savePlaceUseCase.save(placesWithOwner)
+        val saved = savePlaceUseCase.save(userId, placesWithOwner)
         return ResponseEntity.ok(saved)
     }
 
