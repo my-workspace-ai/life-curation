@@ -2,8 +2,14 @@ package com.lifecuration.api.adapter.web
 
 import com.lifecuration.application.model.Place
 import com.lifecuration.application.usecase.AnalyzePlaceUseCase
+import com.lifecuration.application.usecase.DeletePlaceUseCase
+import com.lifecuration.application.usecase.GetPlacesUseCase
 import com.lifecuration.application.usecase.SavePlaceUseCase
 import org.springframework.http.ResponseEntity
+import org.springframework.security.core.annotation.AuthenticationPrincipal
+import org.springframework.web.bind.annotation.DeleteMapping
+import org.springframework.web.bind.annotation.GetMapping
+import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestMapping
@@ -14,6 +20,8 @@ import org.springframework.web.bind.annotation.RestController
 class PlaceController(
     private val analyzePlaceUseCase: AnalyzePlaceUseCase,
     private val savePlaceUseCase: SavePlaceUseCase,
+    private val getPlacesUseCase: GetPlacesUseCase,
+    private val deletePlaceUseCase: DeletePlaceUseCase,
 ) {
     @PostMapping("/analyze")
     fun analyze(@RequestBody request: AnalyzeRequest): ResponseEntity<List<Place>> {
@@ -22,9 +30,27 @@ class PlaceController(
     }
 
     @PostMapping
-    fun save(@RequestBody request: SaveRequest): ResponseEntity<List<Place>> {
+    fun save(
+        @RequestBody request: SaveRequest,
+        @AuthenticationPrincipal userId: Long,
+    ): ResponseEntity<List<Place>> {
         val saved = savePlaceUseCase.save(request.places)
         return ResponseEntity.ok(saved)
+    }
+
+    @GetMapping
+    fun getMyPlaces(@AuthenticationPrincipal userId: Long): ResponseEntity<List<Place>> {
+        val places = getPlacesUseCase.getByUserId(userId)
+        return ResponseEntity.ok(places)
+    }
+
+    @DeleteMapping("/{id}")
+    fun delete(
+        @PathVariable id: Long,
+        @AuthenticationPrincipal userId: Long,
+    ): ResponseEntity<Unit> {
+        deletePlaceUseCase.delete(id, userId)
+        return ResponseEntity.noContent().build()
     }
 }
 

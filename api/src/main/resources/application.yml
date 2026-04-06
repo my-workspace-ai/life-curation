@@ -10,6 +10,15 @@ spring:
 
 app:
   python-script-path: ../poc.py
+  cors:
+    allowed-origins: http://localhost:3000
+  jwt:
+    secret: ${JWT_SECRET:local-dev-secret-key-must-be-at-least-32-chars}
+    expiration-ms: 86400000  # 24시간
+  kakao:
+    client-id: ${KAKAO_CLIENT_ID:}
+    client-secret: ${KAKAO_CLIENT_SECRET:}
+    redirect-uri: ${KAKAO_REDIRECT_URI:http://localhost:8080/api/auth/kakao/callback}
 
 logging:
   level:
