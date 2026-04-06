@@ -7,6 +7,17 @@ CREATE TABLE IF NOT EXISTS users (
     created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS user_plan (
+    id           BIGINT AUTO_INCREMENT PRIMARY KEY,
+    user_id      BIGINT NOT NULL UNIQUE,
+    plan         VARCHAR(20) NOT NULL DEFAULT 'free',  -- free | premium | admin
+    started_at   TIMESTAMP,
+    expires_at   TIMESTAMP,
+    created_at   TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at   TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id)
+);
+
 CREATE TABLE IF NOT EXISTS place (
     id               BIGINT AUTO_INCREMENT PRIMARY KEY,
     user_id          BIGINT,
