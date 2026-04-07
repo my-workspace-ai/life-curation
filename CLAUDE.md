@@ -26,8 +26,7 @@ pip install -r requirements.txt
 
 ### 3. Spring Boot 실행
 ```bash
-cd api
-./gradlew bootRun
+./gradlew :application:bootRun
 ```
 
 ### 4. Next.js 실행
@@ -55,12 +54,14 @@ curl -X POST http://localhost:8080/api/places/analyze \
 
 ## 구조
 - `poc.py` — Python 파싱 스크립트 (Lambda 로컬 대체)
-- `api/` — Spring Boot 프로젝트
+- `application/` — Spring Boot 진입점 (웹 레이어, 인증, 설정)
+- `business/` — 핵심 비즈니스 로직 (도메인, 포트, 서비스, 유즈케이스)
+- `infra/` — 영속성, 외부 API 어댑터
 
 ## 주의사항
 - `poc.py`는 자막이 있는 YouTube 영상만 지원 (Whisper STT 미포함)
 - DB 저장 없음 (H2 스키마만 세팅)
-- `app.python-script-path`는 `api/` 기준 상대경로 (`../poc.py`)
+- `app.python-script-path`는 `application/` 기준 상대경로 (`../poc.py`)
 
 ## 개발 컨벤션
 

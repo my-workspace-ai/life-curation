@@ -20,9 +20,9 @@ YouTube URL을 입력하면 영상 자막을 분석하여 언급된 장소 정�
 life-curation/
 ├── frontend/          # 제품 앱 (Next.js, :3000)
 ├── admin/             # 어드민 툴 (Next.js, :3001) - 내부 전용
-├── api/               # Spring Boot API 서버 (:8080)
-├── application/       # 도메인 / 유스케이스 (멀티모듈)
-├── infra/             # DB, 외부 API 어댑터 (멀티모듈)
+├── application/       # Spring Boot 진입점 — 웹 레이어, 인증, 설정 (:8080)
+├── business/          # 핵심 비즈니스 로직 — 도메인, 포트, 서비스, 유즈케이스
+├── infra/             # DB, 외부 API 어댑터 (영속성)
 ├── poc.py             # YouTube 자막 파싱 스크립트
 └── requirements.txt   # Python 의존성
 ```
@@ -53,8 +53,7 @@ pip install -r requirements.txt
 ### 3. Backend (Spring Boot)
 
 ```bash
-cd api
-./gradlew bootRun
+./gradlew :application:bootRun
 ```
 
 ### 4. Frontend (제품)
@@ -85,7 +84,7 @@ curl -X POST http://localhost:8080/api/places/analyze \
 
 ## 환경변수
 
-### Backend (`api/`)
+### Backend (`application/`)
 
 | 변수명 | 설명 | 필수 |
 |--------|------|------|
@@ -123,7 +122,7 @@ curl -X POST http://localhost:8080/api/places/analyze \
 
 - `poc.py`는 자막이 있는 YouTube 영상만 지원 (Whisper STT 미포함)
 - Admin 툴(`localhost:3001`)은 외부에 노출되지 않는 내부 전용 툴
-- `app.python-script-path`는 `api/` 기준 상대경로 (`../poc.py`)
+- `app.python-script-path`는 `application/` 기준 상대경로 (`../poc.py`)
 
 ## 개발 컨벤션
 
