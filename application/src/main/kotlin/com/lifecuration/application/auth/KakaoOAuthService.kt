@@ -1,6 +1,7 @@
 package com.lifecuration.application.auth
 
 import com.fasterxml.jackson.annotation.JsonProperty
+import com.github.f4b6a3.uuid.UuidCreator
 import com.lifecuration.business.model.User
 import com.lifecuration.business.model.UserPlan
 import com.lifecuration.business.port.UserPlanRepositoryPort
@@ -68,16 +69,17 @@ class KakaoOAuthService(
         val kakaoId = kakaoUser.id.toString()
         return userRepositoryPort.findByKakaoId(kakaoId) ?: run {
             logger.info { "신규 유저 가입: kakaoId=$kakaoId" }
+            val userId = UuidCreator.getTimeOrderedEpochPlus1()
             val newUser = userRepositoryPort.save(
                 User(
-                    id = 0,
+                    id = userId,
                     kakaoId = kakaoId,
                     email = kakaoUser.kakaoAccount?.email,
                     nickname = kakaoUser.kakaoAccount?.profile?.nickname,
                     profileImage = kakaoUser.kakaoAccount?.profile?.profileImageUrl,
                 )
             )
-            userPlanRepositoryPort.save(UserPlan(userId = newUser.id, plan = "free"))
+            userPlanRepositoryPort.save(UserPlan(id = UuidCreator.getTimeOrderedEpochPlus1(), userId = newUser.id!!, plan = "free"))
             logger.info { "신규 유저 user_plan 생성: userId=${newUser.id}, plan=free" }
             newUser
         }

@@ -3,24 +3,31 @@ package com.lifecuration.infra.persistence
 import com.lifecuration.business.model.Place
 import com.lifecuration.business.port.PlaceRepositoryPort
 import org.springframework.stereotype.Component
+import java.util.UUID
 
 @Component
 class PlaceRepositoryAdapter(
     private val placeJdbcRepository: PlaceJdbcRepository,
 ) : PlaceRepositoryPort {
 
-    override fun save(place: Place): Place =
-        placeJdbcRepository.save(PlaceEntity.from(place)).toDomain()
+    override fun save(place: Place): Place {
+        val entity = PlaceEntity.from(place)
+        return if (place.id == null) {
+            placeJdbcRepository.insert(entity).toDomain()
+        } else {
+            placeJdbcRepository.update(entity).toDomain()
+        }
+    }
 
-    override fun countByUserId(userId: Long): Int =
+    override fun countByUserId(userId: UUID): Int =
         placeJdbcRepository.countByUserId(userId)
 
-    override fun findAllByUserId(userId: Long): List<Place> =
+    override fun findAllByUserId(userId: UUID): List<Place> =
         placeJdbcRepository.findAllByUserId(userId).map { it.toDomain() }
 
-    override fun findByIdAndUserId(id: Long, userId: Long): Place? =
+    override fun findByIdAndUserId(id: UUID, userId: UUID): Place? =
         placeJdbcRepository.findByIdAndUserId(id, userId).orElse(null)?.toDomain()
 
-    override fun deleteById(id: Long) =
+    override fun deleteById(id: UUID) =
         placeJdbcRepository.deleteById(id)
 }

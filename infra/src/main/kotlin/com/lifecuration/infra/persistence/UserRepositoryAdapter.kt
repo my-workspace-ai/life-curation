@@ -12,12 +12,18 @@ class UserRepositoryAdapter(
     override fun findByKakaoId(kakaoId: String): User? =
         userJdbcRepository.findByKakaoId(kakaoId).orElse(null)?.toDomain()
 
-    override fun save(user: User): User =
-        userJdbcRepository.save(user.toEntity()).toDomain()
+    override fun save(user: User): User {
+        val entity = user.toEntity()
+        return if (user.id == null) {
+            userJdbcRepository.insert(entity).toDomain()
+        } else {
+            userJdbcRepository.update(entity).toDomain()
+        }
+    }
 }
 
 private fun UserEntity.toDomain() = User(
-    id = id!!,
+    id = id,
     kakaoId = kakaoId,
     email = email,
     nickname = nickname,
@@ -25,7 +31,7 @@ private fun UserEntity.toDomain() = User(
 )
 
 private fun User.toEntity() = UserEntity(
-    id = null,
+    id = id ?: error("User.id must be set before persisting"),
     kakaoId = kakaoId,
     email = email,
     nickname = nickname,

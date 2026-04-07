@@ -8,6 +8,7 @@ import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RestController
 import java.time.LocalDateTime
+import java.util.UUID
 
 @RestController
 @RequestMapping("/api/users")
@@ -16,7 +17,7 @@ class UserController(
     private val placeRepositoryPort: PlaceRepositoryPort,
 ) {
     @GetMapping("/me/plan")
-    fun getMyPlan(@AuthenticationPrincipal userId: Long): ResponseEntity<PlanResponse> {
+    fun getMyPlan(@AuthenticationPrincipal userId: UUID): ResponseEntity<PlanResponse> {
         val plan = userPlanRepositoryPort.findByUserId(userId)?.plan ?: "free"
         val savedCount = placeRepositoryPort.countByUserId(userId)
         return ResponseEntity.ok(

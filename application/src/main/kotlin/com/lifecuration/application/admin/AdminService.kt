@@ -1,21 +1,17 @@
 package com.lifecuration.application.admin
 
-import com.lifecuration.business.model.UserPlan
-import com.lifecuration.business.port.PlaceRepositoryPort
 import com.lifecuration.business.port.UserPlanRepositoryPort
-import com.lifecuration.business.port.UserRepositoryPort
 import io.github.oshai.kotlinlogging.KotlinLogging
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.stereotype.Service
 import java.time.LocalDateTime
+import java.util.UUID
 
 private val logger = KotlinLogging.logger {}
 
 @Service
 class AdminService(
-    private val userRepositoryPort: UserRepositoryPort,
     private val userPlanRepositoryPort: UserPlanRepositoryPort,
-    private val placeRepositoryPort: PlaceRepositoryPort,
     private val jdbcTemplate: JdbcTemplate,
 ) {
     fun getUsers(page: Int, size: Int, plan: String?, q: String?): AdminUsersResponse {
@@ -52,7 +48,7 @@ class AdminService(
 
         val users = jdbcTemplate.query(sql, { rs, _ ->
             AdminUserDto(
-                id = rs.getLong("id"),
+                id = rs.getObject("id", UUID::class.java),
                 nickname = rs.getString("nickname"),
                 email = rs.getString("email"),
                 plan = rs.getString("plan"),
@@ -64,7 +60,7 @@ class AdminService(
         return AdminUsersResponse(users = users, total = total, page = page, size = size)
     }
 
-    fun updateUserPlan(userId: Long, plan: String, expiresAt: LocalDateTime?) {
+    fun updateUserPlan(userId: UUID, plan: String, expiresAt: LocalDateTime?) {
         val existing = userPlanRepositoryPort.findByUserId(userId)
             ?: throw NoSuchElementException("유저를 찾을 수 없습니다. userId=$userId")
 
@@ -78,7 +74,7 @@ class AdminService(
         )
 
         jdbcTemplate.update(
-            "INSERT INTO admin_audit_log (target_id, action, before_value, after_value) VALUES (?, ?, ?, ?)",
+            "INSERT INTO admin_audit_log (id, target_id, action, before_value, after_value) VALUES (RANDOM_UUID(), ?, ?, ?, ?)",
             userId, "PLAN_CHANGE", beforePlan, plan,
         )
         logger.info { "플랜 변경: userId=$userId, $beforePlan → $plan" }
@@ -86,7 +82,7 @@ class AdminService(
 }
 
 data class AdminUserDto(
-    val id: Long,
+    val id: UUID,
     val nickname: String?,
     val email: String?,
     val plan: String,

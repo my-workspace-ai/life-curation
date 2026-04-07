@@ -10,6 +10,7 @@ import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.RestController
 import java.time.LocalDateTime
+import java.util.UUID
 
 @RestController
 @RequestMapping("/api/admin")
@@ -27,7 +28,7 @@ class AdminController(
 
     @PatchMapping("/users/{userId}/plan")
     fun updatePlan(
-        @PathVariable userId: Long,
+        @PathVariable userId: UUID,
         @RequestBody request: UpdatePlanRequest,
     ): ResponseEntity<Unit> {
         adminService.updateUserPlan(userId, request.plan, request.expiresAt)

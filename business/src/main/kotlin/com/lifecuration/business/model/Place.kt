@@ -1,8 +1,10 @@
 package com.lifecuration.business.model
 
+import java.util.UUID
+
 data class Place(
-    val id: Long? = null,
-    val userId: Long? = null,
+    val id: UUID? = null,
+    val userId: UUID? = null,
     val placeName: String?,
     val address: String?,
     val category: String?,
