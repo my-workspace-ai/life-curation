@@ -12,11 +12,13 @@ import com.lifecuration.business.model.Place
 import com.lifecuration.business.port.YoutubeAnalyzerPort
 import io.github.oshai.kotlinlogging.KotlinLogging
 import org.springframework.beans.factory.annotation.Value
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.stereotype.Component
 
 private val logger = KotlinLogging.logger {}
 
 @Component
+@ConditionalOnProperty(name = ["app.dev-mode"], havingValue = "false", matchIfMissing = true)
 class PythonYoutubeAnalyzer(
     private val objectMapper: ObjectMapper,
     @Value("\${app.python-script-path}") private val scriptPath: String,

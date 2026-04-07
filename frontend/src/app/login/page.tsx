@@ -1,4 +1,7 @@
+import DevLoginButton from '@/components/DevLoginButton';
 import KakaoLoginButton from '@/components/KakaoLoginButton';
+
+const isDevMode = process.env.NEXT_PUBLIC_DEV_MODE === 'true';
 
 export default function LoginPage() {
   return (
@@ -9,6 +12,7 @@ export default function LoginPage() {
           <p className="mt-2 text-sm text-gray-500">나만의 장소를 큐레이션하세요</p>
         </div>
         <KakaoLoginButton />
+        {isDevMode && <DevLoginButton />}
       </div>
     </main>
   );
