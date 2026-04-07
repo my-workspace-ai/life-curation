@@ -9,6 +9,7 @@ spring:
     property-naming-strategy: SNAKE_CASE
 
 app:
+  dev-mode: ${APP_DEV_MODE:false}
   python-script-path: ../poc.py
   cors:
     allowed-origins: http://localhost:3000
