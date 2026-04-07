@@ -1,6 +1,6 @@
 package com.lifecuration.infra.persistence
 
-import com.lifecuration.application.model.Place
+import com.lifecuration.business.model.Place
 import org.springframework.data.annotation.Id
 import org.springframework.data.relational.core.mapping.Column
 import org.springframework.data.relational.core.mapping.Table

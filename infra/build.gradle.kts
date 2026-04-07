@@ -15,7 +15,7 @@ dependencyManagement {
 }
 
 dependencies {
-    implementation(project(":application"))
+    implementation(project(":business"))
 
     // Spring Data JDBC (JPA 미사용)
     implementation("org.springframework.boot:spring-boot-starter-data-jdbc")

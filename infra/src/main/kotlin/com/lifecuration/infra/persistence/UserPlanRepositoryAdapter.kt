@@ -1,7 +1,7 @@
 package com.lifecuration.infra.persistence
 
-import com.lifecuration.application.model.UserPlan
-import com.lifecuration.application.port.UserPlanRepositoryPort
+import com.lifecuration.business.model.UserPlan
+import com.lifecuration.business.port.UserPlanRepositoryPort
 import org.springframework.stereotype.Component
 import java.time.LocalDateTime
 
