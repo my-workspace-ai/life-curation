@@ -1,15 +1,17 @@
 package com.lifecuration.infra.persistence
 
+import com.github.f4b6a3.uuid.UuidCreator
 import com.lifecuration.business.model.Place
 import org.springframework.data.annotation.Id
 import org.springframework.data.relational.core.mapping.Column
 import org.springframework.data.relational.core.mapping.Table
 import java.time.LocalDateTime
+import java.util.UUID
 
 @Table("place")
 data class PlaceEntity(
-    @Id @Column("id") val id: Long? = null,
-    @Column("user_id") val userId: Long?,
+    @Id @Column("id") val id: UUID,
+    @Column("user_id") val userId: UUID?,
     @Column("place_name") val placeName: String?,
     @Column("address") val address: String?,
     @Column("category") val category: String?,
@@ -31,6 +33,7 @@ data class PlaceEntity(
 
     companion object {
         fun from(place: Place) = PlaceEntity(
+            id = place.id ?: UuidCreator.getTimeOrderedEpochPlus1(),
             userId = place.userId,
             placeName = place.placeName,
             address = place.address,

@@ -70,14 +70,14 @@ class KakaoOAuthService(
             logger.info { "신규 유저 가입: kakaoId=$kakaoId" }
             val newUser = userRepositoryPort.save(
                 User(
-                    id = 0,
+                    id = null,
                     kakaoId = kakaoId,
                     email = kakaoUser.kakaoAccount?.email,
                     nickname = kakaoUser.kakaoAccount?.profile?.nickname,
                     profileImage = kakaoUser.kakaoAccount?.profile?.profileImageUrl,
                 )
             )
-            userPlanRepositoryPort.save(UserPlan(userId = newUser.id, plan = "free"))
+            userPlanRepositoryPort.save(UserPlan(userId = newUser.id!!, plan = "free"))
             logger.info { "신규 유저 user_plan 생성: userId=${newUser.id}, plan=free" }
             newUser
         }

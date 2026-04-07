@@ -30,4 +30,7 @@ dependencies {
     implementation("io.github.oshai:kotlin-logging-jvm:6.0.9")
 
     runtimeOnly("com.h2database:h2")
+
+    // UUID v7 생성
+    implementation("com.github.f4b6a3:uuid-creator:6.0.0")
 }

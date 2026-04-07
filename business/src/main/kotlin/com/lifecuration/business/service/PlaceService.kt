@@ -10,6 +10,7 @@ import com.lifecuration.business.usecase.DeletePlaceUseCase
 import com.lifecuration.business.usecase.GetPlacesUseCase
 import com.lifecuration.business.usecase.SavePlaceUseCase
 import io.github.oshai.kotlinlogging.KotlinLogging
+import java.util.UUID
 
 private val logger = KotlinLogging.logger {}
 
@@ -30,7 +31,7 @@ class PlaceService(
         return results
     }
 
-    override fun save(userId: Long, places: List<Place>): List<Place> {
+    override fun save(userId: UUID, places: List<Place>): List<Place> {
         logger.debug { "장소 저장 시작: ${places.size}개" }
         val plan = userPlanRepositoryPort.findByUserId(userId)?.plan ?: "free"
         if (plan == "free") {
@@ -42,10 +43,10 @@ class PlaceService(
         return places.map { placeRepositoryPort.save(it) }
     }
 
-    override fun getByUserId(userId: Long): List<Place> =
+    override fun getByUserId(userId: UUID): List<Place> =
         placeRepositoryPort.findAllByUserId(userId)
 
-    override fun delete(id: Long, userId: Long) {
+    override fun delete(id: UUID, userId: UUID) {
         placeRepositoryPort.findByIdAndUserId(id, userId)
             ?: throw NoSuchElementException("장소를 찾을 수 없거나 권한이 없습니다.")
         placeRepositoryPort.deleteById(id)

@@ -14,6 +14,7 @@ import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RestController
+import java.util.UUID
 
 @RestController
 @RequestMapping("/api/places")
@@ -32,7 +33,7 @@ class PlaceController(
     @PostMapping
     fun save(
         @RequestBody request: SaveRequest,
-        @AuthenticationPrincipal userId: Long,
+        @AuthenticationPrincipal userId: UUID,
     ): ResponseEntity<List<Place>> {
         val placesWithOwner = request.places.map { it.copy(userId = userId) }
         val saved = savePlaceUseCase.save(userId, placesWithOwner)
@@ -40,15 +41,15 @@ class PlaceController(
     }
 
     @GetMapping
-    fun getMyPlaces(@AuthenticationPrincipal userId: Long): ResponseEntity<List<Place>> {
+    fun getMyPlaces(@AuthenticationPrincipal userId: UUID): ResponseEntity<List<Place>> {
         val places = getPlacesUseCase.getByUserId(userId)
         return ResponseEntity.ok(places)
     }
 
     @DeleteMapping("/{id}")
     fun delete(
-        @PathVariable id: Long,
-        @AuthenticationPrincipal userId: Long,
+        @PathVariable id: UUID,
+        @AuthenticationPrincipal userId: UUID,
     ): ResponseEntity<Unit> {
         deletePlaceUseCase.delete(id, userId)
         return ResponseEntity.noContent().build()

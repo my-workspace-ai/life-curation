@@ -5,6 +5,7 @@ import io.jsonwebtoken.security.Keys
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.stereotype.Service
 import java.util.Date
+import java.util.UUID
 
 @Service
 class JwtService(
@@ -13,16 +14,17 @@ class JwtService(
 ) {
     private val key by lazy { Keys.hmacShaKeyFor(secret.toByteArray()) }
 
-    fun generate(userId: Long): String = Jwts.builder()
+    fun generate(userId: UUID): String = Jwts.builder()
         .subject(userId.toString())
         .issuedAt(Date())
         .expiration(Date(System.currentTimeMillis() + expirationMs))
         .signWith(key)
         .compact()
 
-    fun extractUserId(token: String): Long? = runCatching {
-        Jwts.parser().verifyWith(key).build()
+    fun extractUserId(token: String): UUID? = runCatching {
+        val subject = Jwts.parser().verifyWith(key).build()
             .parseSignedClaims(token)
-            .payload.subject.toLong()
+            .payload.subject
+        UUID.fromString(subject)
     }.getOrNull()
 }
