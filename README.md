@@ -34,29 +34,55 @@ life-curation/
 - Java 21+
 - Python 3.9+
 - Node.js 18+
-- `ANTHROPIC_API_KEY` 환경변수 설정
 
-### 1. 환경변수 설정
+### 빠른 시작 (로컬 개발 — 권장)
+
+`dev.sh` 스크립트 하나로 백엔드 + 프론트엔드를 한 번에 실행할 수 있습니다.
+
+```bash
+pip install -r requirements.txt   # 최초 1회
+./dev.sh                          # 백엔드 + 프론트엔드
+./dev.sh --admin                  # 백엔드 + 프론트엔드 + 어드민
+```
+
+- `APP_DEV_MODE=true` 로 백엔드가 실행되어 **카카오 로그인·Anthropic API 키 없이** 개발 가능
+- 프론트엔드에 **개발 로그인 버튼**이 표시되며 클릭 한 번으로 `ADMIN` 권한 계정으로 로그인
+- Python 분석 스크립트 대신 **목(mock) 장소 데이터**가 반환됨
+- `.env.local` 자동 생성, `npm install` 자동 실행 (최초 1회)
+
+| 주소 | 설명 |
+|------|------|
+| http://localhost:8080 | Spring Boot API |
+| http://localhost:3000 | 프론트엔드 |
+| http://localhost:3001 | 어드민 (`--admin` 옵션 시) |
+
+> Ctrl+C 로 종료하면 모든 서버가 함께 종료됩니다.
+
+---
+
+### 수동 실행 (개별 서버)
+
+#### 1. 환경변수 설정
 
 ```bash
 export ANTHROPIC_API_KEY=sk-ant-...
 ```
 
-> `ANTHROPIC_API_KEY` 미설정 시 Spring Boot 시작이 실패합니다.
+> `ANTHROPIC_API_KEY` 미설정 시 Spring Boot 시작이 실패합니다. (dev mode 제외)
 
-### 2. Python 환경
+#### 2. Python 환경
 
 ```bash
 pip install -r requirements.txt
 ```
 
-### 3. Backend (Spring Boot)
+#### 3. Backend (Spring Boot)
 
 ```bash
 ./gradlew :application:bootRun
 ```
 
-### 4. Frontend (제품)
+#### 4. Frontend (제품)
 
 ```bash
 cd frontend
@@ -65,7 +91,7 @@ npm install
 npm run dev                         # http://localhost:3000
 ```
 
-### 5. Admin 툴 (내부 전용)
+#### 5. Admin 툴 (내부 전용)
 
 ```bash
 cd admin
