@@ -1,5 +1,6 @@
 package com.lifecuration.application.auth
 
+import com.lifecuration.business.model.Plan
 import com.lifecuration.business.model.User
 import com.lifecuration.business.model.UserPlan
 import com.lifecuration.business.port.UserPlanRepositoryPort
@@ -28,11 +29,11 @@ class DevAuthController(
 
         val user = userRepositoryPort.findByKakaoId("__dev__")
             ?: userRepositoryPort.save(
-                User(id = 0L, kakaoId = "__dev__", email = null, nickname = "개발자", profileImage = null),
+                User(kakaoId = "__dev__", email = null, nickname = "개발자", profileImage = null),
             )
 
         if (userPlanRepositoryPort.findByUserId(user.id) == null) {
-            userPlanRepositoryPort.save(UserPlan(userId = user.id, plan = "admin"))
+            userPlanRepositoryPort.save(UserPlan(userId = user.id, plan = Plan.ADMIN))
         }
 
         val token = jwtService.generate(user.id)
