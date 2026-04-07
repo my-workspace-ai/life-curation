@@ -7,4 +7,4 @@ pluginManagement {
 
 rootProject.name = "lifecuration"
 
-include("application", "api", "infra")
+include("business", "application", "infra")

@@ -1,7 +1,7 @@
 package com.lifecuration.infra.persistence
 
-import com.lifecuration.application.model.Place
-import com.lifecuration.application.port.PlaceRepositoryPort
+import com.lifecuration.business.model.Place
+import com.lifecuration.business.port.PlaceRepositoryPort
 import org.springframework.stereotype.Component
 
 @Component

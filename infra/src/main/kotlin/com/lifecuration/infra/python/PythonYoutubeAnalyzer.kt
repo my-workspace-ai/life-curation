@@ -8,8 +8,8 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize
 import com.fasterxml.jackson.databind.deser.std.StdDeserializer
 import com.fasterxml.jackson.module.kotlin.readValue
-import com.lifecuration.application.model.Place
-import com.lifecuration.application.port.YoutubeAnalyzerPort
+import com.lifecuration.business.model.Place
+import com.lifecuration.business.port.YoutubeAnalyzerPort
 import io.github.oshai.kotlinlogging.KotlinLogging
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.stereotype.Component
