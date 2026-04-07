@@ -10,7 +10,6 @@ import com.lifecuration.business.usecase.AnalyzePlaceUseCase
 import com.lifecuration.business.usecase.DeletePlaceUseCase
 import com.lifecuration.business.usecase.GetPlacesUseCase
 import com.lifecuration.business.usecase.SavePlaceUseCase
-import com.github.f4b6a3.uuid.UuidCreator
 import io.github.oshai.kotlinlogging.KotlinLogging
 import java.util.UUID
 

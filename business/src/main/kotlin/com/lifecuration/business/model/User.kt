@@ -1,10 +1,10 @@
 package com.lifecuration.business.model
 
-import com.github.f4b6a3.uuid.UuidCreator
+import com.lifecuration.business.support.UuidGenerator
 import java.util.UUID
 
 data class User(
-    val id: UUID = UuidCreator.getTimeOrderedEpochPlus1(),
+    val id: UUID = UuidGenerator.generate(),
     val kakaoId: String,
     val email: String?,
     val nickname: String?,
