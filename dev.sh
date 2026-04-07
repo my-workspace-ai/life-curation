@@ -5,8 +5,8 @@ set -e
 # Life Curation 로컬 개발 서버 (dev mode)
 #
 # 사용법:
-#   ./dev.sh          # 백엔드 + 프론트엔드
-#   ./dev.sh --admin  # 백엔드 + 프론트엔드 + 어드민
+#   ./dev.sh             # 백엔드 + 프론트엔드
+#   ./dev.sh --admin     # 백엔드 + 프론트엔드 + 어드민 앱 (Next.js + Spring)
 # ─────────────────────────────────────────────
 
 WITH_ADMIN=false
@@ -55,12 +55,13 @@ trap cleanup EXIT INT TERM
 # ── 서버 실행 ────────────────────────────────
 echo ""
 echo "🚀 Life Curation dev mode 시작"
-echo "   Backend  → http://localhost:8080"
-echo "   Frontend → http://localhost:3000"
-$WITH_ADMIN && echo "   Admin    → http://localhost:3001"
+echo "   Backend        → http://localhost:8080"
+echo "   Frontend       → http://localhost:3000"
+$WITH_ADMIN && echo "   Admin API      → http://localhost:8082"
+$WITH_ADMIN && echo "   Admin Frontend → http://localhost:3001"
 echo ""
 
-# 백엔드
+# 제품 백엔드
 APP_DEV_MODE=true "$ROOT_DIR/gradlew" -p "$ROOT_DIR" :application:bootRun &
 
 # 프론트엔드
@@ -68,6 +69,7 @@ APP_DEV_MODE=true "$ROOT_DIR/gradlew" -p "$ROOT_DIR" :application:bootRun &
 
 # 어드민 (옵션)
 if $WITH_ADMIN; then
+  APP_DEV_MODE=true "$ROOT_DIR/gradlew" -p "$ROOT_DIR" :application-admin:bootRun &
   (cd "$ROOT_DIR/admin" && npm run dev) &
 fi
 

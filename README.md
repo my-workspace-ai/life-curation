@@ -18,14 +18,27 @@ YouTube URL을 입력하면 영상 자막을 분석하여 언급된 장소 정�
 
 ```
 life-curation/
-├── frontend/          # 제품 앱 (Next.js, :3000)
-├── admin/             # 어드민 툴 (Next.js, :3001) - 내부 전용
-├── application/       # Spring Boot 진입점 — 웹 레이어, 인증, 설정 (:8080)
-├── business/          # 핵심 비즈니스 로직 — 도메인, 포트, 서비스, 유즈케이스
-├── infra/             # DB, 외부 API 어댑터 (영속성)
-├── poc.py             # YouTube 자막 파싱 스크립트
-└── requirements.txt   # Python 의존성
+├── frontend/              # 제품 앱 (Next.js, :3000)
+├── admin/                 # 어드민 툴 (Next.js, :3001) - 내부 전용
+├── application/           # 제품 Spring Boot 진입점 — 웹 레이어, 인증, 설정 (:8080)
+├── application-admin/     # 어드민 전용 Spring Boot 진입점 (:8082) - 내부 전용
+├── business/              # 핵심 비즈니스 로직 — 도메인, 포트, 서비스, 유즈케이스
+├── infra/                 # DB, 외부 API 어댑터 (영속성)
+├── poc.py                 # YouTube 자막 파싱 스크립트
+└── requirements.txt       # Python 의존성
 ```
+
+### 모듈 의존성
+
+```
+application       → business, infra   (제품 API, :8080)
+application-admin → business, infra   (어드민 API, :8082)
+infra             → business
+business          (도메인, 포트, 유즈케이스)
+```
+
+`application`과 `application-admin`은 동일한 `business`/`infra` 모듈을 공유하며,
+클라우드 환경에서 완전히 독립된 프로세스·인스턴스로 배포할 수 있습니다.
 
 ## 실행 방법
 
@@ -41,8 +54,8 @@ life-curation/
 
 ```bash
 pip install -r requirements.txt   # 최초 1회
-./dev.sh                          # 백엔드 + 프론트엔드
-./dev.sh --admin                  # 백엔드 + 프론트엔드 + 어드민
+./dev.sh                          # 제품 백엔드 + 프론트엔드
+./dev.sh --admin                  # + 어드민 백엔드 + 어드민 프론트엔드
 ```
 
 - `APP_DEV_MODE=true` 로 백엔드가 실행되어 **카카오 로그인·Anthropic API 키 없이** 개발 가능
@@ -52,9 +65,10 @@ pip install -r requirements.txt   # 최초 1회
 
 | 주소 | 설명 |
 |------|------|
-| http://localhost:8080 | Spring Boot API |
-| http://localhost:3000 | 프론트엔드 |
-| http://localhost:3001 | 어드민 (`--admin` 옵션 시) |
+| http://localhost:8080 | 제품 Spring Boot API |
+| http://localhost:3000 | 제품 프론트엔드 |
+| http://localhost:8082 | 어드민 Spring Boot API (`--admin` 옵션 시) |
+| http://localhost:3001 | 어드민 프론트엔드 (`--admin` 옵션 시) |
 
 > Ctrl+C 로 종료하면 모든 서버가 함께 종료됩니다.
 
