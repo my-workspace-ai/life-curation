@@ -75,7 +75,7 @@ class AdminService(
         )
 
         jdbcTemplate.update(
-            "INSERT INTO admin_audit_log (id, target_id, action, before_value, after_value) VALUES (RANDOM_UUID(), ?, ?, ?, ?)",
+            "INSERT INTO admin_audit_log (id, target_user_id, action, before_value, after_value) VALUES (RANDOM_UUID(), ?, ?, ?, ?)",
             userId, "PLAN_CHANGE", beforePlan.name.lowercase(), plan.name.lowercase(),
         )
         logger.info { "플랜 변경: userId=$userId, $beforePlan → $plan" }

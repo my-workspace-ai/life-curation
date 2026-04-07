@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS user_plan (
 
 CREATE TABLE IF NOT EXISTS admin_audit_log (
     id           UUID PRIMARY KEY,
-    target_id    UUID NOT NULL,          -- 변경 대상 유저
+    target_user_id UUID NOT NULL,
     action       VARCHAR(50) NOT NULL,   -- PLAN_CHANGE
     before_value VARCHAR(50),
     after_value  VARCHAR(50),
