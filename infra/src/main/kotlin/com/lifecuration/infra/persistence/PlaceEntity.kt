@@ -1,6 +1,5 @@
 package com.lifecuration.infra.persistence
 
-import com.github.f4b6a3.uuid.UuidCreator
 import com.lifecuration.business.model.Place
 import org.springframework.data.annotation.Id
 import org.springframework.data.relational.core.mapping.Column
@@ -33,7 +32,7 @@ data class PlaceEntity(
 
     companion object {
         fun from(place: Place) = PlaceEntity(
-            id = place.id ?: UuidCreator.getTimeOrderedEpochPlus1(),
+            id = place.id ?: error("Place.id must be set before persisting"),
             userId = place.userId,
             placeName = place.placeName,
             address = place.address,

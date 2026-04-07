@@ -9,6 +9,7 @@ import com.lifecuration.business.usecase.AnalyzePlaceUseCase
 import com.lifecuration.business.usecase.DeletePlaceUseCase
 import com.lifecuration.business.usecase.GetPlacesUseCase
 import com.lifecuration.business.usecase.SavePlaceUseCase
+import com.github.f4b6a3.uuid.UuidCreator
 import io.github.oshai.kotlinlogging.KotlinLogging
 import java.util.UUID
 
@@ -40,7 +41,7 @@ class PlaceService(
                 throw PlanLimitExceededException()
             }
         }
-        return places.map { placeRepositoryPort.save(it) }
+        return places.map { placeRepositoryPort.save(it.copy(id = UuidCreator.getTimeOrderedEpochPlus1())) }
     }
 
     override fun getByUserId(userId: UUID): List<Place> =

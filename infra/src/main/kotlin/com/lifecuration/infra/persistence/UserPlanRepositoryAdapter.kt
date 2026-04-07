@@ -1,6 +1,5 @@
 package com.lifecuration.infra.persistence
 
-import com.github.f4b6a3.uuid.UuidCreator
 import com.lifecuration.business.model.UserPlan
 import com.lifecuration.business.port.UserPlanRepositoryPort
 import org.springframework.stereotype.Component
@@ -37,7 +36,7 @@ private fun UserPlanEntity.toDomain() = UserPlan(
 )
 
 private fun UserPlan.toEntity() = UserPlanEntity(
-    id = id ?: UuidCreator.getTimeOrderedEpochPlus1(),
+    id = id ?: error("UserPlan.id must be set before persisting"),
     userId = userId,
     plan = plan,
     startedAt = startedAt,

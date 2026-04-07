@@ -1,10 +1,8 @@
 package com.lifecuration.infra.persistence
 
-import com.github.f4b6a3.uuid.UuidCreator
 import com.lifecuration.business.model.User
 import com.lifecuration.business.port.UserRepositoryPort
 import org.springframework.stereotype.Component
-import java.util.UUID
 
 @Component
 class UserRepositoryAdapter(
@@ -33,7 +31,7 @@ private fun UserEntity.toDomain() = User(
 )
 
 private fun User.toEntity() = UserEntity(
-    id = id ?: UuidCreator.getTimeOrderedEpochPlus1(),
+    id = id ?: error("User.id must be set before persisting"),
     kakaoId = kakaoId,
     email = email,
     nickname = nickname,
