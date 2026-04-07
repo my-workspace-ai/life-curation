@@ -12,10 +12,10 @@ class PlaceRepositoryAdapter(
 
     override fun save(place: Place): Place {
         val entity = PlaceEntity.from(place)
-        return if (place.id == null) {
-            placeJdbcRepository.insert(entity).toDomain()
-        } else {
+        return if (placeJdbcRepository.existsById(entity.id)) {
             placeJdbcRepository.update(entity).toDomain()
+        } else {
+            placeJdbcRepository.insert(entity).toDomain()
         }
     }
 

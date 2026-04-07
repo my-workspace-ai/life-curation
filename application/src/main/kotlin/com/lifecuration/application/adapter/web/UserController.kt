@@ -1,5 +1,6 @@
 package com.lifecuration.application.adapter.web
 
+import com.lifecuration.business.model.Plan
 import com.lifecuration.business.port.PlaceRepositoryPort
 import com.lifecuration.business.port.UserPlanRepositoryPort
 import org.springframework.http.ResponseEntity
@@ -18,14 +19,15 @@ class UserController(
 ) {
     @GetMapping("/me/plan")
     fun getMyPlan(@AuthenticationPrincipal userId: UUID): ResponseEntity<PlanResponse> {
-        val plan = userPlanRepositoryPort.findByUserId(userId)?.plan ?: "free"
+        val userPlan = userPlanRepositoryPort.findByUserId(userId)
+        val plan = userPlan?.plan ?: Plan.FREE
         val savedCount = placeRepositoryPort.countByUserId(userId)
         return ResponseEntity.ok(
             PlanResponse(
-                plan = plan,
+                plan = plan.name.lowercase(),
                 savedCount = savedCount,
-                limit = if (plan == "free") 30 else null,
-                expiresAt = userPlanRepositoryPort.findByUserId(userId)?.expiresAt,
+                limit = if (plan.isUnlimited) null else 30,
+                expiresAt = userPlan?.expiresAt,
             )
         )
     }

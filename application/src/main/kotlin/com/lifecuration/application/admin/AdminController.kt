@@ -1,5 +1,6 @@
 package com.lifecuration.application.admin
 
+import com.lifecuration.business.model.Plan
 import org.springframework.format.annotation.DateTimeFormat
 import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.GetMapping
@@ -21,7 +22,7 @@ class AdminController(
     fun getUsers(
         @RequestParam(defaultValue = "0") page: Int,
         @RequestParam(defaultValue = "20") size: Int,
-        @RequestParam(required = false) plan: String?,
+        @RequestParam(required = false) plan: Plan?,
         @RequestParam(required = false) q: String?,
     ): ResponseEntity<AdminUsersResponse> =
         ResponseEntity.ok(adminService.getUsers(page, size, plan, q))
@@ -37,7 +38,7 @@ class AdminController(
 }
 
 data class UpdatePlanRequest(
-    val plan: String,
+    val plan: Plan,
     @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME)
     val expiresAt: LocalDateTime? = null,
 )

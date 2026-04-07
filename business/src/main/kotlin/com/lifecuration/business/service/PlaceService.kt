@@ -2,6 +2,7 @@ package com.lifecuration.business.service
 
 import com.lifecuration.business.exception.PlanLimitExceededException
 import com.lifecuration.business.model.Place
+import com.lifecuration.business.model.Plan
 import com.lifecuration.business.port.PlaceRepositoryPort
 import com.lifecuration.business.port.UserPlanRepositoryPort
 import com.lifecuration.business.port.YoutubeAnalyzerPort
@@ -9,7 +10,6 @@ import com.lifecuration.business.usecase.AnalyzePlaceUseCase
 import com.lifecuration.business.usecase.DeletePlaceUseCase
 import com.lifecuration.business.usecase.GetPlacesUseCase
 import com.lifecuration.business.usecase.SavePlaceUseCase
-import com.github.f4b6a3.uuid.UuidCreator
 import io.github.oshai.kotlinlogging.KotlinLogging
 import java.util.UUID
 
@@ -34,14 +34,14 @@ class PlaceService(
 
     override fun save(userId: UUID, places: List<Place>): List<Place> {
         logger.debug { "장소 저장 시작: ${places.size}개" }
-        val plan = userPlanRepositoryPort.findByUserId(userId)?.plan ?: "free"
-        if (plan == "free") {
+        val plan = userPlanRepositoryPort.findByUserId(userId)?.plan ?: Plan.FREE
+        if (!plan.isUnlimited) {
             val currentCount = placeRepositoryPort.countByUserId(userId)
             if (currentCount + places.size > FREE_PLAN_LIMIT) {
                 throw PlanLimitExceededException()
             }
         }
-        return places.map { placeRepositoryPort.save(it.copy(id = UuidCreator.getTimeOrderedEpochPlus1())) }
+        return places.map { placeRepositoryPort.save(it) }
     }
 
     override fun getByUserId(userId: UUID): List<Place> =
