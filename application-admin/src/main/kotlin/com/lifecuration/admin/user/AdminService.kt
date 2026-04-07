@@ -1,4 +1,4 @@
-package com.lifecuration.application.admin
+package com.lifecuration.admin.user
 
 import com.lifecuration.business.model.Plan
 import com.lifecuration.business.port.UserPlanRepositoryPort

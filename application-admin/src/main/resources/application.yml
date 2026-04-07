@@ -1,0 +1,20 @@
+server:
+  port: 8082
+
+spring:
+  datasource:
+    url: jdbc:h2:mem:lifecuration;CASE_INSENSITIVE_IDENTIFIERS=TRUE
+    driver-class-name: org.h2.Driver
+  h2:
+    console:
+      enabled: true   # http://localhost:8082/h2-console
+  jackson:
+    property-naming-strategy: SNAKE_CASE
+
+app:
+  cors:
+    allowed-origins: http://localhost:3001
+
+logging:
+  level:
+    com.lifecuration: DEBUG
