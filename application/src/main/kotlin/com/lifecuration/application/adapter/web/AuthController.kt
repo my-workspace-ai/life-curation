@@ -23,7 +23,7 @@ class AuthController(
     @GetMapping("/kakao/callback")
     fun kakaoCallback(@RequestParam code: String): ResponseEntity<Map<String, String>> {
         val user = kakaoOAuthService.handleCallback(code)
-        val token = jwtService.generate(user.id!!)
+        val token = jwtService.generate(user.id)
         return ResponseEntity.ok(mapOf("token" to token))
     }
 }

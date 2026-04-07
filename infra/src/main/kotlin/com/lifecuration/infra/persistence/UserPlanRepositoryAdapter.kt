@@ -1,5 +1,6 @@
 package com.lifecuration.infra.persistence
 
+import com.lifecuration.business.model.Plan
 import com.lifecuration.business.model.UserPlan
 import com.lifecuration.business.port.UserPlanRepositoryPort
 import org.springframework.stereotype.Component
@@ -13,10 +14,10 @@ class UserPlanRepositoryAdapter(
 
     override fun save(userPlan: UserPlan): UserPlan {
         val entity = userPlan.toEntity()
-        return if (userPlan.id == null) {
-            userPlanJdbcRepository.insert(entity).toDomain()
-        } else {
+        return if (userPlanJdbcRepository.existsById(entity.id)) {
             userPlanJdbcRepository.update(entity).toDomain()
+        } else {
+            userPlanJdbcRepository.insert(entity).toDomain()
         }
     }
 
@@ -30,15 +31,15 @@ class UserPlanRepositoryAdapter(
 private fun UserPlanEntity.toDomain() = UserPlan(
     id = id,
     userId = userId,
-    plan = plan,
+    plan = Plan.from(plan),
     startedAt = startedAt,
     expiresAt = expiresAt,
 )
 
 private fun UserPlan.toEntity() = UserPlanEntity(
-    id = id ?: error("UserPlan.id must be set before persisting"),
+    id = id,
     userId = userId,
-    plan = plan,
+    plan = plan.name.lowercase(),
     startedAt = startedAt,
     expiresAt = expiresAt,
 )

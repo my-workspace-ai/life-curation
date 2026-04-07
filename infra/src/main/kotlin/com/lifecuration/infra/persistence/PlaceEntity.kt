@@ -32,7 +32,7 @@ data class PlaceEntity(
 
     companion object {
         fun from(place: Place) = PlaceEntity(
-            id = place.id ?: error("Place.id must be set before persisting"),
+            id = place.id,
             userId = place.userId,
             placeName = place.placeName,
             address = place.address,

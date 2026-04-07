@@ -14,10 +14,10 @@ class UserRepositoryAdapter(
 
     override fun save(user: User): User {
         val entity = user.toEntity()
-        return if (user.id == null) {
-            userJdbcRepository.insert(entity).toDomain()
-        } else {
+        return if (userJdbcRepository.existsById(entity.id)) {
             userJdbcRepository.update(entity).toDomain()
+        } else {
+            userJdbcRepository.insert(entity).toDomain()
         }
     }
 }
@@ -31,7 +31,7 @@ private fun UserEntity.toDomain() = User(
 )
 
 private fun User.toEntity() = UserEntity(
-    id = id ?: error("User.id must be set before persisting"),
+    id = id,
     kakaoId = kakaoId,
     email = email,
     nickname = nickname,

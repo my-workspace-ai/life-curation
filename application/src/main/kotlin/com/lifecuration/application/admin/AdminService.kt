@@ -1,5 +1,6 @@
 package com.lifecuration.application.admin
 
+import com.lifecuration.business.model.Plan
 import com.lifecuration.business.port.UserPlanRepositoryPort
 import io.github.oshai.kotlinlogging.KotlinLogging
 import org.springframework.jdbc.core.JdbcTemplate
@@ -14,14 +15,14 @@ class AdminService(
     private val userPlanRepositoryPort: UserPlanRepositoryPort,
     private val jdbcTemplate: JdbcTemplate,
 ) {
-    fun getUsers(page: Int, size: Int, plan: String?, q: String?): AdminUsersResponse {
+    fun getUsers(page: Int, size: Int, plan: Plan?, q: String?): AdminUsersResponse {
         val offset = page * size
         val conditions = mutableListOf<String>()
         val args = mutableListOf<Any>()
 
-        if (!plan.isNullOrBlank()) {
+        if (plan != null) {
             conditions.add("up.plan = ?")
-            args.add(plan)
+            args.add(plan.name.lowercase())
         }
         if (!q.isNullOrBlank()) {
             conditions.add("(u.nickname LIKE ? OR u.email LIKE ?)")
@@ -51,7 +52,7 @@ class AdminService(
                 id = rs.getObject("id", UUID::class.java),
                 nickname = rs.getString("nickname"),
                 email = rs.getString("email"),
-                plan = rs.getString("plan"),
+                plan = Plan.from(rs.getString("plan")),
                 savedCount = rs.getInt("saved_count"),
                 createdAt = rs.getTimestamp("created_at")?.toLocalDateTime(),
             )
@@ -60,7 +61,7 @@ class AdminService(
         return AdminUsersResponse(users = users, total = total, page = page, size = size)
     }
 
-    fun updateUserPlan(userId: UUID, plan: String, expiresAt: LocalDateTime?) {
+    fun updateUserPlan(userId: UUID, plan: Plan, expiresAt: LocalDateTime?) {
         val existing = userPlanRepositoryPort.findByUserId(userId)
             ?: throw NoSuchElementException("유저를 찾을 수 없습니다. userId=$userId")
 
@@ -68,14 +69,14 @@ class AdminService(
         userPlanRepositoryPort.update(
             existing.copy(
                 plan = plan,
-                startedAt = if (plan == "premium") LocalDateTime.now() else null,
+                startedAt = if (plan == Plan.PREMIUM) LocalDateTime.now() else null,
                 expiresAt = expiresAt,
             )
         )
 
         jdbcTemplate.update(
             "INSERT INTO admin_audit_log (id, target_id, action, before_value, after_value) VALUES (RANDOM_UUID(), ?, ?, ?, ?)",
-            userId, "PLAN_CHANGE", beforePlan, plan,
+            userId, "PLAN_CHANGE", beforePlan.name.lowercase(), plan.name.lowercase(),
         )
         logger.info { "플랜 변경: userId=$userId, $beforePlan → $plan" }
     }
@@ -85,7 +86,7 @@ data class AdminUserDto(
     val id: UUID,
     val nickname: String?,
     val email: String?,
-    val plan: String,
+    val plan: Plan,
     val savedCount: Int,
     val createdAt: LocalDateTime?,
 )
