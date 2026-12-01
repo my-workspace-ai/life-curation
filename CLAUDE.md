@@ -34,7 +34,7 @@
 | API | Supabase Edge Functions (TypeScript/Deno) | 캡션 수집, Claude 호출, 저장 |
 | DB | Supabase Postgres + pgvector | 장소 데이터, 추후 벡터 검색 |
 | 인증 | Supabase Auth | 로그인 (POC 제외) |
-| LLM | Claude API (`claude-sonnet-4-6`) | 캡션 → 장소 정보 JSON, 추천·일정 생성 |
+| LLM | Claude API — 분석 `claude-haiku-5-5` (비용 절감, ADR-005) | 캡션 → 장소 정보 JSON, 추천·일정 생성 |
 
 직접 운영하는 서버는 없다. 언어는 TypeScript 하나.
 
@@ -186,7 +186,7 @@ YOUTUBE_API_KEY=...
 | 백엔드 | Kotlin/Spring + Python Lambda | Supabase Edge Functions | 서버 관리 0 |
 | 분석 입력 | 영상 자막·STT | 게시글 캡션만 | 영상 확보 어려움, 약관 리스크 |
 | 플랫폼 | YouTube 쇼츠 | YouTube, TikTok, Instagram | |
-| LLM | Claude | Claude (`claude-sonnet-4-6`) | 텍스트 분석이라 유지 |
+| LLM | Claude | Claude Haiku 5.5 (`claude-haiku-5-5`) | 텍스트 분석, 단가 약 1/30 |
 | DB | PostgreSQL vs MySQL | Supabase Postgres + pgvector | 벡터까지 한곳에서 |
 | 언어 | Kotlin + Python + TS | TypeScript | 최적 구조 우선 |
 | 분석 실패 처리 | 사용자 직접 입력 | 별도 마일스톤 | POC 범위 축소 |
@@ -195,3 +195,6 @@ YOUTUBE_API_KEY=...
 - 캡션 분석 실패 영상 처리 방식 (별도 마일스톤)
 - Instagram 캡션 수집 방식의 약관 검토
 - 도메인: lifecuration.com / life-curation.com
+
+## 세팅
+사용자가 직접 해야 하는 계정·키·결제 단계와 한 번에 세팅하는 스크립트는 `docs/setup.md`, `scripts/setup-backend.sh` 참고.
