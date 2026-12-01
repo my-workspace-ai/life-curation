@@ -149,14 +149,27 @@ export interface SaveAnalysisArgs {
 const clip = (s: string | null, n: number): string | null => (s === null ? null : truncate(s, n));
 
 /** 장소 하나를 DB 상한(SAVE_LIMITS)에 맞게 자른다 */
+/**
+ * 장소 하나를 DB 상한(SAVE_LIMITS)에 맞게 자른다.
+ * 지도 링크는 잘린 이름·주소로 다시 만든다(withMapLinks와 같은 규칙). 그래도 URL 상한을 넘으면(주소 덩어리가 아주 긴 경우)
+ * 주소 없이 이름만으로 만든다 — 이름 200자는 인코딩해도 상한 안이다.
+ */
 export function clampPlaceForSave(p: Place): Place {
+  const placeName = clip(p.place_name, SAVE_LIMITS.placeName);
+  const address = clip(p.address, SAVE_LIMITS.address);
+  let links = buildMapLinks(placeName ?? "", address, p.lat, p.lng);
+  if (links.naver_map_url.length > SAVE_LIMITS.url || links.kakao_map_url.length > SAVE_LIMITS.url) {
+    links = buildMapLinks(placeName ?? "", null, p.lat, p.lng);
+  }
   return {
     ...p,
-    place_name: clip(p.place_name, SAVE_LIMITS.placeName),
-    address: clip(p.address, SAVE_LIMITS.address),
+    place_name: placeName,
+    address,
     category: clip(p.category, SAVE_LIMITS.category),
     mood: clip(p.mood, SAVE_LIMITS.mood),
     recommended_menu: p.recommended_menu.slice(0, SAVE_LIMITS.menuItems).map((m) => truncate(m, SAVE_LIMITS.menuItem)),
+    naver_map_url: links.naver_map_url,
+    kakao_map_url: links.kakao_map_url,
   };
 }
 

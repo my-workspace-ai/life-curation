@@ -107,6 +107,9 @@ function success(
   );
 }
 
+/** 캡션 수집 단계가 Claude 호출 몫으로 남겨 두는 최소 시간 */
+export const CLAUDE_RESERVE_MS = 8_000;
+
 /** 플랫폼별 수집기 기본 타임아웃 (마감까지 남은 시간이 더 짧으면 그쪽) */
 export function collectorTimeoutMs(platform: Platform): number {
   return platform === "instagram" ? INSTAGRAM_TIMEOUT_MS : DEFAULT_TIMEOUT_MS;
@@ -245,8 +248,8 @@ async function analyzeFresh(
   fail: (code: ErrorCode, message: string, detail?: string) => Response,
   deadline: Deadline,
 ): Promise<Analysis | Response> {
-  // 3. 캡션 수집 (Claude 몫 최소 시간은 남긴다)
-  const collectMs = deadline.budget(collectorTimeoutMs(info.platform));
+  // 3. 캡션 수집: Claude 몫 최소 CLAUDE_RESERVE_MS(8초)는 남긴다 → 타임아웃 = min(수집 기본값, 남은 시간 - 8초)
+  const collectMs = deadline.budget(collectorTimeoutMs(info.platform), CLAUDE_RESERVE_MS);
   if (collectMs === null) return fail("CAPTION_FETCH_FAILED", "처리 시간이 부족해 캡션을 가져오지 못했습니다");
   let post: CollectedPost;
   try {

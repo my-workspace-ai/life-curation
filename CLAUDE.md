@@ -29,7 +29,7 @@
     - 마이그레이션 `supabase/migrations/20261201100000_posts_places.sql` (로컬 Postgres 16에서 RLS·cascade·중복 방지 검증). 백엔드는 사용자 토큰으로 PostgREST·Storage를 호출(service_role 미사용). 같은 URL 재공유는 외부 호출 없이 저장분 응답.
     - 앱: 결과 화면 저장 안내, My Page(`/my`: 목록·지도·삭제·로그아웃), `AUTH_INVALID` 시 세션 갱신 후 재시도.
     - 오케스트레이터 QA 반영: auth 401·403은 GoTrue 토큰 오류 코드일 때만 AUTH_INVALID(게이트웨이 키 오류로 전원 로그아웃 방지), 앱 signOut은 `scope: 'local'`, 요청 전체 마감 40초(`_shared/deadline.ts`, 썸네일보다 RPC 우선), 원본 썸네일 URL 보존(`thumbnail_source_url`), `X-Analyze-Cache: saved`.
-    - 사용자 할 일: 카카오 개발자 앱·Supabase Kakao 공급자·Redirect URL 등록, 배포 순서 secrets(`ANALYZE_IP_SALT`) → `supabase db push` → 함수 배포 (`docs/setup.md` 6-1). 테스트 345개 통과(todo 1: Instagram /share/ 캐시 키, 다른 세션 범위).
+    - 사용자 할 일: 카카오 개발자 앱·Supabase Kakao 공급자·Redirect URL 등록, 배포 순서 secrets(`ANALYZE_IP_SALT`) → `supabase db push` → 함수 배포 (`docs/setup.md` 6-1). 테스트 349개 통과(todo 1: Instagram /share/ 캐시 키, 다른 세션 범위).
   - ④ QA 반영(2026-12-01): 저장 중복 키 = 캐시 키(`posts.post_key`, `unique(user_id, post_key)`), 저장은 `save_analysis` security definer RPC로만(입력 상한 검증, 직접 INSERT 정책 없음), 요청 마감 40초(`_shared/deadline.ts`, 썸네일보다 RPC 우선), `AUTH_INVALID`는 GoTrue 토큰 오류 코드일 때만, 로그아웃은 `local` scope.
   - **analyze 보호(캐시·호출 제한)** ✅: 성공 결과 30일 캐시(키 = 플랫폼+게시물 ID, `X-Analyze-Cache: hit|miss|off|saved`), IP당 시간 10·하루 30·전체 하루 150(캐시 미스만, 429 `RATE_LIMITED`), IP는 HMAC(`ANALYZE_IP_SALT`) 해시만 저장. DB 장애 시 fail-open. 마이그레이션 `20261201090000_analyze_cache_rate_limit.sql`.
   - 처리 순서: 토큰 확인 → 저장분 조회 → 캐시 조회 → 호출 한도 → 분석 → 캐시 저장(백그라운드) → 자동 저장 → 응답. 테스트 347개 통과(todo 2).
