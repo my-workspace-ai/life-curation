@@ -9,7 +9,8 @@ export type AnalyzeErrorCode =
   | 'UNSUPPORTED_URL'
   | 'CAPTION_FETCH_FAILED'
   | 'LLM_FAILED'
-  | 'BAD_REQUEST';
+  | 'BAD_REQUEST'
+  | 'RATE_LIMITED'; // 429, 호출 한도 초과 (message에 언제 다시 할 수 있는지 들어 있음)
 
 export interface AnalyzeRequest {
   url: string;
@@ -255,6 +256,7 @@ const ERROR_TITLE: Record<FailureCode, string> = {
   BAD_REQUEST: '링크를 보내지 못했어요',
   CAPTION_FETCH_FAILED: '영상 캡션을 가져오지 못했어요',
   LLM_FAILED: '캡션을 분석하지 못했어요',
+  RATE_LIMITED: '잠시 후 다시 시도해 주세요',
   CONFIG_MISSING: '앱 설정(Supabase 주소·키)이 비어 있어요',
   UNAUTHORIZED: '앱 설정(Supabase 키)을 확인하세요',
   TIMEOUT: '분석 시간이 너무 오래 걸렸어요',

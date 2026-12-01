@@ -60,9 +60,18 @@
 - `result` (**deprecated**, 2026-12-01 places 도입): 구버전 앱 호환용. `places[0]`의 `place_name·address·category·recommended_menu·mood`(좌표 없음), 장소가 없으면 모든 필드 `null`·메뉴 `[]`. 설치된 앱이 모두 `places`를 읽는 버전으로 바뀌면 제거한다.
 - 앱은 `places`가 없고 `result`만 있는 응답(구버전 서버)도 `result`를 1개짜리 `places`로 바꿔 처리한다.
 
+### 결과 캐시 (2026-12-01 추가, 본문 형식 변경 없음)
+- 같은 게시물을 다시 분석하면 캡션 수집·Claude 호출 없이 저장된 결과를 돌려준다. 키는 **플랫폼 + 게시물 ID**라
+  `youtu.be/ID`·`/shorts/ID`·`/watch?v=ID`, Instagram `/reel/CODE`·`/p/CODE`는 같은 게시물로 본다.
+  ID를 모르는 단축·공유 링크(`vm.tiktok.com/...`, `instagram.com/share/...`)는 정규화 URL이 키다.
+- 성공(`ok: true`, 장소 0개 포함)만 **30일** 캐시한다. 실패 응답은 캐시하지 않는다.
+- 캐시 응답도 본문은 같다. `sourceUrl`은 이번 요청 URL의 정규화 값, 지도 링크·`result`는 응답 때 다시 만든다.
+  `thumbnailUrl`은 처음 분석할 때 값이라 만료됐을 수 있다 (앱은 로드 실패 시 숨김 — 기존 규칙 그대로).
+- 응답 헤더 `X-Analyze-Cache: hit | miss | off` (`off` = 서버에 캐시 저장소 없음). 디버그·QA용이며 앱은 읽지 않아도 된다.
+
 ## Response 4xx/5xx — 실패
 ```json
-{ "ok": false, "platform": "tiktok | null", "error": { "code": "UNSUPPORTED_URL | CAPTION_FETCH_FAILED | LLM_FAILED | BAD_REQUEST", "message": "사람이 읽을 설명" } }
+{ "ok": false, "platform": "tiktok | null", "error": { "code": "UNSUPPORTED_URL | CAPTION_FETCH_FAILED | LLM_FAILED | BAD_REQUEST | RATE_LIMITED", "message": "사람이 읽을 설명" } }
 ```
 | code | HTTP | 의미 |
 |------|------|------|
@@ -70,6 +79,21 @@
 | UNSUPPORTED_URL | 422 | YouTube·TikTok·Instagram 이외 |
 | CAPTION_FETCH_FAILED | 502 | 캡션 수집 실패 |
 | LLM_FAILED | 502 | Claude 호출·JSON 파싱 실패 |
+| RATE_LIMITED | 429 | 호출 한도 초과 (2026-12-01 추가). `Retry-After` 헤더(초) |
+
+### 호출 제한 (`RATE_LIMITED`)
+- 외부 호출(캡션 수집 + Claude)을 하는 요청만 센다. **캐시 적중, `BAD_REQUEST`, `UNSUPPORTED_URL`은 세지 않는다.** 수집·분석이 실패해도 외부 호출을 했으면 센다.
+- 한도 (기본값, 서버 환경변수로 조정. 창은 KST 기준 고정 창):
+  | 한도 | 기본 | 환경변수 |
+  |---|---|---|
+  | IP당 1시간 (정시마다 초기화) | 10회 | `ANALYZE_LIMIT_IP_HOUR` |
+  | IP당 하루 (자정 초기화) | 30회 | `ANALYZE_LIMIT_IP_DAY` |
+  | 서비스 전체 하루 | 150회 | `ANALYZE_LIMIT_GLOBAL_DAY` |
+- IP는 `cf-connecting-ip` → `x-real-ip` → `x-forwarded-for` 첫 항목 순으로 읽고, IPv6는 /64 단위로 묶는다. DB에는 IP 해시만 남는다.
+- 초과 시 `429`, `platform`은 판별된 값, `error.message`는 다시 할 수 있는 때를 사람 말로 담는다
+  (예: `요청이 너무 많아요. 50분 뒤에 다시 시도해 주세요`, `오늘 분석 한도를 다 썼어요. 내일 다시 시도해 주세요`).
+  `Retry-After` 헤더는 다음 창이 열릴 때까지 남은 초.
+- 캐시·한도 저장소(DB)에 장애가 나면 한도 없이 분석한다 (fail-open, 로그 `quota=error`).
 
 ### 세부 규칙 (백엔드 구현에서 확정)
 - POST가 아닌 요청 → `BAD_REQUEST` 400 (OPTIONS는 CORS preflight로 204, 본문 없음)
@@ -93,6 +117,10 @@
 [analyze] platform=tiktok url=<정규화 URL>
 [analyze] platform=null url="<사용자 입력 url, JSON 문자열, 앞 300자>"   ← 지원하지 않는 URL
 [analyze] caption="<앞 300자, JSON 문자열>" length=<전체 글자 수>
+[analyze] cache=hit key=youtube:<ID> places=<개수>                    ← 캐시 적중 (외부 호출 없음)
+[analyze] quota=ok ip_source=cf-connecting-ip                         ← 한도 통과 (IP를 어느 헤더에서 읽었는지)
+[analyze] quota=exceeded limit=ip_hour|ip_day|global_day ip_source=...
+[analyze] cache=error op=read|write detail="..."  /  quota=error ...   ← 저장소 장애 (분석은 계속)
 [analyze] places=[...]
 [analyze] error=CAPTION_FETCH_FAILED message=... detail="<외부 응답 본문 등, URL·키 제거, 300자>"
 ```

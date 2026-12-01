@@ -1,0 +1,273 @@
+// analyze 보호: 결과 캐시 + 호출 제한. 순수 로직 + 주입된 저장소(AnalyzeStore)만 쓴다 (Deno/Node 공용).
+// 실제 저장소 구현은 store.ts (PostgREST + service_role), 테이블은 supabase/migrations/.
+import type { PlatformInfo } from "./platform.ts";
+import { CLAUDE_MODEL, MAX_PLACES } from "./claude.ts";
+import { httpsUrlOrNull, safeDetail } from "./types.ts";
+import type { LocatedPlace, Platform } from "./types.ts";
+
+// ---------------------------------------------------------------- 설정
+
+/** 캐시 유효 기간. 캡션·장소는 거의 바뀌지 않는다. 썸네일(CDN 서명 URL)은 그 전에 만료될 수 있고 앱은 로드 실패 시 숨긴다 */
+export const CACHE_TTL_SECONDS = 30 * 24 * 3600;
+
+/**
+ * 캐시 버전. 모델·프롬프트·장소 형식이 바뀌면 올린다 → 이전 항목은 읽지 않는다 (다음 분석 때 덮어씀).
+ * 지도 링크와 deprecated result는 캐시에 넣지 않고 응답 때 다시 만든다.
+ */
+export const CACHE_VERSION = `v1:${CLAUDE_MODEL}`;
+
+/** 호출 한도. 캐시 적중·잘못된 요청은 세지 않고, 외부 호출(캡션 수집 + Claude)을 하는 요청만 센다. 0 이하 = 제한 없음 */
+export interface RateLimits {
+  /** IP당 1시간 (KST 정시 기준 고정 창) */
+  ipPerHour: number;
+  /** IP당 하루 (KST 자정 기준) */
+  ipPerDay: number;
+  /** 서비스 전체 하루 — IP를 바꿔 가며 부르는 경우의 비용 상한 */
+  globalPerDay: number;
+}
+
+export const DEFAULT_RATE_LIMITS: RateLimits = { ipPerHour: 10, ipPerDay: 30, globalPerDay: 150 };
+
+/** 환경변수(ANALYZE_LIMIT_IP_HOUR / ANALYZE_LIMIT_IP_DAY / ANALYZE_LIMIT_GLOBAL_DAY)로 덮어쓰기. 숫자가 아니면 기본값 */
+export function rateLimitsFromEnv(get: (name: string) => string | undefined): RateLimits {
+  const read = (name: string, fallback: number): number => {
+    const raw = get(name)?.trim();
+    if (!raw || !/^-?\d+$/.test(raw)) return fallback;
+    return Number(raw);
+  };
+  return {
+    ipPerHour: read("ANALYZE_LIMIT_IP_HOUR", DEFAULT_RATE_LIMITS.ipPerHour),
+    ipPerDay: read("ANALYZE_LIMIT_IP_DAY", DEFAULT_RATE_LIMITS.ipPerDay),
+    globalPerDay: read("ANALYZE_LIMIT_GLOBAL_DAY", DEFAULT_RATE_LIMITS.globalPerDay),
+  };
+}
+
+// ---------------------------------------------------------------- 저장소 인터페이스
+
+/** 캐시에 넣는 성공 결과 (지도 링크 붙이기 전) */
+export interface CachedAnalysis {
+  caption: string;
+  thumbnailUrl: string | null;
+  places: LocatedPlace[];
+}
+
+export interface CacheEntry {
+  platform: Platform;
+  version: string;
+  payload: CachedAnalysis;
+  expiresAt: Date;
+}
+
+export interface QuotaRequest {
+  /** 창(window)이 들어간 카운터 키. 예: ip:<hash>:h:2026-12-01T10 */
+  key: string;
+  limit: number;
+  /** 카운터 행 보관 기간(초). 창 길이보다 길게 */
+  ttlSeconds: number;
+}
+
+export interface AnalyzeStore {
+  /** 만료 전이고 version이 같은 항목의 payload (없으면 null). payload 형식 검증은 호출하는 쪽에서 한다 */
+  getCachedAnalysis(key: string, version: string, now: Date): Promise<unknown | null>;
+  putCachedAnalysis(key: string, entry: CacheEntry): Promise<void>;
+  /**
+   * 카운터들을 한 트랜잭션에서 1씩 올린다. 하나라도 한도에 닿으면 아무것도 올리지 않는다.
+   * @returns 0 = 허용, n(1부터) = 한도에 걸린 requests[n-1]
+   */
+  consumeQuota(requests: QuotaRequest[]): Promise<number>;
+}
+
+// ---------------------------------------------------------------- 캐시
+
+/**
+ * 게시물 단위 캐시 키. ID가 있으면 platform:id (YouTube shorts/watch, Instagram /p/·/reel/ 이 같은 키),
+ * 단축·공유 링크(vm.tiktok.com, instagram.com/share/...)처럼 ID를 모르면 정규화 URL.
+ */
+export function cacheKey(info: PlatformInfo): string {
+  return info.id ? `${info.platform}:${info.id}` : `${info.platform}:url:${info.url}`;
+}
+
+function isObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+const strOrNull = (v: unknown): string | null => (typeof v === "string" ? v : null);
+const numOrNull = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+
+/** DB에서 읽은 payload 검증. 형식이 어긋나면 null (= 캐시 미스로 처리) */
+export function parseCachedAnalysis(raw: unknown): CachedAnalysis | null {
+  if (!isObject(raw) || typeof raw.caption !== "string" || !Array.isArray(raw.places)) return null;
+  if (raw.places.length > MAX_PLACES) return null;
+  const places: LocatedPlace[] = [];
+  for (const p of raw.places) {
+    if (!isObject(p) || typeof p.place_name !== "string" || p.place_name.trim() === "") return null;
+    const menu = Array.isArray(p.recommended_menu) ? p.recommended_menu.filter((m): m is string => typeof m === "string") : [];
+    let lat = numOrNull(p.lat);
+    let lng = numOrNull(p.lng);
+    if (lat === null || lng === null) lat = lng = null;
+    places.push({
+      place_name: p.place_name,
+      address: strOrNull(p.address),
+      category: strOrNull(p.category),
+      recommended_menu: menu,
+      mood: strOrNull(p.mood),
+      lat,
+      lng,
+    });
+  }
+  return { caption: raw.caption, thumbnailUrl: httpsUrlOrNull(raw.thumbnailUrl), places };
+}
+
+type Log = (line: string) => void;
+
+/** 캐시 조회. 저장소 오류는 로그만 남기고 미스로 처리 (분석은 계속) */
+export async function readCache(store: AnalyzeStore, key: string, now: Date, log: Log): Promise<CachedAnalysis | null> {
+  try {
+    const raw = await store.getCachedAnalysis(key, CACHE_VERSION, now);
+    if (raw === null || raw === undefined) return null;
+    const parsed = parseCachedAnalysis(raw);
+    if (!parsed) log(`[analyze] cache=invalid key=${key}`);
+    return parsed;
+  } catch (e) {
+    log(`[analyze] cache=error op=read detail=${JSON.stringify(safeDetail(e))}`);
+    return null;
+  }
+}
+
+/** 성공 결과 저장. 실패해도 응답에는 영향 없음 (로그만) */
+export async function writeCache(
+  store: AnalyzeStore,
+  key: string,
+  platform: Platform,
+  payload: CachedAnalysis,
+  now: Date,
+  log: Log,
+): Promise<void> {
+  try {
+    await store.putCachedAnalysis(key, {
+      platform,
+      version: CACHE_VERSION,
+      payload,
+      expiresAt: new Date(now.getTime() + CACHE_TTL_SECONDS * 1000),
+    });
+  } catch (e) {
+    log(`[analyze] cache=error op=write detail=${JSON.stringify(safeDetail(e))}`);
+  }
+}
+
+// ---------------------------------------------------------------- 호출 제한
+
+/**
+ * 클라이언트 IP. Supabase 앞단(Cloudflare)이 붙이는 cf-connecting-ip → x-real-ip → x-forwarded-for 첫 항목 순.
+ * x-forwarded-for 첫 항목은 클라이언트가 위조할 수 있다 → 서비스 전체 일일 한도로 비용 상한을 따로 둔다.
+ */
+export function clientIp(req: Request): { ip: string | null; source: string } {
+  const candidates: Array<[string, (v: string) => string | undefined]> = [
+    ["cf-connecting-ip", (v) => v],
+    ["x-real-ip", (v) => v],
+    ["x-forwarded-for", (v) => v.split(",")[0]],
+  ];
+  for (const [name, pick] of candidates) {
+    const raw = req.headers.get(name);
+    const ip = raw ? pick(raw)?.trim() : undefined;
+    if (ip) return { ip, source: name };
+  }
+  return { ip: null, source: "none" };
+}
+
+/** 같은 사용자로 볼 IP 묶음: IPv4는 주소 그대로, IPv6는 /64 (한 회선이 /64를 통째로 받는 경우가 많다) */
+export function ipBucket(ip: string | null): string {
+  if (!ip) return "unknown";
+  let s = ip.trim().toLowerCase();
+  const v4 = s.match(/^(?:::ffff:)?(\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?$/); // 1.2.3.4, 1.2.3.4:5678, ::ffff:1.2.3.4
+  if (v4) return v4[1];
+  const bracketed = s.match(/^\[([^\]]+)\]/); // [2001:db8::1]:443
+  if (bracketed) s = bracketed[1];
+  s = s.split("%")[0];
+  if (!/^[0-9a-f:]+$/.test(s) || !s.includes(":")) return `raw:${s.slice(0, 64)}`;
+  const [head, tail] = s.includes("::") ? s.split("::", 2) : [s, null];
+  const headParts = head ? head.split(":") : [];
+  const tailParts = tail ? tail.split(":") : [];
+  const fill = tail === null ? [] : Array(Math.max(0, 8 - headParts.length - tailParts.length)).fill("0");
+  const full = [...headParts, ...fill, ...tailParts];
+  return `${full.slice(0, 4).map((h) => h.replace(/^0+(?=.)/, "") || "0").join(":")}::/64`;
+}
+
+/** IP 원문을 DB에 남기지 않도록 해시 (SHA-256 앞 32자) */
+export async function hashBucket(bucket: string): Promise<string> {
+  const data = new TextEncoder().encode(`analyze-rate-limit:${bucket}`);
+  const digest = await crypto.subtle.digest("SHA-256", data);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("").slice(0, 32);
+}
+
+const KST_OFFSET_MS = 9 * 3600 * 1000;
+
+export type LimitKind = "ip_hour" | "ip_day" | "global_day";
+
+export interface QuotaPlanItem extends QuotaRequest {
+  kind: LimitKind;
+  /** 다음 창이 열릴 때까지 남은 초 */
+  retryAfterSeconds: number;
+}
+
+/** 이번 요청이 올릴 카운터 목록 (KST 고정 창). 한도 0 이하는 뺀다 */
+export function quotaPlan(ipHash: string, limits: RateLimits, now: Date): QuotaPlanItem[] {
+  const kst = new Date(now.getTime() + KST_OFFSET_MS);
+  const iso = kst.toISOString();
+  const hourId = iso.slice(0, 13); // 2026-12-01T10
+  const dayId = iso.slice(0, 10); // 2026-12-01
+  const secOfDay = kst.getUTCHours() * 3600 + kst.getUTCMinutes() * 60 + kst.getUTCSeconds();
+  const untilNextHour = 3600 - (secOfDay % 3600);
+  const untilNextDay = 86400 - secOfDay;
+  const plan: QuotaPlanItem[] = [
+    // 전체 한도를 먼저: 이미 다 썼으면 IP 카운터를 올리지 않는다 (어차피 트랜잭션으로 함께 롤백되지만 의미상 순서)
+    { kind: "global_day", key: `global:d:${dayId}`, limit: limits.globalPerDay, ttlSeconds: 2 * 86400, retryAfterSeconds: untilNextDay },
+    { kind: "ip_day", key: `ip:${ipHash}:d:${dayId}`, limit: limits.ipPerDay, ttlSeconds: 2 * 86400, retryAfterSeconds: untilNextDay },
+    { kind: "ip_hour", key: `ip:${ipHash}:h:${hourId}`, limit: limits.ipPerHour, ttlSeconds: 2 * 3600, retryAfterSeconds: untilNextHour },
+  ];
+  return plan.filter((p) => p.limit > 0);
+}
+
+export type QuotaResult =
+  | { ok: true }
+  | { ok: false; kind: LimitKind; message: string; retryAfterSeconds: number };
+
+export function limitMessage(kind: LimitKind, retryAfterSeconds: number): string {
+  switch (kind) {
+    case "ip_hour":
+      return `요청이 너무 많아요. ${Math.max(1, Math.ceil(retryAfterSeconds / 60))}분 뒤에 다시 시도해 주세요`;
+    case "ip_day":
+      return "오늘 분석 한도를 다 썼어요. 내일 다시 시도해 주세요";
+    case "global_day":
+      return "오늘 서비스 전체 분석 한도를 다 썼어요. 내일 다시 시도해 주세요";
+  }
+}
+
+/**
+ * 외부 호출 전에 한도를 1 쓴다. 저장소 오류면 허용(fail-open)하고 로그만 남긴다 —
+ * DB 장애 때 서비스가 멈추지 않게. 비용 상한은 Claude 선불 크레딧·HikerAPI 크레딧이 최종 방어선.
+ */
+export async function consumeQuota(
+  store: AnalyzeStore,
+  req: Request,
+  limits: RateLimits,
+  now: Date,
+  log: Log,
+): Promise<QuotaResult> {
+  const { ip, source } = clientIp(req);
+  try {
+    const plan = quotaPlan(await hashBucket(ipBucket(ip)), limits, now);
+    if (plan.length === 0) return { ok: true };
+    const hit = await store.consumeQuota(plan.map(({ key, limit, ttlSeconds }) => ({ key, limit, ttlSeconds })));
+    const item = hit > 0 ? plan[hit - 1] : undefined;
+    if (!item) {
+      log(`[analyze] quota=ok ip_source=${source}`);
+      return { ok: true };
+    }
+    log(`[analyze] quota=exceeded limit=${item.kind} ip_source=${source}`);
+    return { ok: false, kind: item.kind, message: limitMessage(item.kind, item.retryAfterSeconds), retryAfterSeconds: item.retryAfterSeconds };
+  } catch (e) {
+    log(`[analyze] quota=error ip_source=${source} detail=${JSON.stringify(safeDetail(e))}`);
+    return { ok: true };
+  }
+}

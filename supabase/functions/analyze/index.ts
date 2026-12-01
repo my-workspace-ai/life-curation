@@ -1,11 +1,27 @@
 // Supabase Edge Function 진입점 (Deno). 로직은 handler.ts에 있고, 여기선 환경변수만 읽어 주입한다.
 import { handleAnalyze } from "./handler.ts";
+import { rateLimitsFromEnv } from "../_shared/guard.ts";
+import { createPostgrestStore } from "../_shared/store.ts";
+
+const fetchFn = (input: string, init?: RequestInit) => fetch(input, init);
+
+// SUPABASE_URL·SUPABASE_SERVICE_ROLE_KEY는 Supabase가 Edge Function에 자동으로 넣어 준다 (secrets set 불필요).
+// 없으면(예: env 파일 없이 로컬 실행) 캐시·호출 제한 없이 동작한다.
+const store = createPostgrestStore({
+  supabaseUrl: Deno.env.get("SUPABASE_URL"),
+  serviceRoleKey: Deno.env.get("SUPABASE_SERVICE_ROLE_KEY"),
+  fetch: fetchFn,
+});
+if (!store) console.log("[analyze] store=off (SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY 없음) → 캐시·호출 제한 꺼짐");
+const limits = rateLimitsFromEnv((name) => Deno.env.get(name));
 
 Deno.serve((req: Request) =>
   handleAnalyze(req, {
-    fetch: (input, init) => fetch(input, init),
+    fetch: fetchFn,
     anthropicApiKey: Deno.env.get("ANTHROPIC_API_KEY"),
     youtubeApiKey: Deno.env.get("YOUTUBE_API_KEY"),
     hikerapiKey: Deno.env.get("HIKERAPI_KEY"),
+    store,
+    limits,
   })
 );

@@ -1,0 +1,157 @@
+// handleAnalyze + 캐시·호출 제한 (메모리 저장소)
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { handleAnalyze } from "../../analyze/handler.ts";
+import type { AnalyzeDeps } from "../../analyze/handler.ts";
+import { CACHE_VERSION } from "../guard.ts";
+import { claudeResponse, fakeFetch, jsonResponse } from "./fake-fetch.ts";
+import { fakeStore } from "./fake-store.ts";
+
+const PLACE_JSON = '{"places":[{"place_name":"성수 파스타집","address":"서울 성동구 성수동","category":"양식","recommended_menu":["파스타"],"mood":"데이트"}]}';
+
+function setup(opts: { claude?: () => Response; limits?: AnalyzeDeps["limits"] } = {}) {
+  const f = fakeFetch([
+    [/tiktok\.com\/oembed/, () => jsonResponse({ title: "성수 파스타집 #성수맛집", thumbnail_url: "https://p16.tiktokcdn.com/t.jpg" })],
+    [/googleapis\.com/, () => jsonResponse({ items: [{ snippet: { title: "성수 파스타집", description: "", tags: [] } }] })],
+    [/api\.hikerapi\.com/, () => jsonResponse({ caption_text: "성수 파스타집", location: { name: "성수 파스타집", address: "성수이로 1", city: "Seoul", lat: 37.54, lng: 127.05 } })],
+    [/anthropic\.com/, opts.claude ?? (() => claudeResponse(PLACE_JSON))],
+  ]);
+  const store = fakeStore();
+  const lines: string[] = [];
+  const d: AnalyzeDeps = {
+    fetch: f.fetch,
+    anthropicApiKey: "sk-ant-test",
+    youtubeApiKey: "yt-test",
+    hikerapiKey: "hk-test",
+    log: (l) => lines.push(l),
+    store,
+    limits: opts.limits ?? { ipPerHour: 100, ipPerDay: 100, globalPerDay: 100 },
+    now: () => new Date("2026-12-01T01:10:00Z"),
+  };
+  return { d, store, calls: f.calls, lines };
+}
+
+function post(url: string, ip = "203.0.113.7"): Request {
+  return new Request("http://localhost/functions/v1/analyze", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-forwarded-for": `${ip}, 10.0.0.1` },
+    body: JSON.stringify({ url }),
+  });
+}
+
+test("캐시 미스 → 분석 후 저장, 같은 게시물 다른 URL 형식은 외부 호출 없이 같은 결과", async () => {
+  const { d, store, calls, lines } = setup();
+  const first = await handleAnalyze(post("https://youtube.com/shorts/abcdefghijk?si=track"), d);
+  assert.equal(first.status, 200);
+  assert.equal(first.headers.get("x-analyze-cache"), "miss");
+  const firstBody = await first.json();
+  assert.equal(calls.length, 2); // YouTube + Claude
+  assert.deepEqual([...store.cache.keys()], ["youtube:abcdefghijk"]);
+  const saved = store.cache.get("youtube:abcdefghijk")!;
+  assert.equal(saved.version, CACHE_VERSION);
+  assert.equal(saved.platform, "youtube");
+  // 캐시에는 지도 링크를 넣지 않는다
+  assert.equal("naver_map_url" in saved.payload.places[0], false);
+
+  const second = await handleAnalyze(post("https://youtu.be/abcdefghijk"), d);
+  assert.equal(second.status, 200);
+  assert.equal(second.headers.get("x-analyze-cache"), "hit");
+  assert.equal(calls.length, 2, "캐시 적중은 외부 호출 없음");
+  const secondBody = await second.json();
+  // sourceUrl만 이번 요청 기준, 나머지(지도 링크·result 포함)는 같다
+  assert.equal(secondBody.sourceUrl, "https://www.youtube.com/watch?v=abcdefghijk");
+  assert.deepEqual({ ...secondBody, sourceUrl: firstBody.sourceUrl }, firstBody);
+  assert.ok(lines.includes("[analyze] cache=hit key=youtube:abcdefghijk places=1"));
+});
+
+test("Instagram 위치 태그 좌표도 캐시에서 그대로 (카카오 핀 링크 재생성)", async () => {
+  const { d, calls } = setup();
+  const a = await (await handleAnalyze(post("https://www.instagram.com/reel/Cxyz_1/"), d)).json();
+  const res = await handleAnalyze(post("https://www.instagram.com/p/Cxyz_1/?img_index=1"), d);
+  assert.equal(res.headers.get("x-analyze-cache"), "hit");
+  const b = await res.json();
+  assert.equal(calls.filter((c) => /hikerapi/.test(c.url)).length, 1);
+  assert.equal(b.places[0].lat, 37.54);
+  assert.deepEqual(b.places, a.places);
+  assert.match(b.places[0].kakao_map_url, /^https:\/\/map\.kakao\.com\/link\/map\//);
+});
+
+test("캐시 적중은 호출 한도를 쓰지 않는다", async () => {
+  const { d, store } = setup({ limits: { ipPerHour: 1, ipPerDay: 100, globalPerDay: 100 } });
+  assert.equal((await handleAnalyze(post("https://www.tiktok.com/@a/video/7300000000000000000"), d)).status, 200);
+  for (let i = 0; i < 3; i++) {
+    const res = await handleAnalyze(post("https://www.tiktok.com/@a/video/7300000000000000000?lang=ko"), d);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("x-analyze-cache"), "hit");
+  }
+  assert.equal(store.calls.filter((c) => c.startsWith("quota")).length, 1);
+});
+
+test("한도 초과 → 429 RATE_LIMITED + Retry-After, 외부 호출 없음", async () => {
+  const { d, calls, lines } = setup({ limits: { ipPerHour: 1, ipPerDay: 100, globalPerDay: 100 } });
+  assert.equal((await handleAnalyze(post("https://youtu.be/aaaaaaaaaaa"), d)).status, 200);
+  const before = calls.length;
+  const res = await handleAnalyze(post("https://youtu.be/bbbbbbbbbbb"), d);
+  assert.equal(res.status, 429);
+  assert.equal(res.headers.get("retry-after"), "3000");
+  assert.equal(res.headers.get("access-control-allow-origin"), "*");
+  assert.match(res.headers.get("access-control-expose-headers") ?? "", /retry-after/);
+  assert.deepEqual(await res.json(), {
+    ok: false,
+    platform: "youtube",
+    error: { code: "RATE_LIMITED", message: "요청이 너무 많아요. 50분 뒤에 다시 시도해 주세요" },
+  });
+  assert.equal(calls.length, before);
+  assert.ok(lines.some((l) => l.startsWith("[analyze] error=RATE_LIMITED")));
+  // 다른 IP는 통과
+  assert.equal((await handleAnalyze(post("https://youtu.be/bbbbbbbbbbb", "198.51.100.9"), d)).status, 200);
+});
+
+test("실패는 캐시하지 않는다 (다음 요청은 다시 분석), 한도는 쓴다", async () => {
+  let fail = true;
+  const { d, store, calls } = setup({ claude: () => (fail ? new Response("overloaded", { status: 529 }) : claudeResponse(PLACE_JSON)) });
+  const res = await handleAnalyze(post("https://youtu.be/ccccccccccc"), d);
+  assert.equal(res.status, 502);
+  assert.equal(store.cache.size, 0);
+  fail = false;
+  const again = await handleAnalyze(post("https://youtu.be/ccccccccccc"), d);
+  assert.equal(again.status, 200);
+  assert.equal(again.headers.get("x-analyze-cache"), "miss");
+  assert.equal(calls.filter((c) => /anthropic/.test(c.url)).length, 2);
+  assert.equal([...store.counters.values()].reduce((a, b) => Math.max(a, b), 0), 2);
+});
+
+test("장소 0개 성공도 캐시한다", async () => {
+  const { d, store } = setup({ claude: () => claudeResponse('{"places":[]}') });
+  assert.equal((await handleAnalyze(post("https://youtu.be/ddddddddddd"), d)).status, 200);
+  assert.deepEqual(store.cache.get("youtube:ddddddddddd")?.payload.places, []);
+  const res = await handleAnalyze(post("https://youtu.be/ddddddddddd"), d);
+  assert.equal(res.headers.get("x-analyze-cache"), "hit");
+  assert.deepEqual((await res.json()).places, []);
+});
+
+test("잘못된 요청·지원하지 않는 URL은 저장소를 건드리지 않는다", async () => {
+  const { d, store } = setup();
+  assert.equal((await handleAnalyze(post("https://naver.me/abc"), d)).status, 422);
+  const bad = new Request("http://localhost/", { method: "POST", body: "{}" });
+  assert.equal((await handleAnalyze(bad, d)).status, 400);
+  assert.deepEqual(store.calls, []);
+});
+
+test("저장소 장애면 캐시·한도 없이 분석 (fail-open)", async () => {
+  const { d, store, lines } = setup();
+  store.failWith = new Error("db down");
+  const res = await handleAnalyze(post("https://youtu.be/eeeeeeeeeee"), d);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("x-analyze-cache"), "miss");
+  assert.ok(lines.some((l) => l.startsWith("[analyze] cache=error op=read")));
+  assert.ok(lines.some((l) => l.startsWith("[analyze] quota=error")));
+  assert.ok(lines.some((l) => l.startsWith("[analyze] cache=error op=write")));
+});
+
+test("저장소 없으면 기존 동작 (X-Analyze-Cache: off)", async () => {
+  const { d } = setup();
+  const res = await handleAnalyze(post("https://youtu.be/fffffffffff"), { ...d, store: null });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("x-analyze-cache"), "off");
+});

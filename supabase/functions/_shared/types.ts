@@ -7,13 +7,15 @@ export type ErrorCode =
   | "BAD_REQUEST"
   | "UNSUPPORTED_URL"
   | "CAPTION_FETCH_FAILED"
-  | "LLM_FAILED";
+  | "LLM_FAILED"
+  | "RATE_LIMITED";
 
 export const ERROR_STATUS: Record<ErrorCode, number> = {
   BAD_REQUEST: 400,
   UNSUPPORTED_URL: 422,
   CAPTION_FETCH_FAILED: 502,
   LLM_FAILED: 502,
+  RATE_LIMITED: 429,
 };
 
 export interface PlaceResult {

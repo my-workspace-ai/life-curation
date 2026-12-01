@@ -90,3 +90,15 @@ test('safeHttpsUrl: https 만 (썸네일)', () => {
     assert.equal(safeHttpsUrl(bad), null, String(bad));
   }
 });
+
+test('describeFailure: RATE_LIMITED(429) 는 서버 메시지(언제 다시 할지) 유지, 나중에 재시도 가능', () => {
+  const d = describeFailure({
+    ok: false,
+    platform: 'youtube',
+    error: { code: 'RATE_LIMITED', message: '요청이 너무 많아요. 50분 뒤에 다시 시도해 주세요' },
+  });
+  assert.equal(d.title, '잠시 후 다시 시도해 주세요');
+  assert.equal(d.message, '요청이 너무 많아요. 50분 뒤에 다시 시도해 주세요');
+  assert.equal(d.code, 'RATE_LIMITED');
+  assert.equal(d.retryable, true);
+});

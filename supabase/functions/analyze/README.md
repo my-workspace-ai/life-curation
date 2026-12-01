@@ -1,6 +1,6 @@
 # analyze (POC)
 
-영상 URL → 플랫폼 판별·정규화 → 캡션 수집 → Claude(`claude-haiku-5-5`)로 장소 목록 추출(0~10개) → 위치 태그 적용 → 로그 + JSON 응답.
+영상 URL → 플랫폼 판별·정규화 → (캐시 적중이면 바로 응답 / 아니면 호출 한도 확인) → 캡션 수집 → Claude(`claude-haiku-5-5`)로 장소 목록 추출(0~10개) → 위치 태그 적용 → 캐시 저장 → 로그 + JSON 응답.
 계약은 [`docs/api-contract.md`](../../../docs/api-contract.md). 계정·키·결제까지 포함한 전체 세팅은 [`docs/setup.md`](../../../docs/setup.md)
 (한 번에 하려면 저장소 루트에서 `bash scripts/setup-backend.sh`).
 
@@ -12,6 +12,9 @@ _shared/collectors/      youtube.ts(Data API) · tiktok.ts(oEmbed) · instagram.
 _shared/claude.ts        Messages API 호출 + JSON 파싱·정규화 → PlaceResult[] (모델 상수 CLAUDE_MODEL, 상한 MAX_PLACES)
 _shared/places.ts        위치 태그(Instagram) → 이름이 맞는 장소에 주소·좌표 (attachLocation)
 _shared/maps.ts          장소 → 네이버·카카오 지도 웹 링크 (withMapLinks, 외부 호출 없음)
+_shared/guard.ts         결과 캐시 키·TTL·버전, 호출 제한(IP·전체 한도, KST 창) — AnalyzeStore 인터페이스만 사용
+_shared/store.ts         AnalyzeStore 실제 구현 (PostgREST + service_role, fetch만 사용)
+../migrations/           analyze_cache, analyze_rate_limits 테이블 + analyze_consume_quota 함수 (RLS on, service_role만)
 _shared/__tests__/       node:test 단위 테스트 (가짜 fetch)
 ```
 
@@ -59,12 +62,32 @@ supabase status                     # API URL, Publishable/anon 키 확인
 supabase functions serve analyze --env-file supabase/.env.local --no-verify-jwt
 ```
 
+로컬에서 캐시·호출 제한까지 확인하려면 `supabase start` 뒤 `supabase db reset`(로컬 DB에 마이그레이션 적용)을 먼저 한다.
+`functions serve`는 로컬 `SUPABASE_URL`·`SUPABASE_SERVICE_ROLE_KEY`를 자동으로 넣어 준다.
+
 ## 2. 배포
 
 ```bash
 supabase secrets set ANTHROPIC_API_KEY=sk-ant-... YOUTUBE_API_KEY=... HIKERAPI_KEY=...
+supabase db push                                   # 마이그레이션(캐시·호출 제한 테이블) 적용 — 함수보다 먼저
 supabase functions deploy analyze --no-verify-jwt
 ```
+- **순서: `db push` → `functions deploy`.** 테이블 없이 새 함수가 먼저 뜨면 캐시·한도 호출이 실패해 로그에 `cache=error`·`quota=error`가 남고,
+  분석은 한도 없이 계속된다 (fail-open).
+- `SUPABASE_URL`·`SUPABASE_SERVICE_ROLE_KEY`는 Supabase가 Edge Function에 자동으로 넣어 준다. **secrets set 할 필요 없고, 앱에는 절대 넣지 않는다.**
+- 한도 조정(선택): `supabase secrets set ANALYZE_LIMIT_IP_HOUR=10 ANALYZE_LIMIT_IP_DAY=30 ANALYZE_LIMIT_GLOBAL_DAY=150`
+  (0 = 그 한도 끔). 바꾼 뒤 함수가 새 값을 읽도록 `supabase functions deploy analyze --no-verify-jwt`를 다시 한다.
+
+### 배포 후 확인
+```bash
+# 같은 URL을 두 번: 첫 번째 x-analyze-cache: miss, 두 번째 hit
+curl -s -D - -o /dev/null -X POST "$SUPABASE_URL/functions/v1/analyze" \
+  -H "Content-Type: application/json" -H "Authorization: Bearer $SUPABASE_ANON_KEY" -H "apikey: $SUPABASE_ANON_KEY" \
+  -d '{"url":"https://youtube.com/shorts/<ID>"}' | grep -i x-analyze-cache
+```
+- 로그의 `quota=ok ip_source=...`로 IP를 어느 헤더에서 읽는지 확인한다. `ip_source=none`이면 모든 요청이 한 IP로 묶이니 알려 줄 것.
+- 테이블이 앱 키로 안 보이는지: `curl "$SUPABASE_URL/rest/v1/analyze_cache?select=key" -H "apikey: $SUPABASE_ANON_KEY"` → 401/403(권한 없음)이어야 한다.
+- 캐시 비우기(프롬프트를 바꿨는데 버전을 안 올렸을 때 등): 대시보드 SQL Editor에서 `delete from analyze_cache;`
 `main`에 병합되면 `.github/workflows/ci.yml`이 테스트 후 자동 배포한다 (저장소 Secrets 설정 시, `docs/setup.md` 7단계).
 
 ## 3. curl 예시
@@ -95,6 +118,9 @@ curl -i -X POST "$SUPABASE_URL/functions/v1/analyze" \
 [analyze] places=[{"place_name":"...","address":null,"category":"양식","recommended_menu":["..."],"mood":"...","lat":null,"lng":null,"naver_map_url":"https://map.naver.com/p/search/...","kakao_map_url":"https://map.kakao.com/link/search/..."}]
 [analyze] error=CAPTION_FETCH_FAILED message=TikTok oEmbed HTTP 400 detail="..."   ← detail은 로그에만
 [analyze] platform=null url="https://naver.me/..."                       ← 지원하지 않는 URL (JSON 문자열)
+[analyze] cache=hit key=youtube:<ID> places=1                             ← 캐시 적중 (외부 호출 없음)
+[analyze] quota=ok ip_source=cf-connecting-ip                             ← 한도 통과
+[analyze] quota=exceeded limit=ip_hour ip_source=...  /  error=RATE_LIMITED message=...
 ```
 
 ## 5. 테스트 (Deno 없이 Node 22로)
@@ -126,4 +152,9 @@ node --experimental-strip-types --no-warnings --test \
   Instagram `thumbnail_url`(없으면 `resources[0]`), TikTok oEmbed `thumbnail_url`. https가 아니면 `null`. CDN 서명 URL이라 만료될 수 있다.
 - 지도 링크(`naver_map_url`, `kakao_map_url`)는 URL 조립만 한다 (유료 지도 API 미사용). 검색어는 "장소명 + 주소 앞 두 덩어리".
   좌표가 있으면 카카오는 `link/map/이름,위도,경도` 핀, 네이버는 검색에 `?c=경도,위도,17,0,0,0,dh`로 중심만 맞춘다. 규칙은 계약 문서 참고.
+- 결과 캐시(`_shared/guard.ts`): 성공만 30일(`CACHE_TTL_SECONDS`). 키는 `플랫폼:게시물ID`(ID 없으면 `플랫폼:url:정규화URL`).
+  저장 값은 지도 링크를 붙이기 전 장소 목록이라 지도 규칙이 바뀌어도 캐시를 비울 필요가 없다. 모델·프롬프트·장소 형식을 바꾸면
+  `CACHE_VERSION`을 올린다 (모델 ID는 자동 포함). 만료 행은 `analyze_consume_quota` 호출 50번에 한 번꼴로 정리된다.
+- 호출 제한: 캐시 미스 요청만 IP당 시간 10·하루 30, 전체 하루 150 (KST 고정 창). 세 카운터를 한 트랜잭션에서 올리고 하나라도 넘으면
+  아무것도 올리지 않는다. IP 원문은 저장하지 않는다(해시). `x-forwarded-for`는 위조될 수 있어 전체 한도가 비용 상한 역할을 한다.
 - TikTok oEmbed는 Embed 지원 종료 예고가 있어 응답 형식이 바뀔 수 있음 → `collectors/tiktok.ts`만 교체.

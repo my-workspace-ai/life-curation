@@ -8,6 +8,8 @@ import { fetchInstagramPost } from "../_shared/collectors/instagram.ts";
 import { extractPlaces } from "../_shared/claude.ts";
 import { attachLocation } from "../_shared/places.ts";
 import { withMapLinks } from "../_shared/maps.ts";
+import { DEFAULT_RATE_LIMITS, cacheKey, consumeQuota, readCache, writeCache } from "../_shared/guard.ts";
+import type { AnalyzeStore, CachedAnalysis, RateLimits } from "../_shared/guard.ts";
 import { AnalyzeError, ERROR_STATUS, charLength, safeDetail, truncate } from "../_shared/types.ts";
 import type { CollectedPost, ErrorCode, FetchLike, Place, Platform, PlaceResult } from "../_shared/types.ts";
 
@@ -17,6 +19,11 @@ export interface AnalyzeDeps {
   youtubeApiKey: string | undefined;
   hikerapiKey: string | undefined;
   log?: (line: string) => void;
+  /** 결과 캐시 + 호출 제한 저장소 (_shared/store.ts). 없으면 둘 다 끈다 */
+  store?: AnalyzeStore | null;
+  /** 호출 한도 (기본 DEFAULT_RATE_LIMITS) */
+  limits?: RateLimits;
+  now?: () => Date;
 }
 
 /** 로그에 남기는 사용자 입력 url·캡션 최대 길이 */
@@ -31,6 +38,7 @@ export const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
+  "Access-Control-Expose-Headers": "retry-after, x-analyze-cache",
 };
 
 export interface AnalyzeSuccess {
@@ -61,11 +69,23 @@ export interface AnalyzeFailure {
   error: { code: ErrorCode; message: string };
 }
 
-function json(body: AnalyzeSuccess | AnalyzeFailure, status: number): Response {
+function json(body: AnalyzeSuccess | AnalyzeFailure, status: number, extraHeaders: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { ...CORS_HEADERS, "Content-Type": "application/json; charset=utf-8" },
+    headers: { ...CORS_HEADERS, "Content-Type": "application/json; charset=utf-8", ...extraHeaders },
   });
+}
+
+/** 캐시 적중 여부 헤더 (본문 계약은 그대로). off = 저장소 없음 */
+type CacheStatus = "hit" | "miss" | "off";
+
+function success(info: PlatformInfo, data: CachedAnalysis, cache: CacheStatus, mapped?: Place[]): Response {
+  const places = mapped ?? withMapLinks(data.places);
+  return json(
+    { ok: true, platform: info.platform, sourceUrl: info.url, caption: data.caption, thumbnailUrl: data.thumbnailUrl, places, result: legacyResult(places) },
+    200,
+    { "X-Analyze-Cache": cache },
+  );
 }
 
 export async function collectPost(info: PlatformInfo, deps: AnalyzeDeps): Promise<CollectedPost> {
@@ -87,11 +107,11 @@ export async function handleAnalyze(req: Request, deps: AnalyzeDeps): Promise<Re
   }
 
   let platform: Platform | null = null;
-  const fail = (code: ErrorCode, message: string, detail?: string): Response => {
+  const fail = (code: ErrorCode, message: string, detail?: string, headers?: Record<string, string>): Response => {
     // detail(외부 응답 본문·예외 메시지)은 로그에만. 응답 error.message에는 싣지 않는다.
     const detailPart = detail ? ` detail=${JSON.stringify(detail)}` : "";
     log(`[analyze] error=${code} message=${oneLine(message)}${detailPart}`);
-    return json({ ok: false, platform, error: { code, message } }, ERROR_STATUS[code]);
+    return json({ ok: false, platform, error: { code, message } }, ERROR_STATUS[code], headers);
   };
 
   if (req.method !== "POST") {
@@ -121,6 +141,26 @@ export async function handleAnalyze(req: Request, deps: AnalyzeDeps): Promise<Re
   platform = info.platform;
   log(`[analyze] platform=${info.platform} url=${info.url}`);
 
+  // 2-1. 캐시 적중이면 외부 호출 없이 응답 (호출 한도도 쓰지 않음). 2-2. 아니면 호출 한도 1 사용 (_shared/guard.ts)
+  const store = deps.store ?? null;
+  const now = deps.now ?? (() => new Date());
+  const key = cacheKey(info);
+  if (store) {
+    const cached = await readCache(store, key, now(), log);
+    if (cached) {
+      try {
+        const res = success(info, cached, "hit");
+        log(`[analyze] cache=hit key=${key} places=${cached.places.length}`);
+        return res;
+      } catch (e) {
+        // 캐시 행이 지도 링크 생성 중 예외를 내면 미스로 보고 새로 분석한다 (덮어써짐)
+        log(`[analyze] cache=invalid key=${key} detail=${JSON.stringify(safeDetail(e))}`);
+      }
+    }
+    const quota = await consumeQuota(store, req, deps.limits ?? DEFAULT_RATE_LIMITS, now(), log);
+    if (!quota.ok) return fail("RATE_LIMITED", quota.message, undefined, { "Retry-After": String(quota.retryAfterSeconds) });
+  }
+
   // 3. 캡션 수집
   let post: CollectedPost;
   try {
@@ -141,17 +181,18 @@ export async function handleAnalyze(req: Request, deps: AnalyzeDeps): Promise<Re
     return fail("LLM_FAILED", "Claude 처리 중 오류", safeDetail(e, [deps.anthropicApiKey]));
   }
   // 5. 위치 태그(Instagram) → 이름이 맞는 장소에 주소·좌표, 6. 장소마다 지도 링크
+  let data: CachedAnalysis;
   let places: Place[];
   try {
-    places = withMapLinks(attachLocation(extracted, post.location));
+    data = { caption, thumbnailUrl: post.thumbnailUrl, places: attachLocation(extracted, post.location) };
+    places = withMapLinks(data.places);
   } catch (e) {
     // 정규화 단계에서 막지만, 예상 못 한 예외도 계약 밖 500 대신 LLM_FAILED 로
     return fail("LLM_FAILED", "장소 정리 중 오류", safeDetail(e));
   }
   log(`[analyze] places=${JSON.stringify(places)}`);
 
-  return json(
-    { ok: true, platform: info.platform, sourceUrl: info.url, caption, thumbnailUrl: post.thumbnailUrl, places, result: legacyResult(places) },
-    200,
-  );
+  // 7. 성공만 캐시 (장소 0개도 성공). 실패는 일시적일 수 있어 캐시하지 않는다
+  if (store) await writeCache(store, key, info.platform, data, now(), log);
+  return success(info, data, store ? "miss" : "off", places);
 }
