@@ -6,6 +6,8 @@ on:
     # main은 재설계 이전 구버전 (ADR-022 병합 미결정).
     branches: [main, redesign/expo-supabase]
   pull_request:
+  # GitHub → Actions → ci → Run workflow 버튼으로 analyze를 수동 배포한다 (작업 브랜치 redesign/expo-supabase 선택).
+  workflow_dispatch:
 
 jobs:
   test:
@@ -47,9 +49,10 @@ jobs:
   deploy-analyze:
     # main에 병합되고 테스트가 통과하면 analyze 함수를 자동 배포한다.
     # 필요한 저장소 Secrets: SUPABASE_ACCESS_TOKEN, SUPABASE_PROJECT_REF (docs/setup.md 참고)
-    # 트리거 브랜치를 redesign/expo-supabase로 옮길지는 미결정 (현재는 main 그대로).
+    # 작업 브랜치(redesign/expo-supabase)는 자동 배포하지 않고 Run workflow 버튼(workflow_dispatch)으로 배포한다.
+    # 여러 세션이 병렬로 병합하고 DB 마이그레이션도 따로 적용해야 해서, 배포 시점은 사람이 고른다.
     needs: test
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     env:
       SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}

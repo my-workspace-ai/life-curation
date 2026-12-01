@@ -111,7 +111,7 @@ places (
 ```
 ├── CLAUDE.md
 ├── .claude/agents/               ← app-maker, backend-maker, qa-maker
-├── .github/workflows/ci.yml      ← 테스트·앱 타입 체크(main·redesign/expo-supabase push, PR) + main 병합 시 analyze 자동 배포 (Secrets 필요)
+├── .github/workflows/ci.yml      ← 테스트·앱 타입 체크(main·redesign/expo-supabase push, PR) + analyze 배포는 Run workflow 버튼(workflow_dispatch) (Secrets 필요)
 ├── docs/
 │   ├── api-contract.md           ← 앱↔백엔드 유일한 계약
 │   └── setup.md                  ← 사용자가 직접 할 계정·키·결제 단계

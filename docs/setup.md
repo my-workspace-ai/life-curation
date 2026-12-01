@@ -84,7 +84,7 @@ GitHub 저장소 → Settings → Secrets and variables → Actions 에 추가:
 - `SUPABASE_PROJECT_REF`: 1단계 프로젝트의 ref
 
 추가하면 `.github/workflows/ci.yml`이 `main` push 때 테스트 통과 후 `analyze`를 자동 배포한다. 없으면 테스트만 돈다.
-테스트와 앱 타입 체크는 `main`·`redesign/expo-supabase` push와 모든 PR에서 돈다. 자동 배포는 아직 `main`에서만 된다 (작업 브랜치로 옮길지는 미결정).
+테스트와 앱 타입 체크는 `main`·`redesign/expo-supabase` push와 모든 PR에서 돈다. 작업 브랜치는 자동 배포하지 않는다. GitHub → Actions → ci → **Run workflow**에서 `redesign/expo-supabase`를 골라 누르면 테스트 통과 후 `analyze`를 배포한다. DB 마이그레이션이 있으면 그 전에 적용한다.
 
 ## 월 비용 예상 (지인 10명, 하루 5번 공유 기준)
 | 항목 | 비용 |
