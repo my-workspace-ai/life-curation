@@ -302,6 +302,24 @@ const ERROR_TITLE: Record<FailureCode, string> = {
   INVALID_RESPONSE: '서버 응답을 이해하지 못했어요',
 };
 
+/**
+ * 사용자가 다음에 할 일 (오류 화면 본문). null 이면 서버·클라이언트 메시지를 그대로 보여 준다.
+ * RATE_LIMITED 는 서버 메시지가 언제 다시 할 수 있는지 알려 주고, 설정 오류는 개발자용 안내가 필요하다.
+ */
+const ERROR_HINT: Record<FailureCode, string | null> = {
+  UNSUPPORTED_URL: 'YouTube 쇼츠, Instagram 릴스, TikTok 영상 링크만 분석할 수 있어요.',
+  BAD_REQUEST: '영상 앱에서 링크를 다시 복사해 붙여 넣어 주세요.',
+  CAPTION_FETCH_FAILED: '비공개이거나 삭제된 영상일 수 있어요. 잠시 뒤 다시 시도하거나 다른 영상으로 해 보세요.',
+  LLM_FAILED: '잠시 뒤 다시 시도해 주세요.',
+  RATE_LIMITED: null,
+  AUTH_INVALID: '내 장소에서 카카오로 다시 로그인해 주세요.',
+  CONFIG_MISSING: null,
+  UNAUTHORIZED: null,
+  TIMEOUT: '서버가 붐비고 있을 수 있어요. 잠시 뒤 다시 시도해 주세요.',
+  NETWORK_ERROR: '인터넷 연결을 확인한 뒤 다시 시도해 주세요.',
+  INVALID_RESPONSE: '잠시 뒤 다시 시도해 주세요.',
+};
+
 /** 같은 요청을 다시 보내도 결과가 바뀌지 않는 오류 (입력이나 앱 설정을 고쳐야 함) */
 const NON_RETRYABLE: ReadonlySet<FailureCode> = new Set<FailureCode>([
   'UNSUPPORTED_URL',
@@ -318,7 +336,10 @@ export function isRetryable(code: FailureCode): boolean {
 
 export function describeFailure(failure: AnalyzeFailure | ClientFailure): {
   title: string;
+  /** 서버·클라이언트 원문 메시지 (로그·개발용) */
   message: string;
+  /** 화면 본문: 사용자가 다음에 할 일 */
+  hint: string;
   code: FailureCode;
   retryable: boolean;
 } {
@@ -329,6 +350,7 @@ export function describeFailure(failure: AnalyzeFailure | ClientFailure): {
   return {
     title: ERROR_TITLE[code] ?? '분석하지 못했어요',
     message: failure.error.message,
+    hint: ERROR_HINT[code] ?? failure.error.message,
     code,
     retryable: isRetryable(code) && !longWait,
   };

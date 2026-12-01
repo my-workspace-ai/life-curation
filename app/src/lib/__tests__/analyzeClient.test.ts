@@ -35,6 +35,18 @@ test('describeFailure: 원인이 드러나는 제목 + 서버 메시지 유지',
   assert.equal(u.retryable, false);
 });
 
+test('describeFailure: hint 는 사용자가 할 일, 원문은 message 에 남김', () => {
+  const n = describeFailure({ ok: false, platform: null, error: { code: 'NETWORK_ERROR', message: '네트워크 오류: TypeError' } });
+  assert.equal(n.hint, '인터넷 연결을 확인한 뒤 다시 시도해 주세요.');
+  assert.equal(n.message, '네트워크 오류: TypeError');
+
+  // 서버 메시지가 다시 할 시점을 알려 주는 RATE_LIMITED 와 개발자용 설정 오류는 원문을 그대로 쓴다
+  const r = describeFailure({ ok: false, platform: null, error: { code: 'RATE_LIMITED', message: '1시간 뒤 다시 시도해 주세요' } });
+  assert.equal(r.hint, '1시간 뒤 다시 시도해 주세요');
+  const u = describeFailure({ ok: false, platform: null, error: { code: 'UNAUTHORIZED', message: 'HTTP 401', httpStatus: 401 } });
+  assert.equal(u.hint, 'HTTP 401');
+});
+
 const R = { place_name: 'A', address: '부산 기장', category: '카페', recommended_menu: ['라떼'], mood: null };
 
 test('placesOf: places 배열 그대로 (좌표 포함)', () => {
