@@ -9,7 +9,8 @@ export type AnalyzeErrorCode =
   | 'UNSUPPORTED_URL'
   | 'CAPTION_FETCH_FAILED'
   | 'LLM_FAILED'
-  | 'BAD_REQUEST';
+  | 'BAD_REQUEST'
+  | 'AUTH_INVALID';
 
 export interface AnalyzeRequest {
   url: string;
@@ -62,6 +63,17 @@ export function safeMapUrl(v: unknown, host: string): string | null {
   }
 }
 
+/** 저장 결과 (로그인 호출일 때만). existing: 이 사용자가 같은 sourceUrl 을 이미 저장해 둠 */
+export interface SavedInfo {
+  postId: string;
+  existing: boolean;
+}
+
+export interface AnalyzeOptions {
+  /** 로그인 사용자의 access token. 있으면 Authorization 에 싣고, 없으면 anon 키 (비로그인 → 저장 안 함) */
+  accessToken?: string | null;
+}
+
 export interface AnalyzeSuccess {
   ok: true;
   platform: Platform;
@@ -71,6 +83,8 @@ export interface AnalyzeSuccess {
   thumbnailUrl: string | null;
   /** 캡션에서 찾은 장소들 (0개 이상). 구버전 서버 응답(result만)도 analyze()가 채워 준다 */
   places: Place[];
+  /** 저장 결과. 비로그인·저장 실패·구버전 서버·형식 오류면 null */
+  saved: SavedInfo | null;
   /** @deprecated 서버 호환용 (places[0]). 화면은 places 를 쓴다 */
   result?: PlaceResult;
 }
@@ -129,8 +143,8 @@ function num(v: unknown): number | null {
   return typeof v === 'number' && Number.isFinite(v) ? v : null;
 }
 
-/** 서버 항목 하나 → Place (형식이 어긋난 필드는 null/빈 배열로). place_name 이 없으면 null */
-function toPlace(raw: unknown): Place | null {
+/** 서버 항목(또는 저장된 places 행) 하나 → Place (형식이 어긋난 필드는 null/빈 배열로). place_name 이 없으면 null */
+export function toPlace(raw: unknown): Place | null {
   if (!isObject(raw)) return null;
   const place_name = str(raw.place_name);
   if (place_name === null) return null;
@@ -153,7 +167,7 @@ function toPlace(raw: unknown): Place | null {
   };
 }
 
-function isPlatform(v: unknown): v is Platform {
+export function isPlatform(v: unknown): v is Platform {
   return v === 'youtube' || v === 'tiktok' || v === 'instagram';
 }
 
@@ -169,7 +183,16 @@ function normalizeSuccess(json: AnalyzeSuccess): AnalyzeSuccess | ClientFailure 
     caption: typeof raw.caption === 'string' ? raw.caption : '',
     thumbnailUrl: safeHttpsUrl(raw.thumbnailUrl),
     places: placesOf(raw),
+    saved: savedOf(raw.saved),
   };
+}
+
+/** 응답 saved → SavedInfo. 형식이 어긋나면 null */
+export function savedOf(v: unknown): SavedInfo | null {
+  if (!isObject(v)) return null;
+  const postId = str(v.postId);
+  if (postId === null || typeof v.existing !== 'boolean') return null;
+  return { postId, existing: v.existing };
 }
 
 /**
@@ -181,7 +204,7 @@ export function placesOf(body: { places?: unknown; result?: unknown }): Place[] 
   return list.map(toPlace).filter((p): p is Place => p !== null);
 }
 
-export async function analyze(url: string): Promise<AnalyzeOutcome> {
+export async function analyze(url: string, opts: AnalyzeOptions = {}): Promise<AnalyzeOutcome> {
   if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
     return clientFailure(
       'CONFIG_MISSING',
@@ -193,13 +216,14 @@ export async function analyze(url: string): Promise<AnalyzeOutcome> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
   const body: AnalyzeRequest = { url };
+  const bearer = opts.accessToken ? opts.accessToken : SUPABASE_ANON_KEY;
 
   try {
     const res = await fetch(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+        Authorization: `Bearer ${bearer}`,
         apikey: SUPABASE_ANON_KEY,
       },
       body: JSON.stringify(body),
@@ -255,6 +279,7 @@ const ERROR_TITLE: Record<FailureCode, string> = {
   BAD_REQUEST: '링크를 보내지 못했어요',
   CAPTION_FETCH_FAILED: '영상 캡션을 가져오지 못했어요',
   LLM_FAILED: '캡션을 분석하지 못했어요',
+  AUTH_INVALID: '로그인이 만료됐어요. 다시 로그인해 주세요',
   CONFIG_MISSING: '앱 설정(Supabase 주소·키)이 비어 있어요',
   UNAUTHORIZED: '앱 설정(Supabase 키)을 확인하세요',
   TIMEOUT: '분석 시간이 너무 오래 걸렸어요',
@@ -268,6 +293,8 @@ const NON_RETRYABLE: ReadonlySet<FailureCode> = new Set<FailureCode>([
   'BAD_REQUEST',
   'CONFIG_MISSING',
   'UNAUTHORIZED',
+  // 같은 토큰으로는 다시 해도 같다. 공유 화면이 세션 갱신 → 비로그인 재시도를 자동으로 한다 (analyzeWithAuth.ts)
+  'AUTH_INVALID',
 ]);
 
 export function isRetryable(code: FailureCode): boolean {

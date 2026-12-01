@@ -2,13 +2,20 @@
  * 공유(Share Extension / Android intent)로 앱이 열리면 expo-sharing 이
  * `<scheme>://expo-sharing...` 딥링크로 앱을 띄운다. 그걸 /handle-share 로 보낸다.
  * 참고: https://docs.expo.dev/versions/latest/sdk/sharing/ (Expo Router 예제)
+ *
+ * 카카오 로그인 콜백 `lifecuration://auth-callback?code=...` 은 openAuthSessionAsync 가 직접 받아 처리한다.
+ * 같은 딥링크가 라우터로도 들어오면(Android 등) 없는 화면(+not-found)으로 가지 않게 /my 로 보낸다.
+ * code 는 넘기지 않는다 (세션 교환은 auth.ts 한 곳에서만).
  */
+import { isAuthCallbackPath } from '@/lib/authCallback';
+
 export async function redirectSystemPath({
   path,
 }: {
   path: string;
   initial: boolean;
 }): Promise<string> {
+  if (isAuthCallbackPath(path)) return '/my';
   try {
     if (new URL(path).hostname === 'expo-sharing') {
       // 매번 다른 파라미터를 붙여, handle-share 가 이미 떠 있어도 새 공유가 들어왔음을 알 수 있게 한다

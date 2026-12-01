@@ -1,18 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, AppState, Image, Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, AppState, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useIncomingShare } from 'expo-sharing';
 
 import { Button } from '@/components/Button';
-import {
-  analyze,
-  describeFailure,
-  PLATFORM_LABEL,
-  type AnalyzeOutcome,
-  type AnalyzeSuccess,
-  type Place,
-} from '@/lib/analyzeClient';
+import { Caption } from '@/components/Caption';
+import { Message } from '@/components/Message';
+import { PlaceCard } from '@/components/PlaceCard';
+import { PlatformBadge } from '@/components/PlatformBadge';
+import { Thumbnail } from '@/components/Thumbnail';
+import { analyze, describeFailure, PLATFORM_LABEL, type AnalyzeOutcome, type AnalyzeSuccess } from '@/lib/analyzeClient';
+import { authDeps } from '@/lib/auth';
+import { analyzeWithAuth } from '@/lib/analyzeWithAuth';
 import { extractUrlFromPayloads } from '@/lib/extractUrl';
+import { saveNoticeOf, type SaveNotice } from '@/lib/saveNotice';
+import { authAvailable } from '@/lib/supabase';
 import { fontSize, fontWeight, lineHeight, radius, size, spacing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
@@ -21,6 +23,7 @@ import { useTheme, useThemedStyles } from '@/theme/useTheme';
  * - 다른 앱에서 공유 → +native-intent.ts 가 /handle-share?shareAt=... 로 라우팅 → useIncomingShare 로 payload 수신
  * - 화면이 떠 있는 동안 새 공유가 오면(shareAt 변경 또는 앱 복귀) payload 를 다시 읽어 새 URL 로 재분석
  * - 홈의 테스트 입력 → ?url= 파라미터로 진입
+ * - 로그인 상태면 사용자 토큰으로 호출 → 백엔드가 자동 저장 (AUTH_INVALID 처리는 analyzeWithAuth.ts)
  */
 export default function HandleShare() {
   const { colors } = useTheme();
@@ -33,6 +36,7 @@ export default function HandleShare() {
   const [attempt, setAttempt] = useState(0);
   const [loading, setLoading] = useState(false);
   const [outcome, setOutcome] = useState<AnalyzeOutcome | null>(null);
+  const [notice, setNotice] = useState<SaveNotice | null>(null);
   const lastPayloadKey = useRef<string | null>(null);
   const currentUrl = useRef<string | null>(null);
 
@@ -97,11 +101,15 @@ export default function HandleShare() {
     let cancelled = false;
     setLoading(true);
     setOutcome(null);
-    analyze(targetUrl).then((res) => {
+    setNotice(null);
+    analyzeWithAuth(targetUrl, { analyze, ...authDeps }).then(({ outcome: res, authed, signedOut }) => {
       if (cancelled) return;
+      console.log(`[analyze] user=${authed ? 'authed' : 'anon'}${signedOut ? ' (signed out after AUTH_INVALID)' : ''}`);
       if (res.ok) {
         console.log(`[analyze] platform=${res.platform} url=${res.sourceUrl}`);
         console.log('[analyze] places=' + JSON.stringify(res.places));
+        console.log('[analyze] saved=' + JSON.stringify(res.saved));
+        setNotice(saveNoticeOf(res.saved, { authed, signedOut, authAvailable }));
       } else {
         console.log(`[analyze] error=${res.error.code} message=${res.error.message}`);
       }
@@ -127,7 +135,10 @@ export default function HandleShare() {
           <Text style={styles.muted}>캡션을 분석하고 있어요…</Text>
         </View>
       ) : outcome?.ok ? (
-        <ResultList data={outcome} />
+        <>
+          {notice ? <SaveNoticeBar notice={notice} /> : null}
+          <ResultList data={outcome} />
+        </>
       ) : failure ? (
         <Message
           tone="error"
@@ -148,6 +159,37 @@ export default function HandleShare() {
         <Button label="홈으로" variant="secondary" onPress={() => router.replace('/')} />
       </View>
     </ScrollView>
+  );
+}
+
+/** 저장 상태 안내. 비로그인이면 My Page(로그인) 이동 버튼 */
+function SaveNoticeBar({ notice }: { notice: SaveNotice }) {
+  const styles = useThemedStyles(makeStyles);
+  const tone =
+    notice.kind === 'saved' || notice.kind === 'existing'
+      ? styles.noticeSuccess
+      : notice.kind === 'failed'
+        ? styles.noticeError
+        : styles.noticeNeutral;
+  const icon = notice.kind === 'saved' || notice.kind === 'existing' ? '✓' : notice.kind === 'failed' ? '!' : 'i';
+  const iconText =
+    notice.kind === 'failed' ? styles.noticeTextError : notice.kind === 'login' ? styles.noticeTextNeutral : styles.noticeTextSuccess;
+  return (
+    <View style={[styles.notice, tone]} accessibilityRole={notice.kind === 'failed' ? 'alert' : 'summary'}>
+      <View style={styles.noticeRow}>
+        <View style={styles.noticeIcon} importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
+          <Text style={[styles.noticeIconText, iconText]}>{icon}</Text>
+        </View>
+        <Text style={styles.noticeText}>{notice.text}</Text>
+      </View>
+      {notice.kind === 'login' ? (
+        <Button label="내 장소에서 로그인" variant="secondary" onPress={() => router.push('/my')} />
+      ) : notice.kind !== 'failed' ? (
+        <Pressable accessibilityRole="link" onPress={() => router.push('/my')} hitSlop={spacing.sm}>
+          <Text style={styles.toggle}>내 장소 보기</Text>
+        </Pressable>
+      ) : null}
+    </View>
   );
 }
 
@@ -172,155 +214,19 @@ function ResultList({ data }: { data: AnalyzeSuccess }) {
 function SourceCard({ data }: { data: AnalyzeSuccess }) {
   const styles = useThemedStyles(makeStyles);
   const { platform, places, caption, thumbnailUrl } = data;
-  // CDN 썸네일은 만료·차단될 수 있다 → 로드 실패하면 자리째 숨김
-  const [thumbFailed, setThumbFailed] = useState(false);
-  const showThumb = thumbnailUrl !== null && !thumbFailed;
 
   return (
     <View style={styles.card}>
       <View style={styles.sourceRow}>
-        {showThumb ? (
-          <Image
-            source={{ uri: thumbnailUrl }}
-            style={styles.thumb}
-            resizeMode="cover"
-            accessibilityIgnoresInvertColors
-            accessibilityLabel={`${PLATFORM_LABEL[platform] ?? platform} 게시물 썸네일`}
-            onError={() => setThumbFailed(true)}
-          />
-        ) : null}
+        <Thumbnail uri={thumbnailUrl} label={`${PLATFORM_LABEL[platform] ?? platform} 게시물 썸네일`} />
         <View style={styles.sourceInfo}>
-          <View style={styles.badge}>
-            <Text style={styles.badgeText}>{PLATFORM_LABEL[platform] ?? platform}</Text>
-          </View>
+          <PlatformBadge platform={platform} />
           <Text style={styles.summaryText}>
             {places.length > 0 ? `장소 ${places.length}곳을 찾았어요` : '장소를 찾지 못했어요'}
           </Text>
         </View>
       </View>
       <Caption text={caption} />
-    </View>
-  );
-}
-
-function PlaceCard({ place, index }: { place: Place; index: number | null }) {
-  const styles = useThemedStyles(makeStyles);
-  const menu = place.recommended_menu;
-
-  return (
-    <View style={styles.card}>
-      <View style={styles.placeHeader}>
-        {index !== null ? (
-          <View style={styles.indexBadge}>
-            <Text style={styles.indexText}>{index}</Text>
-          </View>
-        ) : null}
-        <Text style={styles.placeName}>{place.place_name}</Text>
-      </View>
-
-      <Field label="주소" value={place.address} />
-      <Field label="카테고리" value={place.category} />
-      <Field label="분위기" value={place.mood} />
-
-      <View style={styles.field}>
-        <Text style={styles.fieldLabel}>추천 메뉴</Text>
-        {menu.length > 0 ? (
-          <View style={styles.chips}>
-            {menu.map((m, i) => (
-              <View key={`${i}-${m}`} style={styles.chip}>
-                <Text style={styles.chipText}>{m}</Text>
-              </View>
-            ))}
-          </View>
-        ) : (
-          <Text style={styles.fieldEmpty}>-</Text>
-        )}
-      </View>
-
-      <MapButtons place={place} />
-    </View>
-  );
-}
-
-/** 네이버·카카오 지도 웹 링크. 지도 앱이 있으면 iOS가 앱으로 연다 */
-function MapButtons({ place }: { place: Place }) {
-  const styles = useThemedStyles(makeStyles);
-  const links = [
-    { label: '네이버 지도', url: place.naver_map_url },
-    { label: '카카오맵', url: place.kakao_map_url },
-  ].filter((l): l is { label: string; url: string } => l.url !== null);
-  if (links.length === 0) return null;
-
-  const open = (url: string) => {
-    Linking.openURL(url).catch((e) => console.log(`[handle-share] map open failed: ${String(e)}`));
-  };
-
-  return (
-    <View style={styles.mapRow}>
-      {links.map((l) => (
-        <View key={l.label} style={styles.mapButton}>
-          <Button label={l.label} variant="secondary" onPress={() => open(l.url)} />
-        </View>
-      ))}
-    </View>
-  );
-}
-
-function Field({ label, value }: { label: string; value: string | null }) {
-  const styles = useThemedStyles(makeStyles);
-  return (
-    <View style={styles.field}>
-      <Text style={styles.fieldLabel}>{label}</Text>
-      <Text style={value ? styles.fieldValue : styles.fieldEmpty}>{value ?? '-'}</Text>
-    </View>
-  );
-}
-
-function Caption({ text }: { text: string }) {
-  const styles = useThemedStyles(makeStyles);
-  const [expanded, setExpanded] = useState(false);
-  if (!text) return null;
-  return (
-    <View style={styles.field}>
-      <Pressable onPress={() => setExpanded((v) => !v)} accessibilityRole="button" style={styles.captionHeader}>
-        <Text style={styles.fieldLabel}>캡션 원문</Text>
-        <Text style={styles.toggle}>{expanded ? '접기' : '펼치기'}</Text>
-      </Pressable>
-      {expanded ? <Text style={styles.captionText}>{text}</Text> : null}
-    </View>
-  );
-}
-
-function Message({
-  title,
-  body,
-  meta,
-  tone = 'neutral',
-}: {
-  title: string;
-  body?: string;
-  meta?: string;
-  tone?: 'neutral' | 'error';
-}) {
-  const styles = useThemedStyles(makeStyles);
-  const isError = tone === 'error';
-  return (
-    <View
-      style={[styles.card, isError && styles.errorCard]}
-      accessibilityRole={isError ? 'alert' : undefined}
-    >
-      {isError ? (
-        // 오류는 색(danger)만으로 구분하지 않는다: 코랄 포인트와 혼동되지 않도록 아이콘 + "오류" 문구 (ADR-017)
-        <View style={styles.errorLabelRow}>
-          <View style={styles.errorIcon}>
-            <Text style={styles.errorIconText}>!</Text>
-          </View>
-          <Text style={styles.errorLabel}>오류</Text>
-        </View>
-      ) : null}
-      <Text style={styles.messageTitle}>{title}</Text>
-      {body ? <Text style={styles.muted}>{body}</Text> : null}
-      {meta ? <Text style={styles.meta}>{meta}</Text> : null}
     </View>
   );
 }
@@ -332,7 +238,6 @@ const makeStyles = (c: Colors) =>
     center: { alignItems: 'center', gap: spacing.md, paddingVertical: spacing.xxl },
     sourceUrl: { fontSize: fontSize.caption, color: c.textTertiary },
     muted: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textSecondary },
-    meta: { fontSize: fontSize.caption, color: c.textTertiary },
     card: {
       backgroundColor: c.surface,
       borderRadius: radius.lg,
@@ -341,59 +246,33 @@ const makeStyles = (c: Colors) =>
       padding: spacing.xl,
       gap: spacing.lg,
     },
-    errorCard: { borderColor: c.danger },
-    errorLabelRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginBottom: -spacing.sm },
-    errorIcon: {
-      width: 20,
-      height: 20,
+    notice: {
+      borderRadius: radius.lg,
+      borderWidth: StyleSheet.hairlineWidth,
+      padding: spacing.lg,
+      gap: spacing.md,
+    },
+    noticeSuccess: { backgroundColor: c.successMuted, borderColor: c.success },
+    noticeError: { backgroundColor: c.dangerMuted, borderColor: c.danger },
+    noticeNeutral: { backgroundColor: c.surfaceMuted, borderColor: c.border },
+    noticeRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+    noticeIcon: {
+      width: size.statusIcon,
+      height: size.statusIcon,
       borderRadius: radius.pill,
-      backgroundColor: c.dangerMuted,
       alignItems: 'center',
       justifyContent: 'center',
+      backgroundColor: c.surface,
     },
-    errorIconText: { fontSize: fontSize.caption, fontWeight: fontWeight.bold, color: c.danger },
-    errorLabel: { fontSize: fontSize.caption, fontWeight: fontWeight.semibold, color: c.danger },
-    messageTitle: { fontSize: fontSize.bodyLarge, fontWeight: fontWeight.semibold, color: c.textPrimary },
-    badge: {
-      alignSelf: 'flex-start',
-      backgroundColor: c.accentMuted,
-      borderRadius: radius.pill,
-      paddingHorizontal: spacing.md,
-      paddingVertical: spacing.xs,
-    },
-    badgeText: { fontSize: fontSize.caption, fontWeight: fontWeight.medium, color: c.accentOnMuted },
-    placeHeader: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
-    placeName: { flexShrink: 1, fontSize: fontSize.title, lineHeight: lineHeight.title, fontWeight: fontWeight.bold, color: c.textPrimary },
-    indexBadge: {
-      width: size.indexBadge,
-      height: size.indexBadge,
-      borderRadius: radius.pill,
-      backgroundColor: c.accentMuted,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    indexText: { fontSize: fontSize.caption, fontWeight: fontWeight.bold, color: c.accentOnMuted },
+    noticeIconText: { fontSize: fontSize.caption, fontWeight: fontWeight.bold },
+    noticeTextSuccess: { color: c.success },
+    noticeTextError: { color: c.danger },
+    noticeTextNeutral: { color: c.textSecondary },
+    noticeText: { flex: 1, fontSize: fontSize.body, lineHeight: lineHeight.body, fontWeight: fontWeight.semibold, color: c.textPrimary },
     sourceRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
     sourceInfo: { flex: 1, gap: spacing.sm },
-    thumb: { width: size.thumbWidth, height: size.thumbHeight, borderRadius: radius.md, backgroundColor: c.surfaceMuted },
-    field: { gap: spacing.xs },
-    fieldLabel: { fontSize: fontSize.caption, fontWeight: fontWeight.semibold, color: c.textTertiary },
-    fieldValue: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textPrimary },
-    fieldEmpty: { fontSize: fontSize.body, color: c.textTertiary },
-    chips: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
-    chip: {
-      backgroundColor: c.surfaceMuted,
-      borderRadius: radius.pill,
-      paddingHorizontal: spacing.md,
-      paddingVertical: spacing.xs,
-    },
-    chipText: { fontSize: fontSize.body, color: c.textPrimary },
     list: { gap: spacing.lg },
-    mapRow: { flexDirection: 'row', gap: spacing.sm },
-    mapButton: { flex: 1 },
     summaryText: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.textSecondary },
-    captionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
     toggle: { fontSize: fontSize.caption, color: c.accentText, fontWeight: fontWeight.medium },
-    captionText: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textSecondary },
     actions: { gap: spacing.sm },
   });
