@@ -1,0 +1,37 @@
+{
+  "expo": {
+    "name": "Life Curation",
+    "slug": "life-curation",
+    "scheme": "lifecuration",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "bundleIdentifier": "ai.myworkspace.lifecuration",
+      "supportsTablet": false
+    },
+    "android": {
+      "package": "ai.myworkspace.lifecuration"
+    },
+    "plugins": [
+      "expo-router",
+      [
+        "expo-sharing",
+        {
+          "ios": {
+            "enabled": true,
+            "activationRule": {
+              "supportsText": true,
+              "supportsWebUrlWithMaxCount": 1
+            }
+          },
+          "android": {
+            "enabled": true,
+            "singleShareMimeTypes": ["text/plain"],
+            "multipleShareMimeTypes": []
+          }
+        }
+      ]
+    ]
+  }
+}

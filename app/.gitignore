@@ -1,0 +1,4 @@
+# 루트 .gitignore 가 .env.* 를 무시하므로 예시 파일만 다시 포함
+!.env.example
+expo-env.d.ts
+*.tsbuildinfo
