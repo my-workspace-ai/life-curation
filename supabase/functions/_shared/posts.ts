@@ -148,7 +148,6 @@ export interface SaveAnalysisArgs {
 
 const clip = (s: string | null, n: number): string | null => (s === null ? null : truncate(s, n));
 
-/** 장소 하나를 DB 상한(SAVE_LIMITS)에 맞게 자른다 */
 /**
  * 장소 하나를 DB 상한(SAVE_LIMITS)에 맞게 자른다.
  * 지도 링크는 잘린 이름·주소로 다시 만든다(withMapLinks와 같은 규칙). 그래도 URL 상한을 넘으면(주소 덩어리가 아주 긴 경우)
