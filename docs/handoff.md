@@ -1,0 +1,78 @@
+# 세션 인수인계 (오케스트레이터 → 다음 세션)
+
+> 클라우드 오케스트레이터 세션 `session_01Marb8bMyzuW9uyFyi9ahNT`(2026-12-01)의 작업 맥락.
+> 다음 세션은 **CLAUDE.md → 이 파일** 순서로 읽고 이어서 진행한다. 끝난 항목은 지우거나 "완료"로 바꾼다.
+
+## 이 세션에서 한 일 (요약)
+- 오케스트레이터로 하위 세션 3개를 지휘하고 QA(qa-maker) 후 `redesign/expo-supabase`에 병합했다.
+  - 디벨롭: ① 여러 장소 ② 지도 링크 ③ 썸네일·결과 화면 ④ 카카오 로그인 + 자동 저장 + My Page
+  - 빌드 안정화: patch-package(expo-modules-jsi Swift 6 패치), CI 작업 브랜치 테스트·앱 타입 체크, `app/.npmrc` legacy-peer-deps
+  - analyze 보호: 결과 캐시 30일, IP 호출 제한(429), IP HMAC 해시
+- 4단계 + 캐시 병합 후 QA 두 번. 반영: 저장 키 = 캐시 키(`post_key`), `save_analysis` security definer RPC만, 요청 마감 40초, AUTH_INVALID는 GoTrue 토큰 오류 코드일 때만, 로그아웃 local scope.
+- 최신 커밋: `adee7f1` (테스트 349 pass, todo 1). CI 통과.
+- 하위 세션은 모두 끝남(디벨롭 세션도 마무리 통보, 나머지 둘은 보관).
+
+## 사용자와 합의된 작업 방식
+- **기술 결정은 오케스트레이터(현재 세션)가 내리고 보고만 한다.** 가격·약관·비즈니스·결제·계정·키만 사용자에게 묻는다.
+- 사용자는 명령을 하나씩 직접 치는 것을 원하지 않는다. **터미널은 Claude가 직접 쓰고**, 물리 조작(케이블·잠금 해제·신뢰·개발자 모드·서명 팀·실기기 조작)만 짧게 요청한다.
+- 한국어로 응답. 커밋은 기존 한국어 conventional commits 형식.
+- 하위 세션을 만들 때는 "사용자에게 직접 묻지 말고 오케스트레이터에게 send_message" 규칙을 프롬프트에 넣는다.
+
+## 운영 반영 진행 상황 (사용자 직접 작업)
+| # | 항목 | 상태 |
+|---|---|---|
+| 1 | 채팅에 노출됐던 Supabase access token 폐기 + `supabase login` | 완료 |
+| 2 | `supabase migration list --linked` (두 마이그레이션 미적용 확인) | 완료 |
+| 3 | `ANALYZE_IP_SALT` secret → `supabase db push --linked` → `functions deploy analyze --no-verify-jwt` | 완료 |
+| 4 | 카카오 개발자 앱 (REST API 키, Redirect URI, Client Secret, 동의항목 닉네임·프로필만) | 완료 |
+| 5 | Supabase Auth Kakao 공급자 + Redirect URL `lifecuration://auth-callback` | 완료 |
+| 6 | 앱 재빌드 (Mac) | **진행 중 — 막힘** |
+| 7 | 실기기 확인 | 대기 |
+| 8 | (선택) GitHub Secrets `SUPABASE_ACCESS_TOKEN`·`SUPABASE_PROJECT_REF` → 병합 시 자동 배포 | 대기 |
+
+## 지금 막힌 곳 (6번)
+- `xcrun devicectl list devices`에서 iPhone 15 Pro(iOS 27.2.1) State가 **`unavailable`** → `npx expo run:ios --device`에 기기가 안 나옴.
+- 사용자가 `devicectl`의 Identifier(`da910aba-...`)를 `--device`에 넣었다가 실패함 → 그 값은 UDID가 아니다. 기기 이름이나 `xcrun xctrace list devices`의 UDID(`00008130-...`)를 쓴다.
+- 진단 순서: 케이블 직결·잠금 해제·신뢰 → Xcode Devices and Simulators(준비 작업 대기) → 개발자 모드 확인 → 재연결·Xcode 재시작·iPhone 재시동.
+
+## 6번 이후 절차
+```bash
+git checkout redesign/expo-supabase && git pull
+cat app/.env   # EXPO_PUBLIC_SUPABASE_URL, EXPO_PUBLIC_SUPABASE_ANON_KEY 존재 확인 (값 출력·공유 금지)
+cd app && rm -rf node_modules && npm install        # "expo-modules-jsi@58.0.24 ✔" 확인
+npx expo prebuild --platform ios --clean            # 새 네이티브 모듈(expo-web-browser, async-storage) + scheme 반영
+npx expo run:ios --device "<기기 이름>" --configuration Release
+```
+- `--clean`이라 서명 팀이 초기화될 수 있다 → 메인 앱·Share Extension 두 타깃 모두 Personal Team.
+- Swift Sendable 오류가 다른 파일에서 나면 같은 방식으로 고치고 `npx patch-package expo-modules-jsi`로 패치 재생성.
+
+## 7번 실기기 확인 목록
+1. My Page → 카카오 로그인 → 앱으로 복귀·로그인 상태 (KOE205 등 카카오 오류 주의: 이메일 동의항목 미사용 + "이메일 없는 사용자 허용")
+2. 로그인 상태 공유 → "저장했어요" → My Page에 게시물·장소·썸네일
+3. 같은 영상 재공유(또는 `/shorts/ID`↔`youtu.be/ID`) → "이미 저장한 게시물이에요"
+4. My Page 삭제 → 목록·Storage `thumbnails`에서 제거
+5. 로그아웃 상태 공유 → 분석 + 로그인 안내
+6. 앱 재시작 후 로그인 유지
+- 실패 시 `supabase functions logs analyze`(또는 대시보드 Logs) 확인. 같이 볼 것: `ip_source=`(none이면 전원 한 묶음 → 한도 문제), `quota=ok|error`, `cache=hit|miss|error`, `save_error=<단계>`, `user=<uuid>|anon`.
+- 만료 토큰에 GoTrue가 실제로 `bad_jwt` 등 코드를 주는지 확인(안 주면 AUTH_INVALID 대신 비로그인 처리됨).
+
+## 남은 기술 과제 (오케스트레이터 판단으로 진행 가능)
+- Instagram `/share/`·`vm.tiktok` 캐시 키가 `/reel/CODE` 키와 따로 저장됨 (todo 테스트 1건)
+- 전체 한도가 Claude까지 안 간 캐시 미스도 셈 / 동시 같은 요청 미병합 / 로그에 한도 주체 해시 접두사 없음
+- 위조 토큰 요청의 `/auth/v1/user` 호출 제한 없음, 계정 삭제 시 Storage 파일 잔존
+
+## 사용자에게 물어야 할 결정 (비즈니스)
+- 사용자당 저장 게시물 수 상한 (베타 전)
+- `analyze` 비로그인 호출을 막을 시점 / 로그인 사용자 단위 한도 전환
+- App Store 출시 시 Sign in with Apple·앱 내 계정 삭제
+- HikerAPI 계속 사용 여부 (약관 회색지대, 무료 100회 이후 비용)
+
+## ADR 반영 대기 요약 (사용자가 결정 로그에 옮김)
+- 2026-12-01 기술 결정은 오케스트레이터 세션에 위임
+- 저장·My Page: 카카오 로그인, 분석 성공 시 자동 저장, posts+places, 썸네일 Storage 복사, 백엔드는 사용자 토큰(RLS)
+- 저장 중복 키 = 캐시 키(플랫폼+게시물 ID), 저장은 security definer RPC만
+- 캐시 30일(성공만), 호출 한도 IP 10/h·30/d·전체 150/d(캐시 미스만), DB 장애 시 fail-open, IP는 HMAC 해시
+- 요청 마감 40초(썸네일보다 RPC 우선), AUTH_INVALID는 GoTrue 토큰 오류 코드일 때만, 로그아웃 local
+- analyze 자동 배포 브랜치 = `redesign/expo-supabase`(main 제외, 수동 실행 가능)
+- `app/.npmrc` legacy-peer-deps=true (SDK 업그레이드 때 재검토), patch-package로 expo-modules-jsi 패치
+- Instagram 위치 태그는 태그 이름이 장소명을 포함할 때만 적용

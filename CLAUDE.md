@@ -19,6 +19,7 @@
 - `main`은 재설계 이전 구버전(Spring Boot + Next.js + Python `poc.py`, 카카오 로그인·포트원 결제·어드민 포함). **건드리지 않는다.** 병합 시점·기존 기능 재사용 여부는 미결정 (ADR-022).
 
 ## 현재 상태 (2026-12-01)
+- **이어받는 세션은 `docs/handoff.md`를 먼저 읽는다** (진행 중인 단계·막힌 곳·합의된 작업 방식).
 - POC 실기기 검증 완료 (iOS 실기기, 2026-12-01). YouTube 쇼츠·Instagram 릴스 공유 → 결과 카드까지 동작. 테스트 138개 통과.
 - Supabase 프로젝트 `txxxapjwlakspgzydgtl` (Free, 서울). secrets: `ANTHROPIC_API_KEY`, `YOUTUBE_API_KEY`, `HIKERAPI_KEY`.
 - **디벨롭 진행 중** (사용자 합의 순서): ① 여러 장소 추출 ✅ → ② 지도 연동 ✅ → ③ 결과 화면 개선(썸네일) ✅ → ④ 저장 + My Page ✅ (코드 완료, 실기기·실 Supabase 미검증).
