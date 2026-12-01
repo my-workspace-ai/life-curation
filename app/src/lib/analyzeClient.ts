@@ -87,6 +87,7 @@ export async function analyze(url: string): Promise<AnalyzeOutcome> {
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+        apikey: SUPABASE_ANON_KEY,
       },
       body: JSON.stringify(body),
       signal: controller.signal,

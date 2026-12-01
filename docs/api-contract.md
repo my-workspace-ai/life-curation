@@ -8,6 +8,7 @@
 헤더
 - `Content-Type: application/json`
 - `Authorization: Bearer {SUPABASE_ANON_KEY}` (POC는 인증 없음, anon key만)
+- `apikey: {SUPABASE_ANON_KEY}` — 새 Supabase 프로젝트의 `sb_publishable_...` 키는 JWT가 아니라서 함께 보낸다. 함수는 `verify_jwt = false`로 배포한다.
 
 ## Request
 ```json
