@@ -9,6 +9,8 @@
 - 답하기 전에 질문자의 의도를 인터뷰 형식으로 먼저 확인한다 (선택지 질문 1~4개).
 - 사용자는 Kotlin/Spring 개발 경험이 있는 풀스택 개발자. 언어보다 최적 구조를 우선한다.
 - 빠른 POC가 최우선. 비용은 최소로 (월 3만원 이하).
+- **기술 결정은 오케스트레이터 세션이 내린다** (2026-12-01 사용자 위임). 구조·의존성·CI·배포 방식 같은 기술 선택은 사용자에게 묻지 않고 정해 진행하고, 근거와 ADR 요약을 보고에 남긴다. 하위 세션(maker)은 결정이 필요하면 사용자가 아니라 오케스트레이터에게 묻는다. 가격·약관 판단(HikerAPI 등)·비즈니스 방향·결제·계정·키는 계속 사용자가 정한다.
+- 하위 세션은 승인 없이 동작하도록 오케스트레이터가 세션을 만들 때 권한 모드를 준다. 저장소에 `bypassPermissions` 설정은 커밋하지 않는다 (저장소를 받는 모든 로컬 환경에 걸리므로).
 - 계정 생성, API 키 입력, 결제는 사용자가 직접 한다. Claude는 대신하지 않고, 단계와 명령을 준비한다.
 
 ## 저장소와 브랜치
@@ -38,7 +40,8 @@
 | 한계 | 여러 곳을 정리한 게시물은 첫 곳만 추출하거나 장소를 못 찾음. 가게명이 사진 속 글자에만 있으면 추출 불가 |
 
 ### 로컬 빌드 주의 (iOS)
-- Mac이 macOS 15(Sequoia)라 Xcode 26.3이 최신. Expo SDK 58의 `expo-modules-jsi`가 Swift 6.2.4에서 컴파일되지 않아 `node_modules/expo-modules-jsi/apple/Sources/ExpoModulesJSI/Runtime/Values/JavaScriptObject.swift`를 로컬에서 고쳐 빌드했다. `npm install` 하면 사라지므로 다시 고쳐야 한다. macOS·Xcode를 올리면 필요 없다.
+- Mac이 macOS 15(Sequoia)라 Xcode 26.3이 최신. Expo SDK 58의 `expo-modules-jsi`(58.0.24)가 Swift 6.2.4 동시성 검사로 컴파일되지 않는다 → `app/patches/expo-modules-jsi+58.0.24.patch`(`JavaScriptObject`를 `@unchecked Sendable`로)를 `patch-package`가 `npm install`/`npm ci` 뒤 `postinstall`로 자동 적용한다. 손으로 고칠 필요 없다. 이유·제거 조건은 `app/patches/README.md` (macOS·Xcode를 올려 패치 없이 빌드되면 지운다). `expo-modules-jsi` 버전이 바뀌면 패치를 다시 만든다.
+- `app/.npmrc`에 `legacy-peer-deps=true`. Expo SDK 58의 react 19.3.0 고정과 react-dom 19.3.1 peer 범위가 충돌해 기본 설정으론 ERESOLVE로 설치가 실패한다. lockfile도 이 설정으로 만든다. SDK를 올려 충돌이 없어지면 지운다.
 - 실기기 테스트는 Release 빌드(`npx expo run:ios --device <UDID> --configuration Release`)로 한다. Debug 빌드는 같은 Wi‑Fi의 Metro 접속이 필요한데 회사 네트워크에서 막혔다.
 
 ## 작업 방식: 오케스트레이터 + maker 서브에이전트 (ADR-015)
@@ -110,13 +113,14 @@ places (
 ```
 ├── CLAUDE.md
 ├── .claude/agents/               ← app-maker, backend-maker, qa-maker
-├── .github/workflows/ci.yml      ← 테스트 + main 병합 시 analyze 자동 배포 (Secrets 필요)
+├── .github/workflows/ci.yml      ← 테스트·앱 타입 체크(main·redesign/expo-supabase push, PR) + redesign/expo-supabase 병합 시 analyze 자동 배포 (Secrets 필요, 수동 실행 가능)
 ├── docs/
 │   ├── api-contract.md           ← 앱↔백엔드 유일한 계약
 │   └── setup.md                  ← 사용자가 직접 할 계정·키·결제 단계
 ├── scripts/setup-backend.sh      ← 백엔드 원클릭 세팅
 ├── app/                          ← Expo SDK 58, Expo Router
 │   ├── app.json / eas.json
+│   ├── patches/                  ← patch-package 패치 (expo-modules-jsi Swift 6 우회, README에 제거 조건)
 │   └── src/
 │       ├── app/                  ← _layout, index, handle-share, +native-intent
 │       ├── components/Button.tsx
