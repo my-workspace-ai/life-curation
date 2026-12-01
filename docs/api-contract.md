@@ -44,6 +44,21 @@
 | CAPTION_FETCH_FAILED | 502 | 캡션 수집 실패 |
 | LLM_FAILED | 502 | Claude 호출·JSON 파싱 실패 |
 
+### 세부 규칙 (백엔드 구현에서 확정)
+- POST가 아닌 요청 → `BAD_REQUEST` 400 (OPTIONS는 CORS preflight로 204)
+- http(s) URL이 아니거나 해석할 수 없는 문자열 → `UNSUPPORTED_URL` 422
+- 예상 못 한 예외는 발생 단계에 따라 `CAPTION_FETCH_FAILED` 또는 `LLM_FAILED`로 감싼다 (500 코드 없음)
+
+### `sourceUrl` 정규화
+| 플랫폼 | 입력 | 정규화 |
+|--------|------|--------|
+| YouTube | shorts | `https://www.youtube.com/shorts/ID` |
+| YouTube | youtu.be, watch, m.youtube.com | `https://www.youtube.com/watch?v=ID` |
+| TikTok | 일반 | `https://www.tiktok.com/@user/video/ID` |
+| TikTok | vm/vt 단축 URL | 쿼리만 제거하고 그대로 (oEmbed가 처리) |
+| Instagram | `/reels/CODE` | `https://www.instagram.com/reel/CODE/` |
+| Instagram | `/reel/`, `/p/` | 쿼리 제거, 경로 유지 |
+
 ## 로그 (백엔드, POC 확인용)
 ```
 [analyze] platform=tiktok url=...
