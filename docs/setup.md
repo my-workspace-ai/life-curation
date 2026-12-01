@@ -1,0 +1,97 @@
+# 세팅 가이드 — 사용자가 직접 해야 하는 것
+
+코드·설정 파일은 저장소에 모두 준비돼 있다. 아래는 **계정 생성, API 키 발급, 결제**처럼 본인만 할 수 있는 단계다.
+인프라 구성과 비용 근거는 결정 로그 ADR-019 (Project 지식 `decisions/decision-log.md`).
+
+## 한눈에 보기
+
+| 순서 | 할 일 | 비용 | 소요 |
+|---|---|---|---|
+| 0 | claude.ai에 GitHub 연결 | 무료 | 1분 |
+| 1 | Supabase 가입 + 프로젝트 생성 | 무료 | 3분 |
+| 2 | Claude API 키 발급 + 크레딧 충전 | 최소 $5 (선불) | 3분 |
+| 3 | YouTube Data API 키 발급 | 무료 | 5분 |
+| 4 | `bash scripts/setup-backend.sh` 실행 | — | 3분 |
+| 5 | 내 폰에서 앱 실행 | 무료 | 10분+ |
+| 6 | (베타) 지인에게 배포 | Android 무료 / iOS $99·년 | — |
+| 7 | (선택) GitHub 자동 배포 | 무료 | 3분 |
+
+## 0. claude.ai에 GitHub 연결
+claude.ai → Settings → Connectors → GitHub 연결. 그래야 오케스트레이터 세션이 `my-workspace-ai/life-curation`에 커밋을 올릴 수 있다.
+
+## 1. Supabase 프로젝트 (무료)
+1. https://supabase.com 가입 → New project
+2. 이름 `life-curation`, 리전은 **Northeast Asia (Seoul)** 권장, Free 플랜
+3. DB 비밀번호는 비밀번호 관리자에 저장 (POC에서는 쓰지 않음)
+
+무료 프로젝트는 1주일 동안 사용이 없으면 일시정지된다. 대시보드에서 언제든 다시 켤 수 있다.
+
+## 2. Claude API 키
+1. https://platform.claude.com → Settings → Billing에서 크레딧 충전 (최소 $5)
+2. API Keys → Create Key → 복사해 둔다 (`sk-ant-...`)
+
+분석 모델은 `claude-haiku-5-5` — 분석 1회 약 $0.0003, $5로 1만 회 이상.
+
+## 3. YouTube Data API 키
+1. https://console.cloud.google.com → 새 프로젝트 `life-curation`
+2. API 및 서비스 → 라이브러리 → **YouTube Data API v3** → 사용 설정
+3. 사용자 인증 정보 → 사용자 인증 정보 만들기 → API 키
+4. 키 제한 → API 제한사항에서 **YouTube Data API v3만** 허용
+
+## 4. 백엔드 한 번에 세팅
+```bash
+# Supabase CLI (macOS)
+brew install supabase/tap/supabase
+
+# 저장소 루트에서
+bash scripts/setup-backend.sh
+```
+스크립트가 로그인 → 프로젝트 연결 → API 키 저장(화면에 안 보임) → `analyze` 배포 → `app/.env` 작성 → 동작 확인까지 한다.
+Project ref와 publishable 키 위치는 스크립트가 안내한다. **secret / service_role 키는 앱에 넣지 않는다.**
+
+## 5. 내 폰에서 앱 실행
+```bash
+cd app
+npm install
+npx expo install --fix      # SDK 58에 맞게 버전 보정
+npx expo prebuild
+npx expo run:android        # Android 폰을 USB로 연결하거나 에뮬레이터
+npx expo run:ios --device   # iPhone 실기기 (Xcode에서 서명 팀 선택 필요)
+```
+- Expo Go로는 공유 수신이 동작하지 않는다 (네이티브 코드 필요).
+- iPhone 실기기에서 Share Extension을 쓰려면 Apple 개발자 계정이 필요할 가능성이 높다. 시뮬레이터는 무료 계정으로 가능.
+- 테스트: 유튜브/틱톡/인스타 앱에서 영상 공유 → Life Curation 선택 → 결과 카드 확인, Supabase 대시보드 → Edge Functions → analyze → Logs에서 로그 확인.
+
+## 6. (베타) 지인 10명에게 배포
+Expo 계정(무료)을 만들고 `npm i -g eas-cli && eas login`.
+
+- **Android (무료):** `cd app && eas build --profile preview --platform android` → 나온 APK 링크를 공유하면 바로 설치. Play 스토어 내부 테스트를 쓰려면 Google Play 개발자 등록 $25(1회).
+- **iOS ($99/년):** Apple Developer Program 가입 후 `eas build --profile production --platform ios` → `eas submit` → TestFlight로 초대.
+- EAS 무료 플랜은 클라우드 빌드 횟수가 제한된다 (Android·iOS 각 15회). 내 Mac에서 직접 빌드하면 횟수를 쓰지 않는다.
+- 클라우드 빌드에는 `app/.env`가 올라가지 않으므로 공개 값 두 개를 EAS에 등록한다:
+  ```bash
+  eas env:create --name EXPO_PUBLIC_SUPABASE_URL --value https://<ref>.supabase.co --environment preview --environment production --visibility plaintext
+  eas env:create --name EXPO_PUBLIC_SUPABASE_ANON_KEY --value <publishable 키> --environment preview --environment production --visibility plaintext
+  ```
+
+## 7. (선택) main에 병합되면 자동 배포
+GitHub 저장소 → Settings → Secrets and variables → Actions 에 추가:
+- `SUPABASE_ACCESS_TOKEN`: Supabase 대시보드 → Account → Access Tokens에서 발급
+- `SUPABASE_PROJECT_REF`: 1단계 프로젝트의 ref
+
+추가하면 `.github/workflows/ci.yml`이 테스트 통과 후 `analyze`를 자동 배포한다. 없으면 테스트만 돈다.
+
+## 월 비용 예상 (지인 10명, 하루 5번 공유 기준)
+| 항목 | 비용 |
+|---|---|
+| Supabase Free | $0 |
+| Claude Haiku 5.5 (월 약 1,500회) | 약 $0.5 |
+| YouTube Data API | $0 (무료 할당량 내) |
+| Expo 무료 플랜 | $0 |
+| **합계 (변동비)** | **월 $1 미만** |
+| 고정비 | Apple $99/년 (iOS 배포 시), Google $25 1회 (Play 배포 시) |
+
+정식 출시 때 Supabase Pro($25/월~)로 올리면 일시정지가 없어지고 백업이 생긴다.
+
+## 베타 전에 꼭 할 것
+`analyze`는 인증 없는 공개 주소라, 앱에서 주소와 키를 꺼내면 누구나 호출해 Claude·YouTube 사용량을 소모시킬 수 있다. 베타 배포 전에 호출 제한 또는 로그인을 붙인다 (결정 로그 미결정 사항).
