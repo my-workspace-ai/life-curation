@@ -160,10 +160,22 @@ export async function uploadThumbnail(
   return path;
 }
 
-/** 다운로드 + 업로드 */
-export async function copyThumbnail(ctx: SupabaseCtx, userId: string, url: string): Promise<string> {
-  const thumb = await downloadThumbnail(url, ctx.fetch);
-  return await uploadThumbnail(ctx, userId, thumb);
+/**
+ * 다운로드 + 업로드. budget(maxMs)가 각 단계 타임아웃을 정한다 (전체 마감 deadline.ts).
+ * 업로드 차례에 시간이 모자라면(budget → null) 업로드하지 않고 SaveStepError("upload").
+ */
+export async function copyThumbnail(
+  ctx: SupabaseCtx,
+  userId: string,
+  url: string,
+  budget: (maxMs: number) => number | null = (ms) => ms,
+): Promise<string> {
+  const downloadMs = budget(THUMBNAIL_TIMEOUT_MS);
+  if (downloadMs === null) throw new SaveStepError("thumbnail", "시간 부족으로 썸네일 복사 건너뜀");
+  const thumb = await downloadThumbnail(url, ctx.fetch, { timeoutMs: downloadMs });
+  const uploadMs = budget(UPLOAD_TIMEOUT_MS);
+  if (uploadMs === null) throw new SaveStepError("upload", "시간 부족으로 썸네일 업로드 건너뜀");
+  return await uploadThumbnail(ctx, userId, thumb, crypto.randomUUID(), uploadMs);
 }
 
 /** 저장에 쓰이지 않은 업로드 파일 정리 (best-effort, 실패하면 SaveStepError("cleanup")) */

@@ -11,6 +11,7 @@ import { AUTH_TIMEOUT_MS, verifyUser } from "../../supabase/functions/_shared/au
 import { LOOKUP_TIMEOUT_MS, RPC_TIMEOUT_MS } from "../../supabase/functions/_shared/posts.ts";
 import { THUMBNAIL_TIMEOUT_MS, UPLOAD_TIMEOUT_MS, isAllowedThumbnailUrl } from "../../supabase/functions/_shared/thumbnail.ts";
 import { STORE_TIMEOUT_MS } from "../../supabase/functions/_shared/store.ts";
+import { ANALYZE_DEADLINE_MS, createDeadline } from "../../supabase/functions/_shared/deadline.ts";
 import { INSTAGRAM_TIMEOUT_MS } from "../../supabase/functions/_shared/collectors/instagram.ts";
 import { CLAUDE_TIMEOUT_MS } from "../../supabase/functions/_shared/claude.ts";
 import { analyzeWithAuth } from "../../app/src/lib/analyzeWithAuth.ts";
@@ -43,7 +44,7 @@ interface Env {
   run(url: string, authorization?: string, headers?: Record<string, string>): Promise<{ status: number; body: any; headers: Headers; hosts: string[] }>;
 }
 
-function env(opts: { auth?: Handler; thumbnail?: Handler; limits?: AnalyzeDeps["limits"] } = {}): Env {
+function env(opts: { auth?: Handler; thumbnail?: Handler; limits?: AnalyzeDeps["limits"]; upstreams?: Upstreams; now?: () => Date } = {}): Env {
   const store = fakeStore();
   const posts = new Map<string, any>();
   const rpcCalls: any[] = [];
@@ -57,17 +58,17 @@ function env(opts: { auth?: Handler; thumbnail?: Handler; limits?: AnalyzeDeps["
     supaPaths.push(`${method} ${u.pathname}`);
     if (u.pathname === "/auth/v1/user") return opts.auth ? await opts.auth(url, init) : json({ id: UID });
     if (u.pathname === "/rest/v1/posts" && method === "GET") {
-      const row = posts.get((u.searchParams.get("source_url") ?? "").replace(/^eq\./, ""));
+      const row = posts.get((u.searchParams.get("post_key") ?? "").replace(/^eq\./, ""));
       return json(row ? [row] : []);
     }
     if (u.pathname.startsWith("/storage/v1/object/thumbnails/")) return json({ Key: "k" });
     if (u.pathname === "/rest/v1/rpc/save_analysis") {
       const b = JSON.parse(String(init?.body));
       rpcCalls.push(b);
-      const prev = posts.get(b.p_source_url);
+      const prev = posts.get(b.p_post_key);
       if (prev) return json([{ post_id: prev.id, existing: true }]);
       const id = `aaaaaaaa-bbbb-4ccc-8ddd-${String(++seq).padStart(12, "0")}`;
-      posts.set(b.p_source_url, { id, caption: b.p_caption, thumbnail_path: b.p_thumbnail_path, places: b.p_places.map((p: any, i: number) => ({ ...p, position: i })) });
+      posts.set(b.p_post_key, { id, caption: b.p_caption, thumbnail_path: b.p_thumbnail_path, thumbnail_source_url: b.p_thumbnail_source_url, places: b.p_places.map((p: any, i: number) => ({ ...p, position: i })) });
       return json([{ post_id: id, existing: false }]);
     }
     throw new Error(`unexpected supabase call ${method} ${url}`);
@@ -80,7 +81,7 @@ function env(opts: { auth?: Handler; thumbnail?: Handler; limits?: AnalyzeDeps["
     logs,
     pending,
     async run(url, authorization = "Bearer sb_publishable_test", headers = { "cf-connecting-ip": "198.51.100.7" }) {
-      const up = upstreamFetch({ ...ytUpstream, supabase, ...(opts.thumbnail ? { thumbnail: opts.thumbnail } : {}) });
+      const up = upstreamFetch({ ...(opts.upstreams ?? ytUpstream), supabase, ...(opts.thumbnail ? { thumbnail: opts.thumbnail } : {}) });
       const req = new Request("http://localhost/functions/v1/analyze", {
         method: "POST",
         headers: { "Content-Type": "application/json", apikey: "sb_publishable_test", Authorization: authorization, ...headers },
@@ -95,7 +96,7 @@ function env(opts: { auth?: Handler; thumbnail?: Handler; limits?: AnalyzeDeps["
         supabaseAnonKey: SUPABASE_ANON,
         store,
         limits: opts.limits ?? { ipPerHour: 10, ipPerDay: 30, globalPerDay: 150 },
-        now: () => new Date("2026-12-01T03:00:00Z"),
+        now: opts.now ?? (() => new Date("2026-12-01T03:00:00Z")),
         log: (l) => logs.push(l),
         background: (p) => void pending.push(p),
       });
@@ -126,7 +127,7 @@ test("병합: 비로그인이 채운 캐시를 로그인 사용자가 적중 →
   assert.match(r.body.thumbnailUrl, /\/storage\/v1\/object\/public\/thumbnails\//);
 });
 
-test("병합: 저장분이 있으면 한도가 모두 소진돼도 200, 캐시·한도 저장소를 아예 부르지 않음, X-Analyze-Cache 헤더 없음", async () => {
+test("병합: 저장분이 있으면 한도가 모두 소진돼도 200, 캐시·한도 저장소를 아예 부르지 않음, X-Analyze-Cache: saved", async () => {
   const e = env({ limits: { ipPerHour: 1, ipPerDay: 1, globalPerDay: 1 } });
   const first = await e.run(SHORTS, `Bearer ${USER_TOKEN}`);
   assert.equal(first.body.saved.existing, false);
@@ -140,8 +141,8 @@ test("병합: 저장분이 있으면 한도가 모두 소진돼도 200, 캐시·
   assert.deepEqual(again.body.saved, { postId: first.body.saved.postId, existing: true });
   assert.equal(e.store.calls.length, before, `저장분 응답이 저장소를 불렀다: ${e.store.calls.slice(before)}`);
   assert.ok(!again.hosts.includes("api.anthropic.com"));
-  // 현재 동작: 저장분 응답에는 X-Analyze-Cache 가 없다 (계약은 hit|miss|off 만 정의 — 문서 보완 필요, 보고서 참고)
-  assert.equal(again.headers.get("x-analyze-cache"), null);
+  // 저장분 응답은 X-Analyze-Cache: saved (계약 값 목록 hit|miss|off|saved)
+  assert.equal(again.headers.get("x-analyze-cache"), "saved");
   // 구버전 호환 필드
   assert.equal(again.body.result.place_name, first.body.places[0].place_name);
 });
@@ -205,7 +206,7 @@ test("병합: 로그인 + 캐시 적중인데 캐시된 CDN 썸네일이 만료(
 });
 
 test("로그 유출 없음: AUTH_INVALID 본문이 토큰·anon 키를 되돌려도 응답·로그에 없음", async () => {
-  const e = env({ auth: (_u, init) => json({ msg: `bad ${new Headers(init?.headers).get("authorization")} key=${SUPABASE_ANON}` }, 401) });
+  const e = env({ auth: (_u, init) => json({ error_code: "bad_jwt", msg: `bad ${new Headers(init?.headers).get("authorization")} key=${SUPABASE_ANON}` }, 401) });
   const r = await e.run(SHORTS, `Bearer ${USER_TOKEN}`);
   assert.equal(r.status, 401);
   const all = [JSON.stringify(r.body), ...e.logs].join("\n");
@@ -231,9 +232,9 @@ test("썸네일 SSRF: 허용 호스트 흉내·포트·계정·http·IP 는 거�
   assert.equal(isAllowedThumbnailUrl("https://scontent-icn2-1.cdninstagram.com/v/a.jpg?oe=1"), true);
 });
 
-// ---------------------------------------------------------------- 찾은 문제 (고쳐지면 todo 를 뗀다)
+// ---------------------------------------------------------------- 찾은 문제 → 고침 (회귀 테스트)
 
-test.todo("[중요] 같은 YouTube 영상을 /shorts/ID 와 youtu.be/ID 로 공유하면 같은 게시물로 저장돼야 한다 (지금은 캐시 키는 같고 저장 키 source_url 은 달라 My Page 에 중복 게시물)", async () => {
+test("[중요] 같은 YouTube 영상을 /shorts/ID 와 youtu.be/ID 로 공유하면 같은 게시물로 저장된다 (저장 키 = 캐시 키 post_key)", async () => {
   const e = env();
   const a = await e.run(SHORTS, `Bearer ${USER_TOKEN}`);
   const b = await e.run(`https://youtu.be/${YT_ID}?si=qa`, `Bearer ${USER_TOKEN}`);
@@ -242,7 +243,7 @@ test.todo("[중요] 같은 YouTube 영상을 /shorts/ID 와 youtu.be/ID 로 공�
   assert.equal(e.posts.size, 1);
 });
 
-test.todo("[중요] /auth/v1/user 가 게이트웨이 401 'Invalid API key'(서버 SUPABASE_ANON_KEY 문제)면 사용자 토큰 탓이 아니므로 AUTH_INVALID 가 아니라 비로그인 처리해야 한다 (지금은 모든 로그인 사용자가 앱에서 강제 로그아웃)", async () => {
+test("[중요] /auth/v1/user 가 게이트웨이 401 'Invalid API key'(서버 SUPABASE_ANON_KEY 문제)면 AUTH_INVALID 가 아니라 비로그인 처리 (전원 로그아웃 방지)", async () => {
   const v = await verifyUser(
     { token: USER_TOKEN, sub: UID },
     {
@@ -254,9 +255,52 @@ test.todo("[중요] /auth/v1/user 가 게이트웨이 401 'Invalid API key'(서�
   assert.equal(v.status, "unavailable");
 });
 
-test.todo("[중요] 로그인 경로 서버 최악 지연(auth·조회·캐시·한도·Instagram·Claude·썸네일·업로드·RPC·정리)이 앱 타임아웃 45초 안이어야 한다 (지금 약 88초 → 앱은 TIMEOUT 인데 서버는 저장)", () => {
-  const worst =
-    AUTH_TIMEOUT_MS + LOOKUP_TIMEOUT_MS + 2 * STORE_TIMEOUT_MS + INSTAGRAM_TIMEOUT_MS + CLAUDE_TIMEOUT_MS +
-    THUMBNAIL_TIMEOUT_MS + UPLOAD_TIMEOUT_MS + RPC_TIMEOUT_MS + UPLOAD_TIMEOUT_MS;
-  assert.ok(worst < APP_TIMEOUT_MS, `서버 최악 ${worst}ms ≥ 앱 ${APP_TIMEOUT_MS}ms`);
+test("[중요] 로그인 경로 서버 최악 지연이 앱 타임아웃 45초 안: 전체 마감 40초 + 마감 뒤 시작 가능한 호출 없음", () => {
+  // 모든 외부 호출 타임아웃은 min(기본값, 남은 시간)이라 합이 마감을 넘지 못한다. 캐시·한도 저장소 호출(고정 1.5초)만 예외라 더한다.
+  assert.ok(ANALYZE_DEADLINE_MS + 2 * STORE_TIMEOUT_MS < APP_TIMEOUT_MS, `${ANALYZE_DEADLINE_MS} + store ≥ ${APP_TIMEOUT_MS}`);
+  const t = { ms: 0 };
+  const d = createDeadline(() => t.ms);
+  for (const step of [AUTH_TIMEOUT_MS, LOOKUP_TIMEOUT_MS, INSTAGRAM_TIMEOUT_MS, CLAUDE_TIMEOUT_MS, THUMBNAIL_TIMEOUT_MS, UPLOAD_TIMEOUT_MS, RPC_TIMEOUT_MS, UPLOAD_TIMEOUT_MS]) {
+    const b = d.budget(step);
+    if (b !== null) t.ms += b; // 각 단계가 타임아웃까지 꽉 쓴 최악
+  }
+  assert.ok(t.ms <= ANALYZE_DEADLINE_MS, `${t.ms}ms`);
+});
+
+test("[중요] 마감이 가까우면 썸네일 복사를 건너뛰고 저장(RPC)은 한다, 마감을 넘기면 저장도 건너뛰고 응답", async () => {
+  // 가짜 시계: Claude 응답 시점에 36초가 지난 것으로 → 남은 4초 < 썸네일 5초 + RPC 몫 3초
+  const clock = { ms: Date.UTC(2026, 11, 1) };
+  const slowClaude: Upstreams = {
+    ...ytUpstream,
+    claude: () => {
+      clock.ms += 36_000;
+      return json({ content: [{ type: "text", text: JSON.stringify({ places: [{ place_name: "성수 파스타집" }] }) }] });
+    },
+  };
+  const e = env({ upstreams: slowClaude, now: () => new Date(clock.ms) });
+  const r = await e.run(SHORTS, `Bearer ${USER_TOKEN}`);
+  assert.equal(r.status, 200);
+  assert.equal(r.body.saved.existing, false, "RPC는 했어야 함");
+  assert.ok(!r.hosts.includes("i.ytimg.com"), "썸네일 다운로드를 시작하면 안 됨");
+  assert.equal(e.rpcCalls[0].p_thumbnail_path, null);
+  assert.equal(e.rpcCalls[0].p_thumbnail_source_url, YT_THUMB);
+  assert.ok(e.logs.some((l) => l.startsWith("[analyze] save_error=thumbnail message=시간 부족")), e.logs.join("\n"));
+
+  // 39.8초 지남 → 남은 0.2초 < 최소 단계 시간 → 저장도 건너뜀 (응답은 ok)
+  const clock2 = { ms: Date.UTC(2026, 11, 1) };
+  const e2 = env({
+    upstreams: {
+      ...ytUpstream,
+      claude: () => {
+        clock2.ms += 39_800;
+        return json({ content: [{ type: "text", text: JSON.stringify({ places: [{ place_name: "성수 파스타집" }] }) }] });
+      },
+    },
+    now: () => new Date(clock2.ms),
+  });
+  const r2 = await e2.run(SHORTS, `Bearer ${USER_TOKEN}`);
+  assert.equal(r2.status, 200);
+  assert.equal(r2.body.saved, null);
+  assert.equal(e2.rpcCalls.length, 0);
+  assert.ok(e2.logs.some((l) => l.startsWith("[analyze] save_error=rpc message=시간 부족")), e2.logs.join("\n"));
 });

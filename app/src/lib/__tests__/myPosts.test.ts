@@ -30,7 +30,7 @@ const row = (over: Record<string, unknown> = {}) => ({
 });
 
 test('select 문에 필요한 컬럼과 places 관계', () => {
-  for (const col of ['id', 'source_url', 'source_platform', 'caption', 'thumbnail_path', 'created_at', 'places(', 'position', 'naver_map_url', 'kakao_map_url']) {
+  for (const col of ['id', 'source_url', 'source_platform', 'caption', 'thumbnail_path', 'thumbnail_source_url', 'created_at', 'places(', 'position', 'naver_map_url', 'kakao_map_url']) {
     assert.ok(POSTS_SELECT.includes(col), col);
   }
 });
@@ -121,4 +121,15 @@ test('formatSavedDate: 기기 시간대 기준 YYYY.MM.DD, 읽을 수 없으면 
   assert.equal(formatSavedDate(local), '2026.12.01');
   assert.equal(formatSavedDate('nope'), null);
   assert.equal(formatSavedDate(null), null);
+});
+
+test('toSavedPost: Storage 복사본이 없으면 원본 썸네일 URL(https)로 대체', () => {
+  const p = toSavedPost(row({ thumbnail_path: null, thumbnail_source_url: 'https://i.ytimg.com/vi/x/hq.jpg' }), BASE)!;
+  assert.equal(p.thumbnailPath, null);
+  assert.equal(p.thumbnailUrl, 'https://i.ytimg.com/vi/x/hq.jpg');
+  const q = toSavedPost(row({ thumbnail_path: null, thumbnail_source_url: 'http://i.ytimg.com/x.jpg' }), BASE)!;
+  assert.equal(q.thumbnailUrl, null);
+  // 복사본이 있으면 그쪽 우선
+  const r = toSavedPost(row({ thumbnail_source_url: 'https://i.ytimg.com/vi/x/hq.jpg' }), BASE)!;
+  assert.match(r.thumbnailUrl ?? '', /\/storage\/v1\/object\/public\/thumbnails\//);
 });

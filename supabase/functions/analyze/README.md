@@ -137,23 +137,24 @@ curl -i -X POST "$SUPABASE_URL/functions/v1/analyze" \
 Authorization 토큰
  ├─ JWT payload가 role=authenticated + sub 아님 (anon 키, sb_publishable_..., 없음) → 비로그인: 분석만, saved:null
  └─ 사용자 토큰 후보 → GET /auth/v1/user (apikey=anon, Bearer=사용자 토큰, 5초)
-     ├─ 401·403 또는 id ≠ sub → AUTH_INVALID 401 (분석 안 함)
-     ├─ 네트워크 오류·5xx 등   → 비로그인으로 진행 (save_error=auth)
+     ├─ 401·403 + GoTrue 토큰 오류 코드(bad_jwt·session_not_found·session_expired·user_not_found) 또는 id ≠ sub → AUTH_INVALID 401
+     ├─ 그 밖의 401·403(게이트웨이 "Invalid API key" 등)·5xx·네트워크 오류 → 비로그인으로 진행 (save_error=auth)
      └─ 200, id = sub → user=<uuid>
-         ├─ GET /rest/v1/posts?source_url=eq.<정규화 URL>&select=...,places(...)  (5초)
-         │    ├─ 있음 → 캡션 수집·Claude 없이 저장분 그대로 응답 (saved.existing=true)
+         ├─ GET /rest/v1/posts?post_key=eq.<캐시 키>&select=...,places(...)  (5초)   ← shorts/ID·youtu.be/ID 같은 게시물
+         │    ├─ 있음 → 캡션 수집·Claude 없이 저장분 그대로 응답 (saved.existing=true, X-Analyze-Cache: saved)
          │    └─ 실패 → 로그만 (save_error=lookup), 일반 분석으로
          ├─ 캡션 수집 → Claude → 장소 정리
          ├─ 썸네일 복사: 허용 호스트(i.ytimg.com, *.cdninstagram.com, *.fbcdn.net, *.tiktokcdn.com, *.tiktokcdn-us.com)만,
          │    redirect:"error", 5초, image/jpeg|png|webp, 2MB(content-length 먼저, 본문도 실제 바이트로 다시)
          │    → POST /storage/v1/object/thumbnails/{uid}/{uuid}.{jpg|png|webp}
          │    실패하면 thumbnail_path=null, 응답 thumbnailUrl=원본 CDN URL (save_error=thumbnail / upload)
-         └─ POST /rest/v1/rpc/save_analysis (게시물 + 장소 한 트랜잭션, 10초)
+         └─ POST /rest/v1/rpc/save_analysis (게시물 + 장소 한 트랜잭션, 10초. security definer + 입력 검증, 원본 썸네일 URL도 저장)
               ├─ [{post_id, existing:false}] → saved, thumbnailUrl = {SUPABASE_URL}/storage/v1/object/public/thumbnails/{path}
               ├─ existing:true (조회 후 다른 요청이 먼저 저장) → 방금 올린 썸네일은 지우고 원본 URL
               └─ 실패 → saved:null, ok:true (save_error=rpc), 올린 썸네일은 지움 (실패 시 save_error=cleanup)
 ```
-- 모든 호출은 **사용자 토큰**으로 한다 → RLS가 그대로 적용된다. service_role 키는 쓰지 않는다.
+- 모든 호출은 **사용자 토큰**으로 한다. service_role 키는 쓰지 않는다. posts·places 직접 INSERT는 RLS로 막혀 있고 `save_analysis`로만 추가된다.
+- **전체 마감 40초** (`_shared/deadline.ts`): 위 각 호출과 캡션 수집·Claude의 타임아웃 = min(기본값, 남은 시간). 저장은 RPC 몫 3초를 남기고 썸네일 다운로드·업로드에 각 2초 이상 남을 때만 복사 → 모자라면 썸네일을 건너뛰고 RPC 우선. 남은 시간이 0.5초 미만인 단계는 건너뛰고 `save_error=<단계> message=시간 부족...`.
 - supabase-js 없이 주입된 `fetch`로 REST를 직접 부른다 (Node 테스트에서 가짜 fetch로 검증, `tests/e2e/save-flow.test.ts`).
 - 로그·응답에 사용자 토큰·anon 키·API 키를 남기지 않는다 (`detail`은 URL 제거 + 비밀값 `***` + 300자).
 - 캡션 수집·Claude가 실패하면(4xx/5xx 응답) 저장하지 않는다.

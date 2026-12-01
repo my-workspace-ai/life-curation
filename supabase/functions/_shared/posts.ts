@@ -1,7 +1,7 @@
 // posts·places 테이블 (마이그레이션 supabase/migrations/20261201100000_posts_places.sql) 조회·저장.
 // PostgREST를 사용자 토큰으로 직접 호출한다 (RLS로 본인 행만).
 import { buildMapLinks } from "./maps.ts";
-import { DEFAULT_TIMEOUT_MS, safeDetail } from "./types.ts";
+import { DEFAULT_TIMEOUT_MS, safeDetail, truncate } from "./types.ts";
 import type { Place, Platform } from "./types.ts";
 import { SaveStepError, authHeaders, supabaseFetch } from "./supabase.ts";
 import type { SupabaseCtx } from "./supabase.ts";
@@ -10,14 +10,32 @@ export const LOOKUP_TIMEOUT_MS = 5_000;
 export const RPC_TIMEOUT_MS = DEFAULT_TIMEOUT_MS;
 export const THUMBNAIL_BUCKET = "thumbnails";
 
+/**
+ * save_analysis 입력 상한. 마이그레이션(20261201100000_posts_places.sql)의 검증과 같은 값이어야 한다.
+ * 백엔드가 먼저 이 길이로 잘라 보내므로 DB 검증에 걸리면 버그다.
+ */
+export const SAVE_LIMITS = {
+  caption: 6_000,
+  places: 10,
+  placeName: 200,
+  address: 300,
+  category: 50,
+  mood: 100,
+  menuItems: 20,
+  menuItem: 100,
+  url: 2_048,
+} as const;
+
 /** 저장분 조회 select (DB 전용 id·user_id·is_public 등은 읽지 않음, position은 정렬 확인용) */
 export const SAVED_POST_SELECT =
-  "id,caption,thumbnail_path,places(position,place_name,address,category,recommended_menu,mood,lat,lng,naver_map_url,kakao_map_url)";
+  "id,caption,thumbnail_path,thumbnail_source_url,places(position,place_name,address,category,recommended_menu,mood,lat,lng,naver_map_url,kakao_map_url)";
 
 export interface SavedPost {
   postId: string;
   caption: string;
   thumbnailPath: string | null;
+  /** 원본 CDN 썸네일 (복사 실패 시 대체). 만료될 수 있음 */
+  thumbnailSourceUrl: string | null;
   places: Place[];
 }
 
@@ -32,11 +50,11 @@ export function publicThumbnailUrl(supabaseUrl: string, path: string): string {
   return `${supabaseUrl}/storage/v1/object/public/${THUMBNAIL_BUCKET}/${encoded}`;
 }
 
-/** 같은 source_url 저장분 조회 URL (사용자 토큰 → RLS로 본인 것만) */
-export function savedPostQueryUrl(supabaseUrl: string, sourceUrl: string): string {
+/** 같은 post_key(= 캐시 키, 예: youtube:VIDEOID) 저장분 조회 URL (사용자 토큰 → RLS로 본인 것만) */
+export function savedPostQueryUrl(supabaseUrl: string, postKey: string): string {
   return (
     `${supabaseUrl}/rest/v1/posts?select=${SAVED_POST_SELECT}` +
-    `&source_url=eq.${encodeURIComponent(sourceUrl)}&places.order=position.asc&limit=1`
+    `&post_key=eq.${encodeURIComponent(postKey)}&places.order=position.asc&limit=1`
   );
 }
 
@@ -91,13 +109,14 @@ export function rowToSavedPost(row: unknown): SavedPost | null {
     postId: r.id,
     caption: r.caption,
     thumbnailPath: str(r.thumbnail_path),
+    thumbnailSourceUrl: typeof r.thumbnail_source_url === "string" && r.thumbnail_source_url.startsWith("https://") ? r.thumbnail_source_url : null,
     places: rows.map(rowToPlace).filter((p): p is Place => p !== null),
   };
 }
 
-/** 같은 source_url 저장분. 없으면 null, 실패하면 SaveStepError("lookup") */
-export async function findSavedPost(ctx: SupabaseCtx, sourceUrl: string, timeoutMs = LOOKUP_TIMEOUT_MS): Promise<SavedPost | null> {
-  const res = await supabaseFetch("lookup", "posts 조회", ctx, savedPostQueryUrl(ctx.url, sourceUrl), {
+/** 같은 post_key 저장분. 없으면 null, 실패하면 SaveStepError("lookup") */
+export async function findSavedPost(ctx: SupabaseCtx, postKey: string, timeoutMs = LOOKUP_TIMEOUT_MS): Promise<SavedPost | null> {
+  const res = await supabaseFetch("lookup", "posts 조회", ctx, savedPostQueryUrl(ctx.url, postKey), {
     method: "GET",
     headers: authHeaders(ctx, { Accept: "application/json" }),
     signal: AbortSignal.timeout(timeoutMs),
@@ -116,21 +135,44 @@ export async function findSavedPost(ctx: SupabaseCtx, sourceUrl: string, timeout
 }
 
 export interface SaveAnalysisArgs {
+  /** 같은 게시물 판별 키 (guard.ts cacheKey) */
+  postKey: string;
   sourceUrl: string;
   platform: Platform;
   caption: string;
   thumbnailPath: string | null;
+  /** 원본 CDN 썸네일 URL (https만, 아니면 null로 보냄) */
+  thumbnailSourceUrl: string | null;
   places: Place[];
 }
 
-/** rpc/save_analysis 요청 body (마이그레이션의 파라미터 이름 그대로) */
-export function saveAnalysisBody(a: SaveAnalysisArgs): Record<string, unknown> {
+const clip = (s: string | null, n: number): string | null => (s === null ? null : truncate(s, n));
+
+/** 장소 하나를 DB 상한(SAVE_LIMITS)에 맞게 자른다 */
+export function clampPlaceForSave(p: Place): Place {
   return {
+    ...p,
+    place_name: clip(p.place_name, SAVE_LIMITS.placeName),
+    address: clip(p.address, SAVE_LIMITS.address),
+    category: clip(p.category, SAVE_LIMITS.category),
+    mood: clip(p.mood, SAVE_LIMITS.mood),
+    recommended_menu: p.recommended_menu.slice(0, SAVE_LIMITS.menuItems).map((m) => truncate(m, SAVE_LIMITS.menuItem)),
+  };
+}
+
+/** rpc/save_analysis 요청 body (마이그레이션의 파라미터 이름 그대로). DB 상한에 맞게 자른다 */
+export function saveAnalysisBody(a: SaveAnalysisArgs): Record<string, unknown> {
+  const thumbSrc = a.thumbnailSourceUrl && a.thumbnailSourceUrl.startsWith("https://") && a.thumbnailSourceUrl.length <= SAVE_LIMITS.url
+    ? a.thumbnailSourceUrl
+    : null;
+  return {
+    p_post_key: a.postKey,
     p_source_url: a.sourceUrl,
     p_platform: a.platform,
-    p_caption: a.caption,
+    p_caption: truncate(a.caption, SAVE_LIMITS.caption),
     p_thumbnail_path: a.thumbnailPath,
-    p_places: a.places,
+    p_thumbnail_source_url: thumbSrc,
+    p_places: a.places.filter((p) => p.place_name !== null).slice(0, SAVE_LIMITS.places).map(clampPlaceForSave),
   };
 }
 

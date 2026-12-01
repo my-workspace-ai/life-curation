@@ -10,7 +10,7 @@ import {
   readLimited,
   thumbnailMime,
 } from "../thumbnail.ts";
-import { parseSaveResult, publicThumbnailUrl, rowToPlace, rowToSavedPost, saveAnalysisBody, savedPostQueryUrl } from "../posts.ts";
+import { SAVE_LIMITS, parseSaveResult, publicThumbnailUrl, rowToPlace, rowToSavedPost, saveAnalysisBody, savedPostQueryUrl } from "../posts.ts";
 import { SaveStepError, normalizeSupabaseUrl } from "../supabase.ts";
 import { fakeFetch, jsonResponse } from "./fake-fetch.ts";
 
@@ -62,7 +62,7 @@ test("isUuid", () => {
   assert.ok(!isUuid(1));
 });
 
-test("verifyUser: 200 + id 일치 → ok / 401·403·불일치 → invalid / 5xx·네트워크 → unavailable", async () => {
+test("verifyUser: 200 + id 일치 → ok / 401·403 + 토큰 오류 코드·불일치 → invalid / 그 밖 401·403·5xx·네트워크 → unavailable", async () => {
   const c = { token: jwt({ sub: UID, role: "authenticated" }), sub: UID };
   const base = { supabaseUrl: "https://x.supabase.co", anonKey: "ANONKEY" };
   const run = (h: () => Response | Promise<Response>) => verifyUser(c, { ...base, fetch: fakeFetch([[/\/auth\/v1\/user$/, h]]).fetch });
@@ -74,15 +74,21 @@ test("verifyUser: 200 + id 일치 → ok / 401·403·불일치 → invalid / 5xx
   assert.equal(h.Authorization, `Bearer ${c.token}`);
   assert.ok(calls[0].init?.signal instanceof AbortSignal);
 
-  assert.equal((await run(() => jsonResponse({ msg: "expired" }, 401))).status, "invalid");
-  assert.equal((await run(() => jsonResponse({ msg: "bad_jwt" }, 403))).status, "invalid");
+  // GoTrue 형식 두 가지 (error_code 필드 / 문자열 code)
+  assert.equal((await run(() => jsonResponse({ code: 403, error_code: "bad_jwt", msg: "token is expired" }, 403))).status, "invalid");
+  assert.equal((await run(() => jsonResponse({ code: "session_not_found", message: "x" }, 401))).status, "invalid");
+  assert.equal((await run(() => jsonResponse({ code: 404, error_code: "user_not_found" }, 403))).status, "invalid");
+  // 토큰 오류 코드가 아닌 401·403 = 서버 설정 문제 → 비로그인 처리 (전원 로그아웃 방지)
+  assert.equal((await run(() => jsonResponse({ message: "Invalid API key", hint: "Double check" }, 401))).status, "unavailable");
+  assert.equal((await run(() => jsonResponse({ code: 401, error_code: "no_authorization" }, 401))).status, "unavailable");
+  assert.equal((await run(() => jsonResponse({ msg: "expired" }, 401))).status, "unavailable");
   assert.equal((await run(() => jsonResponse({ id: "99999999-2222-4333-8444-555555555555" }))).status, "invalid");
   assert.equal((await run(() => jsonResponse({}, 500))).status, "unavailable");
   assert.equal((await run(() => jsonResponse({}, 429))).status, "unavailable");
   assert.equal((await run(() => new Response("not json"))).status, "unavailable");
   assert.equal((await run(() => Promise.reject(new TypeError("network")))).status, "unavailable");
   // 응답 본문에 토큰이 섞여 와도 detail 에서 가림
-  const r = await run(() => new Response(`bad ${c.token} ANONKEY`, { status: 401 }));
+  const r = await run(() => new Response(JSON.stringify({ error_code: "bad_jwt", msg: `bad ${c.token} ANONKEY` }), { status: 401 }));
   assert.equal(r.status, "invalid");
   if (r.status === "invalid") assert.ok(!r.detail?.includes(c.token) && !r.detail?.includes("ANONKEY"), r.detail);
 });
@@ -172,11 +178,11 @@ test("normalizeSupabaseUrl: 끝 슬래시 제거, http(s)만", () => {
 });
 
 test("savedPostQueryUrl / publicThumbnailUrl", () => {
-  const u = savedPostQueryUrl("https://abc.supabase.co", "https://www.youtube.com/watch?v=AbC&x=1");
-  assert.ok(u.startsWith("https://abc.supabase.co/rest/v1/posts?select=id,caption,thumbnail_path,places("), u);
-  assert.ok(u.includes("&source_url=eq.https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3DAbC%26x%3D1&"), u);
+  const u = savedPostQueryUrl("https://abc.supabase.co", "tiktok:url:https://vm.tiktok.com/Z?a=1&b=2");
+  assert.ok(u.startsWith("https://abc.supabase.co/rest/v1/posts?select=id,caption,thumbnail_path,thumbnail_source_url,places("), u);
+  assert.ok(u.includes("&post_key=eq.tiktok%3Aurl%3Ahttps%3A%2F%2Fvm.tiktok.com%2FZ%3Fa%3D1%26b%3D2&"), u);
   assert.ok(u.includes("&places.order=position.asc&limit=1"), u);
-  assert.equal(new URL(u).searchParams.get("source_url"), "eq.https://www.youtube.com/watch?v=AbC&x=1");
+  assert.equal(new URL(u).searchParams.get("post_key"), "eq.tiktok:url:https://vm.tiktok.com/Z?a=1&b=2");
   assert.equal(
     publicThumbnailUrl("https://abc.supabase.co", `${UID}/f.jpg`),
     `https://abc.supabase.co/storage/v1/object/public/thumbnails/${UID}/f.jpg`,
@@ -237,16 +243,37 @@ test("rowToSavedPost: position 순, 이상한 행은 null", () => {
 });
 
 test("saveAnalysisBody / parseSaveResult: 마이그레이션 파라미터·반환 모양", () => {
-  assert.deepEqual(Object.keys(saveAnalysisBody({ sourceUrl: "u", platform: "youtube", caption: "c", thumbnailPath: null, places: [] })), [
-    "p_source_url",
-    "p_platform",
-    "p_caption",
-    "p_thumbnail_path",
-    "p_places",
-  ]);
+  assert.deepEqual(
+    Object.keys(saveAnalysisBody({ postKey: "k", sourceUrl: "u", platform: "youtube", caption: "c", thumbnailPath: null, thumbnailSourceUrl: null, places: [] })),
+    ["p_post_key", "p_source_url", "p_platform", "p_caption", "p_thumbnail_path", "p_thumbnail_source_url", "p_places"],
+  );
   assert.deepEqual(parseSaveResult([{ post_id: "p", existing: false }]), { postId: "p", existing: false });
   assert.deepEqual(parseSaveResult({ post_id: "p", existing: true }), { postId: "p", existing: true });
   assert.equal(parseSaveResult([]), null);
   assert.equal(parseSaveResult([{ post_id: null, existing: false }]), null);
   assert.equal(parseSaveResult([{ post_id: "p", existing: "false" }]), null);
+});
+
+test("saveAnalysisBody: DB 상한(SAVE_LIMITS)에 맞게 자름, 원본 썸네일은 https만", () => {
+  const long = (n: number) => "가".repeat(n);
+  const place = {
+    place_name: long(300), address: long(400), category: long(60), mood: long(120),
+    recommended_menu: Array.from({ length: 30 }, () => long(150)),
+    lat: null, lng: null, naver_map_url: "https://map.naver.com/p/search/a", kakao_map_url: "https://map.kakao.com/link/search/a",
+  };
+  const b = saveAnalysisBody({
+    postKey: "k", sourceUrl: "https://u", platform: "youtube", caption: long(7000), thumbnailPath: null,
+    thumbnailSourceUrl: "http://i.ytimg.com/a.jpg", places: Array.from({ length: 12 }, () => place),
+  }) as any;
+  assert.equal([...b.p_caption].length, SAVE_LIMITS.caption);
+  assert.equal(b.p_places.length, SAVE_LIMITS.places);
+  const p = b.p_places[0];
+  assert.equal([...p.place_name].length, SAVE_LIMITS.placeName);
+  assert.equal([...p.address].length, SAVE_LIMITS.address);
+  assert.equal([...p.category].length, SAVE_LIMITS.category);
+  assert.equal([...p.mood].length, SAVE_LIMITS.mood);
+  assert.equal(p.recommended_menu.length, SAVE_LIMITS.menuItems);
+  assert.equal([...p.recommended_menu[0]].length, SAVE_LIMITS.menuItem);
+  assert.equal(b.p_thumbnail_source_url, null);
+  assert.equal((saveAnalysisBody({ postKey: "k", sourceUrl: "https://u", platform: "youtube", caption: "c", thumbnailPath: null, thumbnailSourceUrl: "https://i.ytimg.com/a.jpg", places: [] }) as any).p_thumbnail_source_url, "https://i.ytimg.com/a.jpg");
 });

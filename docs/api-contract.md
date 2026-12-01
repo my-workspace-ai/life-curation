@@ -50,8 +50,8 @@
   - 플랫폼 CDN 주소라 **만료될 수 있다** (Instagram·TikTok은 서명 URL). 앱은 로드 실패 시 숨긴다. 저장(My Page) 단계에서 보관 방식을 정한다.
   - 앱은 `https`가 아니거나 필드가 없으면(구버전 서버) `null`로 본다.
 - `saved`: 저장 결과. 비로그인 호출이거나 저장에 실패하면 `null` (분석 결과는 그대로 `ok: true`, 실패 원인은 백엔드 로그에만).
-  - 조회와 저장 사이에 같은 URL이 먼저 저장된 경우(동시 요청): 이번 분석 결과에 `saved.existing: true`를 붙여 돌려주고, 방금 올린 썸네일 파일은 지운다.
-  - `existing: false`: 이번에 새로 저장함. `existing: true`: 이 사용자가 같은 `sourceUrl`을 이미 저장해 둠 → **외부 호출(캡션 수집·Claude) 없이** 저장된 게시물(`caption`, `thumbnailUrl`, `places`)을 그대로 돌려준다.
+  - 조회와 저장 사이에 같은 게시물이 먼저 저장된 경우(동시 요청): 이번 분석 결과에 `saved.existing: true`를 붙여 돌려주고, 방금 올린 썸네일 파일은 지운다.
+  - `existing: false`: 이번에 새로 저장함. `existing: true`: 이 사용자가 **같은 게시물**(아래 `post_key`)을 이미 저장해 둠 → **외부 호출(캡션 수집·Claude) 없이** 저장된 게시물(`caption`, `thumbnailUrl`, `places`)을 그대로 돌려준다. 응답 헤더 `X-Analyze-Cache: saved`.
 - `places`: 캡션에서 찾은 장소들, 캡션 등장 순, **0개 이상 최대 10개**. 문자열 필드의 깨진 문자(짝 없는 서로게이트)는 U+FFFD로 바꾼다. 장소가 하나면 1개, 없으면 `[]` (`ok: true` 그대로. 실패 처리는 별도 마일스톤).
   - `place_name`은 항상 문자열 (이름을 특정할 수 없는 장소는 넣지 않는다). 이름이 같은 장소(공백·대소문자·문장부호 무시)는 하나만.
   - `lat`/`lng`: 게시물 **위치 태그**(현재 Instagram만)의 이름이 `place_name`과 맞는 장소 하나에만 채운다. 그 밖에는 둘 다 `null` (둘 중 하나만 채우지 않음).
@@ -73,14 +73,20 @@
 - 성공(`ok: true`, 장소 0개 포함)만 **30일** 캐시한다. 실패 응답은 캐시하지 않는다.
 - 캐시 응답도 본문은 같다. `sourceUrl`은 이번 요청 URL의 정규화 값, 지도 링크·`result`는 응답 때 다시 만든다.
   `thumbnailUrl`은 처음 분석할 때 값이라 만료됐을 수 있다 (앱은 로드 실패 시 숨김 — 기존 규칙 그대로).
-- 응답 헤더 `X-Analyze-Cache: hit | miss | off` (`off` = 서버에 캐시 저장소 없음). 디버그·QA용이며 앱은 읽지 않아도 된다.
+- 응답 헤더 `X-Analyze-Cache: hit | miss | off | saved` (`off` = 서버에 캐시 저장소 없음, `saved` = 로그인 사용자의 저장분으로 응답). 디버그·QA용이며 앱은 읽지 않아도 된다.
 
 ## 저장 (로그인 사용자, 2026-12-01 추가)
-- 테이블: `posts`(게시물 1건 = 1행, `unique(user_id, source_url)`) + `places`(게시물의 장소들, `position` 순). 마이그레이션 `supabase/migrations/20261201100000_posts_places.sql`. RLS로 본인 행만.
-- 백엔드는 **사용자 토큰으로** PostgREST·Storage를 호출해 RLS를 그대로 받는다 (service_role 키 미사용).
-- 순서: 토큰 확인 → 같은 `sourceUrl` 저장분 조회(있으면 그대로 응답) → 분석 → 썸네일 복사 → `rpc/save_analysis`(게시물+장소 한 트랜잭션).
+- 테이블: `posts`(게시물 1건 = 1행, `unique(user_id, post_key)`) + `places`(게시물의 장소들, `position` 순). 마이그레이션 `supabase/migrations/20261201100000_posts_places.sql`.
+  - `post_key` = 결과 캐시 키(플랫폼 + 게시물 ID, ID를 모르면 정규화 URL). `/shorts/ID`와 `youtu.be/ID`는 같은 게시물. `source_url`은 처음 저장할 때의 정규화 URL(표시용).
+  - RLS: 사용자는 본인 행 **조회·삭제만**. 추가는 `rpc/save_analysis`(security definer, `set search_path = ''`)로만 — 소유자를 `auth.uid()`로 강제하고 입력을 검증한다: 장소 최대 10개, `place_name` 1~200자·`address` 300·`category` 50·`mood` 100자, 메뉴 20개×100자, `caption` 6,000자, 지도 링크는 `https://map.naver.com/`·`https://map.kakao.com/`로 시작, URL 2,048자, `thumbnail_path`는 `{auth.uid()}/{uuid}.{jpg|png|webp}`만. 백엔드는 같은 상한으로 먼저 잘라 보낸다(`_shared/posts.ts` `SAVE_LIMITS`).
+- 백엔드는 **사용자 토큰으로** PostgREST·Storage를 호출한다 (service_role 키 미사용).
+- 순서: 토큰 확인 → 같은 `post_key` 저장분 조회(있으면 그대로 응답) → 분석 → 썸네일 복사 → `rpc/save_analysis`(게시물+장소 한 트랜잭션).
 - 토큰 판별: Bearer 토큰의 JWT payload가 `role: "authenticated"`이고 `sub`가 있으면 사용자 토큰으로 보고 `GET /auth/v1/user`로 검증한다. 그 밖(anon 키, `sb_publishable_...`, 토큰 없음)은 비로그인.
-- 썸네일 복사: `thumbnailUrl` 호스트가 허용 목록(`i.ytimg.com`, `*.cdninstagram.com`, `*.fbcdn.net`, `*.tiktokcdn.com`, `*.tiktokcdn-us.com`)일 때만 받는다 (리다이렉트 불허, 5초, `image/jpeg|png|webp`, 2MB 이하). Storage `thumbnails` 버킷(공개 읽기) `{user_id}/{uuid}.{ext}`에 올리고, 응답 `thumbnailUrl`은 `{SUPABASE_URL}/storage/v1/object/public/thumbnails/{path}`. 복사에 실패하면 원본 CDN URL을 그대로 쓰고 `thumbnail_path`는 `null`.
+  - `AUTH_INVALID`는 401·403 응답의 GoTrue 오류 코드가 `bad_jwt`·`session_not_found`·`session_expired`·`user_not_found`이거나 사용자 id가 토큰 `sub`와 다를 때만. 그 밖의 401·403(예: 게이트웨이 `{"message":"Invalid API key"}` = 서버 키 설정 문제)·5xx·네트워크 오류는 **비로그인으로 진행**하고 `save_error=auth` 로그만 남긴다 (서버 설정 실수로 모든 사용자가 로그아웃되지 않게).
+- 썸네일 복사: `thumbnailUrl` 호스트가 허용 목록(`i.ytimg.com`, `*.cdninstagram.com`, `*.fbcdn.net`, `*.tiktokcdn.com`, `*.tiktokcdn-us.com`)일 때만 받는다 (리다이렉트 불허, 5초, `image/jpeg|png|webp`, 2MB 이하). Storage `thumbnails` 버킷(공개 읽기) `{user_id}/{uuid}.{ext}`에 올린다.
+  - 원본 CDN URL은 복사 성공 여부와 관계없이 `posts.thumbnail_source_url`에 저장한다 (https만).
+  - 응답 `thumbnailUrl`과 My Page: `thumbnail_path`가 있으면 `{SUPABASE_URL}/storage/v1/object/public/thumbnails/{path}`, 없으면(복사 실패·시간 부족) 원본 CDN URL(만료됐을 수 있음 → 앱은 로드 실패 시 숨김), 둘 다 없으면 `null`.
+- **처리 시간 상한**: 요청 시작부터 **40초** 마감(앱 타임아웃 45초 안). 토큰 확인·저장분 조회·캡션 수집·Claude·썸네일·업로드·RPC·정리의 타임아웃은 `min(단계 기본값, 남은 시간)`. 남은 시간이 0.5초 미만이면 그 단계를 건너뛴다. 저장 단계는 RPC 몫 3초를 남기고 썸네일 다운로드·업로드에 각각 2초 이상 남을 때만 복사한다 — 시간이 모자라면 **썸네일을 건너뛰고 저장(RPC)을 우선**한다. 캐시·한도 저장소 호출(각 1.5초)은 고정. 시간이 모자라 건너뛴 단계는 `save_error=<단계> message=시간 부족...` 로그.
 - 앱(My Page)은 supabase-js로 `posts`·`places`를 직접 읽고 지운다 (RLS). 게시물을 지우면 장소도 같이 지워진다(cascade). 썸네일 파일은 앱이 `thumbnails` 버킷에서 함께 지운다.
 - 처리 순서 (캐시·호출 제한과 함께): 토큰 확인(`AUTH_INVALID`) → 저장분 조회(있으면 그대로 응답, 한도 미사용) → 캐시 조회(적중이면 한도 미사용) → 호출 한도(`RATE_LIMITED`) → 분석 → 캐시 저장(응답을 막지 않음) → 자동 저장 → 응답. 캐시 적중 결과도 로그인 사용자면 저장된다.
 
@@ -148,3 +154,7 @@
 [analyze] error=CAPTION_FETCH_FAILED message=... detail="<외부 응답 본문 등, URL·키 제거, 300자>"
 ```
 `detail`은 있을 때만 붙는다.
+
+## 알려진 한계 (2026-12-01)
+- 사용자 토큰처럼 보이는 위조 JWT를 보내면 요청마다 `GET /auth/v1/user`를 한 번 부른다. 이 호출 자체에는 호출 제한이 없다 (IP 한도는 분석 단계에서만 쓴다).
+- 계정을 삭제해도(`auth.users` cascade) Storage `thumbnails/{user_id}/` 파일은 남는다. 계정 삭제 기능을 만들 때 함께 지운다.

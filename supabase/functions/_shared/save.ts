@@ -1,11 +1,13 @@
 // 저장 흐름 (계약 "저장"): 토큰 판별 → 저장분 조회 → (분석) → 썸네일 복사 → rpc/save_analysis.
 // handler.ts는 여기 함수 몇 개만 부른다. 저장 단계 실패는 응답을 막지 않고 로그(save_error=<단계>)에만 남긴다.
-import { userTokenCandidate, verifyUser } from "./auth.ts";
-import { findSavedPost, publicThumbnailUrl, saveAnalysis } from "./posts.ts";
+import { AUTH_TIMEOUT_MS, userTokenCandidate, verifyUser } from "./auth.ts";
+import { MIN_THUMBNAIL_STEP_MS, NO_DEADLINE, RPC_RESERVE_MS } from "./deadline.ts";
+import type { Deadline } from "./deadline.ts";
+import { LOOKUP_TIMEOUT_MS, RPC_TIMEOUT_MS, findSavedPost, publicThumbnailUrl, saveAnalysis } from "./posts.ts";
 import type { SaveResult, SavedPost } from "./posts.ts";
 import { SaveStepError, normalizeSupabaseUrl } from "./supabase.ts";
 import type { SupabaseCtx } from "./supabase.ts";
-import { copyThumbnail, deleteThumbnail } from "./thumbnail.ts";
+import { UPLOAD_TIMEOUT_MS, copyThumbnail, deleteThumbnail } from "./thumbnail.ts";
 import { redact, safeDetail } from "./types.ts";
 import type { FetchLike, Place, Platform } from "./types.ts";
 
@@ -16,6 +18,8 @@ export interface SaveDeps {
   /** 로그에서 지울 비밀값 (API 키 등). anon 키·사용자 토큰은 여기서 추가한다 */
   secrets: Array<string | undefined>;
   log: (line: string) => void;
+  /** 요청 전체 마감 (deadline.ts). 없으면 단계별 기본 타임아웃 */
+  deadline?: Deadline;
 }
 
 /** 검증된 로그인 사용자 세션 */
@@ -24,6 +28,7 @@ export interface SaveSession {
   ctx: SupabaseCtx;
   secrets: Array<string | undefined>;
   log: (line: string) => void;
+  deadline: Deadline;
 }
 
 export type ResolveUserResult =
@@ -71,7 +76,13 @@ export async function resolveUser(authorization: string | null, deps: SaveDeps):
     logSaveError(deps.log, secrets, new SaveStepError("config", "SUPABASE_URL 또는 SUPABASE_ANON_KEY 없음 → 저장 안 함"), "config");
     return anon();
   }
-  const v = await verifyUser(candidate, { supabaseUrl, anonKey, fetch: deps.fetch });
+  const deadline = deps.deadline ?? NO_DEADLINE;
+  const authMs = deadline.budget(AUTH_TIMEOUT_MS);
+  if (authMs === null) {
+    logSaveError(deps.log, secrets, new SaveStepError("auth", "시간 부족으로 토큰 확인 건너뜀 → 비로그인"), "auth");
+    return anon();
+  }
+  const v = await verifyUser(candidate, { supabaseUrl, anonKey, fetch: deps.fetch, timeoutMs: authMs });
   if (v.status === "invalid") {
     return { status: "invalid", detail: v.detail ? redact(`${v.message}: ${v.detail}`, secrets) : v.message };
   }
@@ -87,6 +98,7 @@ export async function resolveUser(authorization: string | null, deps: SaveDeps):
       ctx: { url: supabaseUrl, anonKey, token: candidate.token, fetch: deps.fetch },
       secrets,
       log: deps.log,
+      deadline,
     },
   };
 }
@@ -102,17 +114,23 @@ export interface SavedAnalysis {
 export function savedToAnalysis(supabaseUrl: string, s: SavedPost): SavedAnalysis {
   return {
     caption: s.caption,
-    thumbnailUrl: s.thumbnailPath ? publicThumbnailUrl(supabaseUrl, s.thumbnailPath) : null,
+    // Storage 복사본 우선, 없으면 원본 CDN URL (만료됐을 수 있음 → 앱은 로드 실패 시 숨김)
+    thumbnailUrl: s.thumbnailPath ? publicThumbnailUrl(supabaseUrl, s.thumbnailPath) : s.thumbnailSourceUrl,
     saved: { postId: s.postId, existing: true },
     places: s.places,
   };
 }
 
-/** 같은 sourceUrl 저장분. 없거나 조회 실패(로그만)면 null → 일반 분석으로 */
-export async function findExisting(session: SaveSession, sourceUrl: string): Promise<SavedAnalysis | null> {
+/** 같은 postKey(캐시 키) 저장분. 없거나 조회 실패(로그만)·시간 부족이면 null → 일반 분석으로 */
+export async function findExisting(session: SaveSession, postKey: string): Promise<SavedAnalysis | null> {
+  const ms = session.deadline.budget(LOOKUP_TIMEOUT_MS);
+  if (ms === null) {
+    logSaveError(session.log, session.secrets, new SaveStepError("lookup", "시간 부족으로 저장분 조회 건너뜀"), "lookup");
+    return null;
+  }
   let s: SavedPost | null;
   try {
-    s = await findSavedPost(session.ctx, sourceUrl);
+    s = await findSavedPost(session.ctx, postKey, ms);
   } catch (e) {
     logSaveError(session.log, session.secrets, e, "lookup");
     return null;
@@ -124,6 +142,8 @@ export async function findExisting(session: SaveSession, sourceUrl: string): Pro
 }
 
 export interface AutoSaveInput {
+  /** 같은 게시물 판별 키 (guard.ts cacheKey) */
+  postKey: string;
   sourceUrl: string;
   platform: Platform;
   caption: string;
@@ -141,31 +161,46 @@ export interface AutoSaveOutput {
 /**
  * 썸네일 복사 → rpc/save_analysis. 비로그인(session null)이면 아무것도 안 하고 saved:null.
  * 실패는 로그만 (saved:null 또는 원본 썸네일). 저장에 쓰이지 않은 업로드 파일은 지운다.
+ * 마감(deadline)이 가까우면 RPC 몫(RPC_RESERVE_MS)을 남기고 썸네일 복사를 건너뛴다 — 저장(RPC)이 우선.
  */
 export async function autoSave(session: SaveSession | null, input: AutoSaveInput): Promise<AutoSaveOutput> {
   if (!session) return { saved: null, thumbnailUrl: input.thumbnailUrl };
-  const { ctx, userId, secrets, log } = session;
+  const { ctx, userId, secrets, log, deadline } = session;
 
   let thumbnailPath: string | null = null;
   if (input.thumbnailUrl) {
     try {
-      thumbnailPath = await copyThumbnail(ctx, userId, input.thumbnailUrl);
+      thumbnailPath = await copyThumbnail(ctx, userId, input.thumbnailUrl, (ms) => {
+        const b = deadline.budget(ms, RPC_RESERVE_MS);
+        return b !== null && b >= MIN_THUMBNAIL_STEP_MS ? b : null;
+      });
     } catch (e) {
       logSaveError(log, secrets, e, "thumbnail"); // 원본 CDN URL 그대로, thumbnail_path null
     }
   }
 
   let saved: SaveResult | null = null;
-  try {
-    saved = await saveAnalysis(ctx, {
-      sourceUrl: input.sourceUrl,
-      platform: input.platform,
-      caption: input.caption,
-      thumbnailPath,
-      places: input.places,
-    });
-  } catch (e) {
-    logSaveError(log, secrets, e, "rpc");
+  const rpcMs = deadline.budget(RPC_TIMEOUT_MS);
+  if (rpcMs === null) {
+    logSaveError(log, secrets, new SaveStepError("rpc", "시간 부족으로 저장 건너뜀"), "rpc");
+  } else {
+    try {
+      saved = await saveAnalysis(
+        ctx,
+        {
+          postKey: input.postKey,
+          sourceUrl: input.sourceUrl,
+          platform: input.platform,
+          caption: input.caption,
+          thumbnailPath,
+          thumbnailSourceUrl: input.thumbnailUrl,
+          places: input.places,
+        },
+        rpcMs,
+      );
+    } catch (e) {
+      logSaveError(log, secrets, e, "rpc");
+    }
   }
 
   let thumbnailUrl = input.thumbnailUrl;
@@ -173,10 +208,15 @@ export async function autoSave(session: SaveSession | null, input: AutoSaveInput
     thumbnailUrl = publicThumbnailUrl(ctx.url, thumbnailPath);
   } else if (thumbnailPath) {
     // 저장 실패, 또는 그 사이 다른 요청이 먼저 저장(existing) → 방금 올린 파일은 어디서도 안 쓰임
-    try {
-      await deleteThumbnail(ctx, thumbnailPath);
-    } catch (e) {
-      logSaveError(log, secrets, e, "cleanup");
+    const cleanupMs = deadline.budget(UPLOAD_TIMEOUT_MS);
+    if (cleanupMs === null) {
+      logSaveError(log, secrets, new SaveStepError("cleanup", `시간 부족으로 업로드 파일 정리 못 함 (남은 파일: ${thumbnailPath})`), "cleanup");
+    } else {
+      try {
+        await deleteThumbnail(ctx, thumbnailPath, cleanupMs);
+      } catch (e) {
+        logSaveError(log, secrets, e, "cleanup");
+      }
     }
     thumbnailPath = null;
   }

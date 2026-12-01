@@ -4,13 +4,15 @@ import { detectPlatform } from "../_shared/platform.ts";
 import type { PlatformInfo } from "../_shared/platform.ts";
 import { fetchYoutubePost } from "../_shared/collectors/youtube.ts";
 import { fetchTiktokPost } from "../_shared/collectors/tiktok.ts";
-import { fetchInstagramPost } from "../_shared/collectors/instagram.ts";
-import { extractPlaces } from "../_shared/claude.ts";
+import { INSTAGRAM_TIMEOUT_MS, fetchInstagramPost } from "../_shared/collectors/instagram.ts";
+import { CLAUDE_TIMEOUT_MS, extractPlaces } from "../_shared/claude.ts";
+import { createDeadline } from "../_shared/deadline.ts";
+import type { Deadline } from "../_shared/deadline.ts";
 import { attachLocation } from "../_shared/places.ts";
 import { withMapLinks } from "../_shared/maps.ts";
 import { DEFAULT_RATE_LIMITS, cacheKey, consumeQuota, defaultBackground, rateLimitSubject, readCache, writeCache } from "../_shared/guard.ts";
 import type { AnalyzeStore, Background, CachedAnalysis, RateLimits } from "../_shared/guard.ts";
-import { AnalyzeError, ERROR_STATUS, charLength, safeDetail, truncate } from "../_shared/types.ts";
+import { AnalyzeError, DEFAULT_TIMEOUT_MS, ERROR_STATUS, charLength, safeDetail, truncate } from "../_shared/types.ts";
 import type { CollectedPost, ErrorCode, FetchLike, Place, Platform, PlaceResult } from "../_shared/types.ts";
 import { autoSave, findExisting, resolveUser } from "../_shared/save.ts";
 import type { SaveResult } from "../_shared/posts.ts";
@@ -87,8 +89,8 @@ function json(body: AnalyzeSuccess | AnalyzeFailure, status: number, extraHeader
   });
 }
 
-/** 캐시 적중 여부 헤더 (본문 계약은 그대로). off = 저장소 없음 */
-type CacheStatus = "hit" | "miss" | "off";
+/** 캐시 적중 여부 헤더 (본문 계약은 그대로). off = 저장소 없음, saved = 이미 저장한 게시물로 응답 */
+type CacheStatus = "hit" | "miss" | "off" | "saved";
 
 function success(
   info: PlatformInfo,
@@ -105,19 +107,27 @@ function success(
   );
 }
 
-export async function collectPost(info: PlatformInfo, deps: AnalyzeDeps): Promise<CollectedPost> {
+/** 플랫폼별 수집기 기본 타임아웃 (마감까지 남은 시간이 더 짧으면 그쪽) */
+export function collectorTimeoutMs(platform: Platform): number {
+  return platform === "instagram" ? INSTAGRAM_TIMEOUT_MS : DEFAULT_TIMEOUT_MS;
+}
+
+export async function collectPost(info: PlatformInfo, deps: AnalyzeDeps, timeoutMs?: number): Promise<CollectedPost> {
   switch (info.platform) {
     case "youtube":
-      return await fetchYoutubePost(info.id ?? "", { apiKey: deps.youtubeApiKey, fetch: deps.fetch });
+      return await fetchYoutubePost(info.id ?? "", { apiKey: deps.youtubeApiKey, fetch: deps.fetch, timeoutMs });
     case "tiktok":
-      return await fetchTiktokPost(info.url, { fetch: deps.fetch });
+      return await fetchTiktokPost(info.url, { fetch: deps.fetch, timeoutMs });
     case "instagram":
-      return await fetchInstagramPost(info, { apiKey: deps.hikerapiKey, fetch: deps.fetch });
+      return await fetchInstagramPost(info, { apiKey: deps.hikerapiKey, fetch: deps.fetch, timeoutMs });
   }
 }
 
 export async function handleAnalyze(req: Request, deps: AnalyzeDeps): Promise<Response> {
   const log = deps.log ?? ((line: string) => console.log(line));
+  const now = deps.now ?? (() => new Date());
+  // 요청 전체 마감 40초 (앱 45초 안). 외부 호출 타임아웃 = min(단계 기본값, 남은 시간)
+  const deadline = createDeadline(() => now().getTime());
 
   if (req.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: CORS_HEADERS });
@@ -165,18 +175,23 @@ export async function handleAnalyze(req: Request, deps: AnalyzeDeps): Promise<Re
     supabaseAnonKey: deps.supabaseAnonKey,
     secrets: [deps.anthropicApiKey, deps.youtubeApiKey, deps.hikerapiKey],
     log,
+    deadline,
   });
   if (user.status === "invalid") return fail("AUTH_INVALID", "로그인 세션이 만료되었거나 올바르지 않습니다", user.detail);
   const session = user.status === "user" ? user.session : null;
-  const existing = session ? await findExisting(session, info.url) : null;
+  // 같은 게시물 판별 키: 캐시와 저장이 같은 키를 쓴다 (shorts/ID 와 youtu.be/ID 가 같은 게시물)
+  const key = cacheKey(info);
+  const existing = session ? await findExisting(session, key) : null;
   if (existing) {
-    return json({ ok: true, platform: info.platform, sourceUrl: info.url, ...existing, result: legacyResult(existing.places) }, 200);
+    return json(
+      { ok: true, platform: info.platform, sourceUrl: info.url, ...existing, result: legacyResult(existing.places) },
+      200,
+      { "X-Analyze-Cache": "saved" },
+    );
   }
 
   // 2-2. 캐시 적중이면 외부 호출 없이 결과를 얻는다 (호출 한도도 쓰지 않음). 2-3. 아니면 호출 한도 1 사용 (_shared/guard.ts)
   const store = deps.store ?? null;
-  const now = deps.now ?? (() => new Date());
-  const key = cacheKey(info);
   let outcome: Analysis | null = null;
   let cacheStatus: CacheStatus = store ? "miss" : "off";
   if (store) {
@@ -199,7 +214,7 @@ export async function handleAnalyze(req: Request, deps: AnalyzeDeps): Promise<Re
 
   // 3~6. 새로 분석 (캡션 수집 → Claude → 위치 태그 → 지도 링크). 7. 성공만 캐시 (장소 0개도 성공, 실패는 일시적일 수 있어 캐시 안 함)
   if (!outcome) {
-    const fresh = await analyzeFresh(info, deps, log, fail);
+    const fresh = await analyzeFresh(info, deps, log, fail, deadline);
     if (fresh instanceof Response) return fresh;
     outcome = fresh;
     // 캐시 쓰기는 응답을 막지 않는다 (실패해도 로그만)
@@ -208,6 +223,7 @@ export async function handleAnalyze(req: Request, deps: AnalyzeDeps): Promise<Re
 
   // 8. 자동 저장 (로그인 사용자만, 실패해도 ok:true) — 캐시 적중·새 분석이 같은 경로를 탄다
   const { saved, thumbnailUrl } = await autoSave(session, {
+    postKey: key,
     sourceUrl: info.url, platform: info.platform, caption: outcome.data.caption, thumbnailUrl: outcome.data.thumbnailUrl, places: outcome.places,
   });
 
@@ -227,11 +243,14 @@ async function analyzeFresh(
   deps: AnalyzeDeps,
   log: (line: string) => void,
   fail: (code: ErrorCode, message: string, detail?: string) => Response,
+  deadline: Deadline,
 ): Promise<Analysis | Response> {
-  // 3. 캡션 수집
+  // 3. 캡션 수집 (Claude 몫 최소 시간은 남긴다)
+  const collectMs = deadline.budget(collectorTimeoutMs(info.platform));
+  if (collectMs === null) return fail("CAPTION_FETCH_FAILED", "처리 시간이 부족해 캡션을 가져오지 못했습니다");
   let post: CollectedPost;
   try {
-    post = await collectPost(info, deps);
+    post = await collectPost(info, deps, collectMs);
   } catch (e) {
     if (e instanceof AnalyzeError) return fail("CAPTION_FETCH_FAILED", e.message, e.detail);
     return fail("CAPTION_FETCH_FAILED", "캡션 수집 중 오류", safeDetail(e, [deps.youtubeApiKey, deps.hikerapiKey]));
@@ -242,7 +261,9 @@ async function analyzeFresh(
   // 4. Claude 추출
   let extracted: PlaceResult[];
   try {
-    extracted = await extractPlaces(caption, { apiKey: deps.anthropicApiKey, fetch: deps.fetch });
+    const claudeMs = deadline.budget(CLAUDE_TIMEOUT_MS);
+    if (claudeMs === null) return fail("LLM_FAILED", "처리 시간이 부족해 캡션을 분석하지 못했습니다");
+    extracted = await extractPlaces(caption, { apiKey: deps.anthropicApiKey, fetch: deps.fetch, timeoutMs: claudeMs });
   } catch (e) {
     if (e instanceof AnalyzeError) return fail("LLM_FAILED", e.message, e.detail);
     return fail("LLM_FAILED", "Claude 처리 중 오류", safeDetail(e, [deps.anthropicApiKey]));

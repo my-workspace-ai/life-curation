@@ -29,6 +29,8 @@ const AUTH = `Bearer ${USER_TOKEN}`;
 
 const SHORTS = `https://youtube.com/shorts/${YT_ID}?si=share`;
 const SOURCE_URL = `https://www.youtube.com/shorts/${YT_ID}`;
+/** 같은 게시물 판별 키 (guard.ts cacheKey) */
+const POST_KEY = `youtube:${YT_ID}`;
 const YT_THUMB = `https://i.ytimg.com/vi/${YT_ID}/maxresdefault.jpg`;
 
 const ytWithThumb = (thumb: string | null): Handler => () =>
@@ -83,8 +85,8 @@ function fakeSupabase(opts: FakeOpts = {}): FakeSupabase {
       assert.match(u.searchParams.get("select") ?? "", /places\(/);
       assert.equal(u.searchParams.get("places.order"), "position.asc");
       assert.equal(u.searchParams.get("limit"), "1");
-      const src = (u.searchParams.get("source_url") ?? "").replace(/^eq\./, "");
-      const row = posts.get(src);
+      const key = (u.searchParams.get("post_key") ?? "").replace(/^eq\./, "");
+      const row = posts.get(key);
       return json(row ? [row] : []);
     }
     const obj = /^\/storage\/v1\/object\/thumbnails\/(.+)$/.exec(u.pathname);
@@ -101,12 +103,13 @@ function fakeSupabase(opts: FakeOpts = {}): FakeSupabase {
       const body = JSON.parse(String(init?.body));
       rpcBodies.push(body);
       if (opts.rpc) return await opts.rpc(url, init);
-      const prev = posts.get(body.p_source_url);
+      const prev = posts.get(body.p_post_key);
       if (prev) return json([{ post_id: prev.id, existing: true }]);
-      posts.set(body.p_source_url, {
+      posts.set(body.p_post_key, {
         id: POST_ID,
         caption: body.p_caption,
         thumbnail_path: body.p_thumbnail_path,
+        thumbnail_source_url: body.p_thumbnail_source_url,
         places: body.p_places.map((p: any, i: number) => ({ ...p, position: i })),
       });
       return json([{ post_id: POST_ID, existing: false }]);
@@ -188,6 +191,8 @@ test("로그인 + 신규 저장: 검증 → 조회 → 분석 → 썸네일 복�
   // RPC body
   const body = sb.rpcBodies[0];
   assert.equal(body.p_source_url, SOURCE_URL);
+  assert.equal(body.p_post_key, POST_KEY);
+  assert.equal(body.p_thumbnail_source_url, YT_THUMB);
   assert.equal(body.p_platform, "youtube");
   assert.equal(body.p_caption, r.body.caption);
   assert.equal(body.p_thumbnail_path, sb.uploads[0].path);
@@ -232,9 +237,9 @@ test("이미 저장됨: 캡션 수집·Claude 미호출, DB 행 → 응답 Place
   assertNoSecrets(r);
 });
 
-test("이미 저장됨 + thumbnail_path 없음 → thumbnailUrl null", async () => {
+test("이미 저장됨 + thumbnail_path·원본 URL 둘 다 없음 → thumbnailUrl null", async () => {
   const sb = fakeSupabase();
-  sb.posts.set(SOURCE_URL, {
+  sb.posts.set(POST_KEY, {
     id: POST_ID,
     caption: "저장된 캡션",
     thumbnail_path: null,
@@ -261,8 +266,8 @@ test("저장분 조회 실패 → 로그만 남기고 일반 분석 + 저장", a
 
 test("토큰 만료(401·403) / id 불일치 → AUTH_INVALID 401, 분석 안 함", async () => {
   const cases: Handler[] = [
-    () => json({ code: 401, msg: "invalid JWT: token is expired" }, 401),
-    () => json({ code: "bad_jwt", msg: `bad ${USER_TOKEN}` }, 403),
+    () => json({ code: 403, error_code: "bad_jwt", msg: "invalid JWT: token is expired" }, 403),
+    () => json({ code: "bad_jwt", msg: `bad ${USER_TOKEN}` }, 401),
     () => json({ id: OTHER_UID }),
   ];
   for (const auth of cases) {
@@ -426,4 +431,23 @@ test("캡션 수집 실패 시에는 저장 안 함 (CAPTION_FETCH_FAILED 그대
   assert.equal(r.status, 502);
   assert.equal(r.body.error.code, "CAPTION_FETCH_FAILED");
   assert.equal(sb.rpcBodies.length, 0);
+});
+
+test("이미 저장됨 + Storage 복사본 없음 + 원본 URL 있음 → 원본 URL, X-Analyze-Cache: saved", async () => {
+  const sb = fakeSupabase();
+  sb.posts.set(POST_KEY, { id: POST_ID, caption: "c", thumbnail_path: null, thumbnail_source_url: YT_THUMB, places: [] });
+  const r = await share(sb);
+  assert.equal(r.status, 200, r.raw);
+  assert.equal(r.body.thumbnailUrl, YT_THUMB);
+  assert.deepEqual(r.body.saved, { postId: POST_ID, existing: true });
+});
+
+test("같은 영상을 다른 URL 형태(youtu.be)로 공유해도 같은 게시물 (post_key)", async () => {
+  const sb = fakeSupabase();
+  const a = await share(sb);
+  assert.deepEqual(a.body.saved, { postId: POST_ID, existing: false });
+  const b = await share(sb, {}, AUTH, `https://youtu.be/${YT_ID}?si=x`);
+  assert.deepEqual(b.body.saved, { postId: POST_ID, existing: true });
+  assert.equal(sb.posts.size, 1);
+  assert.equal(sb.rpcBodies.length, 1, "두 번째는 저장분 조회로 끝나 RPC 미호출");
 });

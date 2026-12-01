@@ -25,10 +25,11 @@
   - ① `analyze` 응답에 `places[]`(0~10개, 좌표 `lat`/`lng` 포함). `result`는 구버전 앱 호환용 deprecated(`places[0]`). Instagram 위치 태그는 이름이 맞는 장소에만 주소·좌표 적용. 결과 화면은 장소별 카드.
   - ② 장소마다 `naver_map_url`·`kakao_map_url`(웹 링크, 백엔드 `_shared/maps.ts`에서 조립, 유료 API 없음). 좌표 있으면 카카오 핀·네이버 좌표 중심. 결과 카드에 "네이버 지도"·"카카오맵" 버튼.
   - ③ 응답에 `thumbnailUrl`(YouTube snippet 최대 크기 / Instagram HikerAPI `thumbnail_url` / TikTok oEmbed). 결과 화면 = 게시물 요약 카드(썸네일·플랫폼·장소 수·캡션) + 번호 붙은 장소 카드. 썸네일 로드 실패 시 숨김. 테스트 174개 통과. QA 지적(서로게이트, 동네 태그 매칭, 잡담 속 배열 등) 반영 후 195개.
-  - ④ 사용자 결정(2026-12-01): **카카오 로그인**(Supabase Auth Kakao, PKCE + `lifecuration://auth-callback`) / 분석 성공 시 **자동 저장** / **posts + places** 분리(`unique(user_id, source_url)`, RLS 본인 행만) / 썸네일 **Supabase Storage 복사**(`thumbnails/{uid}/`, 허용 CDN만).
+  - ④ 사용자 결정(2026-12-01): **카카오 로그인**(Supabase Auth Kakao, PKCE + `lifecuration://auth-callback`) / 분석 성공 시 **자동 저장** / **posts + places** 분리(`unique(user_id, post_key)` — post_key = 캐시 키, RLS 본인 조회·삭제만, 추가는 security definer RPC) / 썸네일 **Supabase Storage 복사**(`thumbnails/{uid}/`, 허용 CDN만).
     - 마이그레이션 `supabase/migrations/20261201100000_posts_places.sql` (로컬 Postgres 16에서 RLS·cascade·중복 방지 검증). 백엔드는 사용자 토큰으로 PostgREST·Storage를 호출(service_role 미사용). 같은 URL 재공유는 외부 호출 없이 저장분 응답.
     - 앱: 결과 화면 저장 안내, My Page(`/my`: 목록·지도·삭제·로그아웃), `AUTH_INVALID` 시 세션 갱신 후 재시도.
-    - 사용자 할 일: 카카오 개발자 앱·Supabase Kakao 공급자·Redirect URL 등록, `supabase db push` (`docs/setup.md` 6-1). 테스트 266개 통과.
+    - 오케스트레이터 QA 반영: auth 401·403은 GoTrue 토큰 오류 코드일 때만 AUTH_INVALID(게이트웨이 키 오류로 전원 로그아웃 방지), 앱 signOut은 `scope: 'local'`, 요청 전체 마감 40초(`_shared/deadline.ts`, 썸네일보다 RPC 우선), 원본 썸네일 URL 보존(`thumbnail_source_url`), `X-Analyze-Cache: saved`.
+    - 사용자 할 일: 카카오 개발자 앱·Supabase Kakao 공급자·Redirect URL 등록, 배포 순서 secrets(`ANALYZE_IP_SALT`) → `supabase db push` → 함수 배포 (`docs/setup.md` 6-1). 테스트 345개 통과(todo 1: Instagram /share/ 캐시 키, 다른 세션 범위).
   - 백엔드 미배포 상태면 실기기 앱은 구버전 서버(`result`만)도 1개짜리 `places`로 처리한다.
 
 ### POC 실기기 검증 결과 (2026-12-01)

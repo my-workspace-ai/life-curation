@@ -48,11 +48,13 @@ export async function signInWithKakao(): Promise<LoginResult> {
   return { ok: true };
 }
 
+/**
+ * 이 기기에서만 로그아웃 (scope: 'local'). 서버 세션 폐기('global')는 하지 않는다:
+ * 다른 기기 세션까지 끊지 않고, 서버 쪽 설정 문제로 auth 호출이 실패해도 기기 세션은 확실히 지운다.
+ */
 export async function signOut(): Promise<void> {
   if (!supabase) return;
-  // 서버 세션 폐기가 실패해도(오프라인 등) 기기의 세션은 지운다
-  const { error } = await supabase.auth.signOut();
-  if (error) await supabase.auth.signOut({ scope: 'local' });
+  await supabase.auth.signOut({ scope: 'local' });
 }
 
 /** 현재 세션 (undefined = 아직 읽는 중, null = 비로그인) */

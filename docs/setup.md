@@ -48,7 +48,7 @@ bash scripts/setup-backend.sh
 ```
 스크립트가 로그인 → 프로젝트 연결 → API 키 저장(화면에 안 보임) → DB 마이그레이션 적용(캐시·호출 제한 테이블) → `analyze` 배포 → `app/.env` 작성 → 동작 확인까지 한다.
 
-이미 세팅을 끝냈다면 새 마이그레이션이 생길 때마다 저장소 루트에서 아래 두 줄만 실행한다 (순서 지키기):
+이미 세팅을 끝냈다면 새 마이그레이션이 생길 때마다 저장소 루트에서 아래 세 줄을 순서대로 실행한다 (첫 줄은 처음 한 번만):
 ```bash
 supabase secrets set ANALYZE_IP_SALT=$(openssl rand -hex 32)   # 처음 한 번만: 호출 제한용 IP 해시 키
 supabase db push                                   # supabase/migrations/ 적용 (처음 한 번은 DB 비밀번호를 물을 수 있음)
@@ -88,10 +88,12 @@ Expo 계정(무료)을 만들고 `npm i -g eas-cli && eas login`.
 ## 6-1. 저장 + My Page: DB 마이그레이션과 카카오 로그인 (디벨롭 4단계)
 > 이 단계는 클라우드 세션에서 Supabase·카카오 문서를 열어 볼 수 없어 **알려진 절차로 정리했다.** 메뉴 이름이 다르면 가장 가까운 항목을 찾고, 다른 점을 알려 주면 이 문서를 고친다.
 
-### (1) DB 마이그레이션 적용
+### (1) DB 마이그레이션 적용 (배포 순서: secrets → db push → 함수 배포)
 ```bash
 # 저장소 루트, supabase link 가 된 상태에서
-supabase db push        # supabase/migrations/20261201100000_posts_places.sql → posts·places 테이블, save_analysis 함수, thumbnails 버킷
+supabase secrets set ANALYZE_IP_SALT=$(openssl rand -hex 32)   # 아직 안 했다면 (호출 제한용, 처음 한 번만)
+supabase db push        # 캐시·호출 제한(20261201090000) + 저장(20261201100000: posts·places, save_analysis, thumbnails 버킷)
+supabase functions deploy analyze --no-verify-jwt
 ```
 대시보드 → Table Editor에 `posts`, `places`가 보이고, Storage에 `thumbnails`(Public) 버킷이 보이면 성공.
 
@@ -112,9 +114,8 @@ supabase db push        # supabase/migrations/20261201100000_posts_places.sql �
 2. Authentication → URL Configuration → **Redirect URLs**에 `lifecuration://auth-callback` 추가
    - 이게 없으면 로그인 후 앱으로 돌아오지 않고 Site URL로 간다.
 
-### (4) 함수 재배포 + 앱 재빌드
+### (4) 앱 재빌드 (함수는 (1)에서 배포)
 ```bash
-supabase functions deploy analyze --no-verify-jwt
 cd app && npm install      # 새 네이티브 모듈 추가. patch-package가 Swift 패치를 자동 적용 (끝에 "Applying patches..." 확인)
 npx expo run:ios --device <UDID> --configuration Release
 ```
@@ -126,7 +127,7 @@ npx expo run:ios --device <UDID> --configuration Release
 - My Page에서 게시물 삭제 → 목록에서 사라지고, 대시보드 Storage `thumbnails`에서도 파일이 지워지는지
 - 로그아웃 후 공유 → 분석은 되고 "카카오로 로그인하면 자동으로 저장돼요"
 
-## 7. (선택) main에 병합되면 자동 배포
+## 7. (선택) `redesign/expo-supabase`에 병합되면 자동 배포
 GitHub 저장소 → Settings → Secrets and variables → Actions 에 추가:
 - `SUPABASE_ACCESS_TOKEN`: Supabase 대시보드 → Account → Access Tokens에서 발급
 - `SUPABASE_PROJECT_REF`: 1단계 프로젝트의 ref

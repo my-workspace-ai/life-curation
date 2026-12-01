@@ -52,9 +52,36 @@ export function userTokenCandidate(authorization: string | null | undefined): Us
   return { token, sub: p.sub };
 }
 
+/**
+ * GoTrue가 "이 토큰이 잘못됐다"고 말하는 오류 코드. 401·403 중 이 코드일 때만 AUTH_INVALID.
+ * 그 밖의 401·403(예: 게이트웨이 {"message":"Invalid API key"} = 서버 SUPABASE_ANON_KEY 문제)은 사용자 탓이 아니므로
+ * unavailable(비로그인 진행 + 로그)로 본다. 그래야 서버 설정 실수로 모든 사용자가 로그아웃되지 않는다.
+ */
+export const INVALID_TOKEN_CODES: ReadonlySet<string> = new Set([
+  "bad_jwt",
+  "session_not_found",
+  "session_expired",
+  "user_not_found",
+]);
+
+/** GoTrue 오류 본문 → error_code. 형식: {"code":401,"error_code":"bad_jwt","msg":...} 또는 {"code":"bad_jwt","message":...} */
+export function gotrueErrorCode(text: string): string | null {
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!body || typeof body !== "object") return null;
+  const b = body as { error_code?: unknown; code?: unknown };
+  if (typeof b.error_code === "string") return b.error_code;
+  if (typeof b.code === "string") return b.code;
+  return null;
+}
+
 export type VerifyResult =
   | { status: "ok"; userId: string }
-  /** 401·403 또는 id 불일치 → AUTH_INVALID */
+  /** 401·403 + 토큰 오류 코드(INVALID_TOKEN_CODES), 또는 id 불일치 → AUTH_INVALID */
   | { status: "invalid"; message: string; detail?: string }
   /** auth 서버 네트워크 오류·5xx 등 → 비로그인으로 진행 */
   | { status: "unavailable"; message: string; detail?: string };
@@ -81,7 +108,10 @@ export async function verifyUser(c: UserTokenCandidate, deps: VerifyDeps): Promi
   }
   if (res.status === 401 || res.status === 403) {
     const text = await res.text().catch(() => "");
-    return { status: "invalid", message: `auth HTTP ${res.status}`, detail: redact(text, secrets) };
+    const code = gotrueErrorCode(text);
+    const message = `auth HTTP ${res.status}${code ? ` ${code}` : ""}`;
+    if (code !== null && INVALID_TOKEN_CODES.has(code)) return { status: "invalid", message, detail: redact(text, secrets) };
+    return { status: "unavailable", message: `${message} (토큰 오류 코드 아님 → 서버 설정 문제로 보고 비로그인 처리)`, detail: redact(text, secrets) };
   }
   if (!res.ok) {
     const text = await res.text().catch(() => "");

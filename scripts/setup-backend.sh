@@ -4,7 +4,7 @@
 # 하는 일
 #   1. Supabase CLI 로그인 확인 → 내 Supabase 프로젝트에 연결
 #   2. ANTHROPIC_API_KEY, YOUTUBE_API_KEY, HIKERAPI_KEY를 Supabase secrets에 저장 (입력값은 화면에 안 보임)
-#   3. DB 마이그레이션 적용(캐시·호출 제한 테이블) + analyze 함수 배포 (--no-verify-jwt)
+#   3. DB 마이그레이션 적용(캐시·호출 제한 테이블, 저장 테이블 posts·places·thumbnails 버킷) + analyze 함수 배포 (--no-verify-jwt)
 #   4. 앱이 쓸 app/.env 작성 (Supabase URL + publishable/anon 키)
 #
 # 실행: 저장소 루트에서  bash scripts/setup-backend.sh
@@ -56,7 +56,7 @@ if ! supabase secrets list --project-ref "$PROJECT_REF" 2>/dev/null | grep -q AN
   echo "ANALYZE_IP_SALT 생성·저장 완료"
 fi
 
-say "DB 마이그레이션 적용 (supabase/migrations/ — 캐시·호출 제한 테이블)"
+say "DB 마이그레이션 적용 (supabase/migrations/ — 캐시·호출 제한 테이블, 저장 테이블 posts·places·thumbnails 버킷)"
 echo "DB 비밀번호를 물으면 프로젝트를 만들 때 정한 Database password를 입력하세요 (대시보드 → Project Settings → Database에서 재설정 가능)."
 supabase db push
 

@@ -8,7 +8,7 @@ export const THUMBNAIL_BUCKET = 'thumbnails';
 
 /** supabase-js select 문 (places 는 position 순으로 다시 정렬한다) */
 export const POSTS_SELECT =
-  'id, source_url, source_platform, caption, thumbnail_path, created_at, ' +
+  'id, source_url, source_platform, caption, thumbnail_path, thumbnail_source_url, created_at, ' +
   'places(position, place_name, address, category, recommended_menu, mood, lat, lng, naver_map_url, kakao_map_url)';
 
 export interface SavedPost {
@@ -19,7 +19,7 @@ export interface SavedPost {
   caption: string;
   /** 썸네일 storage 경로 (삭제용). 없으면 null */
   thumbnailPath: string | null;
-  /** 공개 URL. 경로가 없거나 이상하면 null */
+  /** Storage 공개 URL, 없으면 원본 CDN URL(thumbnail_source_url, 만료됐을 수 있음), 둘 다 없으면 null */
   thumbnailUrl: string | null;
   createdAt: string | null;
   places: Place[];
@@ -62,7 +62,7 @@ export function toSavedPost(row: unknown, supabaseUrl: string | null | undefined
     sourceUrl: safeHttpsUrl(row.source_url),
     caption: typeof row.caption === 'string' ? row.caption : '',
     thumbnailPath,
-    thumbnailUrl: thumbnailPublicUrl(supabaseUrl, thumbnailPath),
+    thumbnailUrl: thumbnailPublicUrl(supabaseUrl, thumbnailPath) ?? safeHttpsUrl(row.thumbnail_source_url),
     createdAt: typeof row.created_at === 'string' ? row.created_at : null,
     places: rawPlaces.map(toPlace).filter((p): p is Place => p !== null),
   };
