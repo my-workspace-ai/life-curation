@@ -46,24 +46,28 @@
 | LLM_FAILED | 502 | Claude 호출·JSON 파싱 실패 |
 
 ### 세부 규칙 (백엔드 구현에서 확정)
-- POST가 아닌 요청 → `BAD_REQUEST` 400 (OPTIONS는 CORS preflight로 204)
+- POST가 아닌 요청 → `BAD_REQUEST` 400 (OPTIONS는 CORS preflight로 204, 본문 없음)
+- `error.message`에는 외부 API 응답 본문·URL·키를 싣지 않는다 (진단 정보는 백엔드 로그의 `detail`에만)
 - http(s) URL이 아니거나 해석할 수 없는 문자열 → `UNSUPPORTED_URL` 422
 - 예상 못 한 예외는 발생 단계에 따라 `CAPTION_FETCH_FAILED` 또는 `LLM_FAILED`로 감싼다 (500 코드 없음)
 
 ### `sourceUrl` 정규화
 | 플랫폼 | 입력 | 정규화 |
 |--------|------|--------|
-| YouTube | shorts | `https://www.youtube.com/shorts/ID` |
-| YouTube | youtu.be, watch, m.youtube.com | `https://www.youtube.com/watch?v=ID` |
+| YouTube | shorts (www, m.youtube.com) | `https://www.youtube.com/shorts/ID` |
+| YouTube | youtu.be, watch (www, m.youtube.com) | `https://www.youtube.com/watch?v=ID` |
 | TikTok | 일반 | `https://www.tiktok.com/@user/video/ID` |
 | TikTok | vm/vt 단축 URL | 쿼리만 제거하고 그대로 (oEmbed가 처리) |
 | Instagram | `/reels/CODE` | `https://www.instagram.com/reel/CODE/` |
 | Instagram | `/reel/`, `/p/` | 쿼리 제거, 경로 유지 |
+| Instagram | `/share/...` 공유 링크 | `https://www.instagram.com/share/.../` (쿼리 제거, 경로 유지. 수집 시 리다이렉트를 따라가되 instagram.com 밖이면 `CAPTION_FETCH_FAILED`) |
 
 ## 로그 (백엔드, POC 확인용)
 ```
-[analyze] platform=tiktok url=...
-[analyze] caption="..."
+[analyze] platform=tiktok url=<정규화 URL>
+[analyze] platform=null url="<사용자 입력 url, JSON 문자열, 앞 300자>"   ← 지원하지 않는 URL
+[analyze] caption="<앞 300자, JSON 문자열>" length=<전체 글자 수>
 [analyze] result={...}
-[analyze] error=CAPTION_FETCH_FAILED message=...
+[analyze] error=CAPTION_FETCH_FAILED message=... detail="<외부 응답 본문 등, URL·키 제거, 300자>"
 ```
+`detail`은 있을 때만 붙는다.

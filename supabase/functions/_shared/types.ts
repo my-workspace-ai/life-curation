@@ -27,18 +27,58 @@ export interface PlaceResult {
 /** 외부 호출 주입용 fetch 타입 (테스트에서 가짜 fetch로 대체) */
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
+/**
+ * message: 사용자 응답 error.message에 실리는 설명 (외부 응답 본문·URL·키 금지)
+ * detail:  로그에만 남기는 진단 정보 (외부 응답 본문, 예외 메시지 등. URL은 지우고 잘라서)
+ */
 export class AnalyzeError extends Error {
   code: ErrorCode;
-  constructor(code: ErrorCode, message: string) {
+  detail: string | undefined;
+  constructor(code: ErrorCode, message: string, detail?: string) {
     super(message);
     this.name = "AnalyzeError";
     this.code = code;
+    this.detail = detail;
   }
 }
 
 /** 기본 외부 호출 타임아웃(ms). Edge Function 실행 시간 제한 안에서 끝나도록 짧게 잡는다. */
 export const DEFAULT_TIMEOUT_MS = 10_000;
 
-export function errorMessage(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
+/** 로그 detail 최대 길이 */
+export const DETAIL_MAX = 300;
+
+/** 코드포인트 기준으로 앞 n자 (이모지 서로게이트 쌍이 깨지지 않게) */
+export function truncate(s: string, n: number): string {
+  const chars = Array.from(s);
+  return chars.length <= n ? s : chars.slice(0, n).join("");
+}
+
+export function charLength(s: string): number {
+  return Array.from(s).length;
+}
+
+/** 문자열에서 URL을 지운다 (fetch 예외 메시지에 요청 URL·쿼리가 들어가는 경우 대비) */
+export function stripUrls(s: string): string {
+  return s.replace(/[a-z][a-z0-9+.-]*:\/\/[^\s)"'<>]*/gi, "<url>");
+}
+
+/** 예외 → 로그용 안전한 한 줄 (URL 제거, 비밀값 마스킹, 길이 제한) */
+export function safeDetail(e: unknown, secrets: Array<string | undefined> = []): string {
+  const raw = e instanceof Error ? `${e.name}: ${e.message}` : String(e);
+  return redact(raw, secrets);
+}
+
+/** 외부 응답 본문 등 임의 문자열 → 로그용 (URL 제거, 비밀값 마스킹, 길이 제한) */
+export function redact(s: string, secrets: Array<string | undefined> = []): string {
+  let out = stripUrls(s);
+  for (const secret of secrets) {
+    if (secret) out = out.split(secret).join("***");
+  }
+  return truncate(out, DETAIL_MAX);
+}
+
+/** 예외 이름만 (TimeoutError, TypeError 등) — 사용자 메시지에 넣어도 안전 */
+export function errorName(e: unknown): string {
+  return e instanceof Error ? e.name : typeof e;
 }

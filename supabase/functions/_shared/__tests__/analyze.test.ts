@@ -36,10 +36,11 @@ const happyFetch = () =>
     [/anthropic\.com/, () => claudeResponse(PLACE_JSON)],
   ]);
 
-test("OPTIONS → CORS 200", async () => {
+test("OPTIONS → CORS 204", async () => {
   const { d } = deps(happyFetch().fetch);
   const res = await handleAnalyze(new Request("http://localhost/", { method: "OPTIONS" }), d);
-  assert.equal(res.status, 200);
+  assert.equal(res.status, 204);
+  assert.equal(await res.text(), "");
   assert.equal(res.headers.get("access-control-allow-origin"), "*");
   assert.match(res.headers.get("access-control-allow-headers") ?? "", /authorization/);
 });
@@ -66,7 +67,7 @@ test("TikTok 성공: 계약 형식 + 로그 형식", async () => {
   });
   assert.deepEqual(lines, [
     "[analyze] platform=tiktok url=https://www.tiktok.com/@foodie/video/7300000000000000000",
-    '[analyze] caption="성수 숨은 파스타집 🍝 #성수맛집 #데이트코스"',
+    '[analyze] caption="성수 숨은 파스타집 🍝 #성수맛집 #데이트코스" length=25',
     `[analyze] result=${JSON.stringify(body.result)}`,
   ]);
 });
@@ -121,7 +122,7 @@ test("BAD_REQUEST 400: body 없음 / JSON 아님 / url 없음 / GET", async () =
 test("UNSUPPORTED_URL 422", async () => {
   const { d, lines } = deps(happyFetch().fetch);
   await expectError(post({ url: "https://naver.me/xyz" }), d, 422, "UNSUPPORTED_URL", null);
-  assert.equal(lines[0], "[analyze] platform=null url=https://naver.me/xyz");
+  assert.equal(lines[0], '[analyze] platform=null url="https://naver.me/xyz"');
   assert.match(lines[1], /^\[analyze\] error=UNSUPPORTED_URL message=/);
 });
 
@@ -142,9 +143,31 @@ test("LLM_FAILED 502", async () => {
   ]);
   const { d, lines } = deps(fetch);
   await expectError(post({ url: "https://www.tiktok.com/@a/video/1" }), d, 502, "LLM_FAILED", "tiktok");
-  assert.equal(lines[1], '[analyze] caption="캡션"');
+  assert.equal(lines[1], '[analyze] caption="캡션" length=2');
   assert.match(lines.at(-1)!, /^\[analyze\] error=LLM_FAILED/);
 
   const { d: noKey } = deps(happyFetch().fetch, { anthropicApiKey: undefined });
   await expectError(post({ url: "https://www.tiktok.com/@a/video/1" }), noKey, 502, "LLM_FAILED", "tiktok");
+});
+
+test("로그: 캡션은 앞 300자 + 전체 길이, 외부 응답 본문은 응답이 아닌 로그 detail에만", async () => {
+  const long = "🍝".repeat(1000);
+  const { fetch } = fakeFetch([
+    [/oembed/, () => jsonResponse({ title: long })],
+    [/anthropic/, () => jsonResponse({ type: "error", error: { message: "INTERNAL-BODY-123" } }, 500)],
+  ]);
+  const { d, lines } = deps(fetch);
+  const res = await handleAnalyze(post({ url: "https://www.tiktok.com/@a/video/1" }), d);
+  const raw = await res.text();
+  assert.equal(lines[1], `[analyze] caption=${JSON.stringify("🍝".repeat(300))} length=1000`);
+  assert.ok(!raw.includes("INTERNAL-BODY-123"), raw);
+  assert.equal(JSON.parse(raw).error.message, "Claude API HTTP 500");
+  assert.match(lines.at(-1)!, /^\[analyze\] error=LLM_FAILED message=Claude API HTTP 500 detail=".*INTERNAL-BODY-123/);
+});
+
+test("로그: 사용자 입력 url은 JSON 문자열로 300자까지 (줄바꿈 주입 불가)", async () => {
+  const { d, lines } = deps(happyFetch().fetch);
+  await handleAnalyze(post({ url: "x\n[analyze] result={}" + "a".repeat(500) }), d);
+  for (const l of lines) assert.ok(!l.includes("\n"), l);
+  assert.ok(lines[0].length < 340, String(lines[0].length));
 });

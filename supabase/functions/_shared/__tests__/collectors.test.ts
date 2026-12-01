@@ -4,6 +4,7 @@ import { buildYoutubeCaption, fetchYoutubeCaption } from "../collectors/youtube.
 import { buildTiktokCaption, fetchTiktokCaption } from "../collectors/tiktok.ts";
 import {
   decodeHtmlEntities,
+  nextInstagramUrl,
   extractInstagramCaption,
   extractQuotedCaption,
   fetchInstagramCaption,
@@ -27,15 +28,17 @@ test("YouTube: 영상 없음 → CAPTION_FETCH_FAILED", () => {
   assert.throws(() => buildYoutubeCaption({ items: [{ snippet: { title: " ", description: "" } }] }), isCaptionFail);
 });
 
-test("YouTube: API 호출 URL과 키 전달", async () => {
+test("YouTube: 키는 X-Goog-Api-Key 헤더로만 (URL에 없음)", async () => {
   const { fetch, calls } = fakeFetch([[/googleapis\.com/, () => jsonResponse({ items: [{ snippet: { title: "t" } }] })]]);
-  const caption = await fetchYoutubeCaption("dQw4w9WgXcQ", { apiKey: "KEY", fetch });
+  const caption = await fetchYoutubeCaption("dQw4w9WgXcQ", { apiKey: "KEY-SECRET", fetch });
   assert.equal(caption, "t");
   const u = new URL(calls[0].url);
   assert.equal(u.pathname, "/youtube/v3/videos");
   assert.equal(u.searchParams.get("part"), "snippet");
   assert.equal(u.searchParams.get("id"), "dQw4w9WgXcQ");
-  assert.equal(u.searchParams.get("key"), "KEY");
+  assert.equal(u.searchParams.get("key"), null);
+  assert.ok(!calls[0].url.includes("KEY-SECRET"));
+  assert.equal((calls[0].init?.headers as Record<string, string>)["X-Goog-Api-Key"], "KEY-SECRET");
 });
 
 test("YouTube: 키 없음 / HTTP 에러 / 네트워크 에러", async () => {
@@ -44,6 +47,20 @@ test("YouTube: 키 없음 / HTTP 에러 / 네트워크 에러", async () => {
   await assert.rejects(fetchYoutubeCaption("dQw4w9WgXcQ", { apiKey: "K", fetch }), (e) => isCaptionFail(e) && /HTTP 400/.test((e as Error).message));
   const boom = fakeFetch([]);
   await assert.rejects(fetchYoutubeCaption("dQw4w9WgXcQ", { apiKey: "K", fetch: boom.fetch }), isCaptionFail);
+});
+
+test("YouTube: 외부 응답 본문은 message가 아닌 detail로, 키·URL은 지움", async () => {
+  const { fetch } = fakeFetch([[/googleapis/, () => jsonResponse({ error: { message: "bad key SECRET-K at https://x.example/?key=SECRET-K" } }, 400)]]);
+  const err = await fetchYoutubeCaption("dQw4w9WgXcQ", { apiKey: "SECRET-K", fetch }).catch((e) => e as AnalyzeError);
+  assert.ok(err instanceof AnalyzeError);
+  assert.equal(err.message, "YouTube API HTTP 400");
+  assert.ok(err.detail && /bad key \*\*\*/.test(err.detail), err.detail);
+  assert.ok(!err.detail!.includes("SECRET-K"));
+  assert.ok(!err.detail!.includes("https://"));
+  const deno = fakeFetch([[/googleapis/, (url) => { throw new TypeError(`error sending request for url (${url}): tcp connect error`); }]]);
+  const err2 = await fetchYoutubeCaption("dQw4w9WgXcQ", { apiKey: "SECRET-K", fetch: deno.fetch }).catch((e) => e as AnalyzeError);
+  assert.equal(err2.message, "YouTube API 호출 실패 (TypeError)");
+  assert.ok(!err2.detail!.includes("googleapis"), err2.detail);
 });
 
 // ---------- TikTok ----------
@@ -115,4 +132,38 @@ test("Instagram: fetch 경로 (UA 헤더, HTTP 에러)", async () => {
   assert.ok(headers["User-Agent"]);
   const bad = fakeFetch([[/instagram\.com/, () => new Response("", { status: 429 })]]);
   await assert.rejects(fetchInstagramCaption("https://www.instagram.com/reel/ABC/", { fetch: bad.fetch }), isCaptionFail);
+});
+
+test("Instagram: 리다이렉트 Location → www.instagram.com 고정, 밖이면 null", () => {
+  const base = "https://www.instagram.com/share/reel/TOKEN/";
+  assert.equal(nextInstagramUrl("/reel/C9xYz/?igsh=1", base), "https://www.instagram.com/reel/C9xYz/?igsh=1");
+  assert.equal(nextInstagramUrl("https://instagram.com/reel/C9xYz/", base), "https://www.instagram.com/reel/C9xYz/");
+  assert.equal(nextInstagramUrl("http://m.instagram.com:8080/reel/C9xYz/", base), "https://www.instagram.com/reel/C9xYz/");
+  assert.equal(nextInstagramUrl("https://evil.example/reel/C9xYz/", base), null);
+  assert.equal(nextInstagramUrl("https://www.instagram.com.evil.example/", base), null);
+  assert.equal(nextInstagramUrl("javascript:alert(1)", base), null);
+});
+
+test("Instagram: /share/ 리다이렉트를 따라가 캡션 수집", async () => {
+  const { fetch, calls } = fakeFetch([
+    [/\/share\//, () => new Response(null, { status: 302, headers: { location: "https://www.instagram.com/reel/C9xYz/?igsh=x" } })],
+    [/\/reel\/C9xYz/, () => new Response(`<meta property="og:description" content="a on b: &quot;성수 파스타&quot;">`)],
+  ]);
+  assert.equal(await fetchInstagramCaption("https://www.instagram.com/share/reel/TOKEN/", { fetch }), "성수 파스타");
+  assert.deepEqual(calls.map((c) => c.url), ["https://www.instagram.com/share/reel/TOKEN/", "https://www.instagram.com/reel/C9xYz/?igsh=x"]);
+  for (const c of calls) {
+    assert.equal(c.init?.redirect, "manual");
+    assert.ok(c.init?.signal instanceof AbortSignal);
+  }
+});
+
+test("Instagram: instagram.com 밖 리다이렉트 / 무한 리다이렉트 / Location 없음 → 실패", async () => {
+  const out = fakeFetch([[/instagram\.com/, () => new Response(null, { status: 301, headers: { location: "https://evil.example/" } })]]);
+  await assert.rejects(fetchInstagramCaption("https://www.instagram.com/share/reel/T/", { fetch: out.fetch }), isCaptionFail);
+  assert.equal(out.calls.length, 1);
+  const loop = fakeFetch([[/instagram\.com/, () => new Response(null, { status: 302, headers: { location: "/share/reel/T/" } })]]);
+  await assert.rejects(fetchInstagramCaption("https://www.instagram.com/share/reel/T/", { fetch: loop.fetch }), isCaptionFail);
+  assert.equal(loop.calls.length, 6);
+  const noLoc = fakeFetch([[/instagram\.com/, () => new Response(null, { status: 302 })]]);
+  await assert.rejects(fetchInstagramCaption("https://www.instagram.com/share/reel/T/", { fetch: noLoc.fetch }), isCaptionFail);
 });

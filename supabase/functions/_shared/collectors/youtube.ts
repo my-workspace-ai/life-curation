@@ -1,5 +1,6 @@
 // YouTube Data API v3 videos.list(snippet) → 제목·설명·태그를 하나의 캡션으로.
-import { AnalyzeError, DEFAULT_TIMEOUT_MS, errorMessage } from "../types.ts";
+// API 키는 쿼리스트링이 아닌 X-Goog-Api-Key 헤더로 보낸다 (예외 메시지·로그에 URL이 찍혀도 키가 나가지 않게).
+import { AnalyzeError, DEFAULT_TIMEOUT_MS, errorName, redact, safeDetail } from "../types.ts";
 import type { FetchLike } from "../types.ts";
 
 export interface YoutubeDeps {
@@ -22,12 +23,13 @@ export function buildYoutubeCaption(body: unknown): string {
     throw new AnalyzeError("CAPTION_FETCH_FAILED", "YouTube 영상을 찾을 수 없음 (비공개/삭제/잘못된 ID)");
   }
   const parts: string[] = [];
-  const title = snippet.title?.trim();
-  const description = snippet.description?.trim();
+  const title = typeof snippet.title === "string" ? snippet.title.trim() : "";
+  const description = typeof snippet.description === "string" ? snippet.description.trim() : "";
   if (title) parts.push(title);
   if (description) parts.push(description);
-  if (Array.isArray(snippet.tags) && snippet.tags.length > 0) {
-    parts.push(snippet.tags.map((t) => `#${t.replace(/\s+/g, "")}`).join(" "));
+  if (Array.isArray(snippet.tags)) {
+    const tags = snippet.tags.filter((t): t is string => typeof t === "string" && t.trim() !== "");
+    if (tags.length > 0) parts.push(tags.map((t) => `#${t.replace(/\s+/g, "")}`).join(" "));
   }
   const caption = parts.join("\n\n").trim();
   if (!caption) throw new AnalyzeError("CAPTION_FETCH_FAILED", "YouTube 캡션이 비어 있음");
@@ -38,27 +40,27 @@ export async function fetchYoutubeCaption(videoId: string, deps: YoutubeDeps): P
   if (!deps.apiKey) {
     throw new AnalyzeError("CAPTION_FETCH_FAILED", "YOUTUBE_API_KEY가 설정되지 않음");
   }
-  const endpoint = "https://www.googleapis.com/youtube/v3/videos?part=snippet" +
-    `&id=${encodeURIComponent(videoId)}&key=${encodeURIComponent(deps.apiKey)}`;
+  const secrets = [deps.apiKey];
+  const endpoint = `https://www.googleapis.com/youtube/v3/videos?part=snippet&id=${encodeURIComponent(videoId)}`;
 
   let res: Response;
   try {
     res = await deps.fetch(endpoint, {
-      headers: { Accept: "application/json" },
+      headers: { Accept: "application/json", "X-Goog-Api-Key": deps.apiKey },
       signal: AbortSignal.timeout(deps.timeoutMs ?? DEFAULT_TIMEOUT_MS),
     });
   } catch (e) {
-    throw new AnalyzeError("CAPTION_FETCH_FAILED", `YouTube API 호출 실패: ${errorMessage(e)}`);
+    throw new AnalyzeError("CAPTION_FETCH_FAILED", `YouTube API 호출 실패 (${errorName(e)})`, safeDetail(e, secrets));
   }
   if (!res.ok) {
     const text = await res.text().catch(() => "");
-    throw new AnalyzeError("CAPTION_FETCH_FAILED", `YouTube API HTTP ${res.status}: ${text.slice(0, 200)}`);
+    throw new AnalyzeError("CAPTION_FETCH_FAILED", `YouTube API HTTP ${res.status}`, redact(text, secrets));
   }
   let body: unknown;
   try {
     body = await res.json();
   } catch (e) {
-    throw new AnalyzeError("CAPTION_FETCH_FAILED", `YouTube API 응답 JSON 파싱 실패: ${errorMessage(e)}`);
+    throw new AnalyzeError("CAPTION_FETCH_FAILED", "YouTube API 응답 JSON 파싱 실패", safeDetail(e, secrets));
   }
   return buildYoutubeCaption(body);
 }
