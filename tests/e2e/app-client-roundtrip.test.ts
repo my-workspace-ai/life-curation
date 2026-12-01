@@ -104,10 +104,9 @@ test("BAD_REQUEST 도 앱 타입으로 처리 (빈 url)", async () => {
   if (!out.ok) assert.equal(out.error.code, "BAD_REQUEST");
 });
 
-test("게이트웨이 비계약 응답: 504 HTML / 401 {msg} / 546 WORKER_LIMIT → INVALID_RESPONSE + httpStatus", async () => {
+test("게이트웨이 비계약 응답: 504 HTML / 546 WORKER_LIMIT → INVALID_RESPONSE + httpStatus", async () => {
   const cases: Array<[number, string]> = [
     [504, "<html>Gateway Timeout</html>"],
-    [401, '{"msg":"Invalid JWT"}'],
     [546, '{"code":"WORKER_LIMIT","message":"Function failed due to not having enough compute resources"}'],
   ];
   for (const [status, body] of cases) {
@@ -121,6 +120,26 @@ test("게이트웨이 비계약 응답: 504 HTML / 401 {msg} / 546 WORKER_LIMIT 
   }
 });
 
+test("게이트웨이 401/403 (키 오류·JWT 검증) → UNAUTHORIZED + httpStatus, 재시도 불가", async () => {
+  const cases: Array<[number, string]> = [
+    [401, '{"msg":"Invalid JWT"}'],
+    [401, "Unauthorized"],
+    [403, '{"message":"Forbidden"}'],
+  ];
+  for (const [status, body] of cases) {
+    globalThis.fetch = (async () => new Response(body, { status })) as typeof fetch;
+    const out = await client.analyze("https://vt.tiktok.com/ZSkR8aBcD/");
+    assert.equal(out.ok, false);
+    if (!out.ok) {
+      assert.equal(out.error.code, "UNAUTHORIZED", body);
+      assert.equal((out.error as { httpStatus?: number }).httpStatus, status);
+      const d = client.describeFailure(out);
+      assert.match(d.title, /Supabase 키/);
+      assert.equal(d.retryable, false);
+    }
+  }
+});
+
 test("네트워크 오류 → NETWORK_ERROR", async () => {
   globalThis.fetch = (async () => {
     throw new TypeError("Network request failed");
@@ -130,7 +149,7 @@ test("네트워크 오류 → NETWORK_ERROR", async () => {
   if (!out.ok) assert.equal(out.error.code, "NETWORK_ERROR");
 });
 
-test("30초 타임아웃 → TIMEOUT (가짜 타이머)", async () => {
+test("45초 타임아웃 → TIMEOUT (가짜 타이머)", async () => {
   mock.timers.enable({ apis: ["setTimeout"] });
   try {
     globalThis.fetch = ((_: unknown, init?: RequestInit) =>
@@ -138,8 +157,12 @@ test("30초 타임아웃 → TIMEOUT (가짜 타이머)", async () => {
         init?.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
       })) as typeof fetch;
     const p = client.analyze("https://vt.tiktok.com/ZSkR8aBcD/");
-    mock.timers.tick(29_999);
-    await Promise.resolve();
+    let settled = false;
+    p.then(() => (settled = true));
+    assert.equal(client.TIMEOUT_MS, 45_000);
+    mock.timers.tick(44_999); // 백엔드 Claude 20초 + 수집 10초를 넘겨도 아직 끊지 않음
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    assert.equal(settled, false);
     mock.timers.tick(1);
     const out = await p;
     assert.equal(out.ok, false);

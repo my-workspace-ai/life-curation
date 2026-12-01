@@ -6,6 +6,7 @@ import { useIncomingShare } from 'expo-sharing';
 import { Button } from '@/components/Button';
 import {
   analyze,
+  describeFailure,
   PLATFORM_LABEL,
   type AnalyzeOutcome,
   type AnalyzeSuccess,
@@ -16,13 +17,14 @@ import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
 /**
  * 공유 수신 화면.
- * - 다른 앱에서 공유 → +native-intent.ts 가 여기로 라우팅 → useIncomingShare 로 payload 수신
+ * - 다른 앱에서 공유 → +native-intent.ts 가 /handle-share?shareAt=... 로 라우팅 → useIncomingShare 로 payload 수신
+ * - 화면이 떠 있는 동안 새 공유가 오면(shareAt 변경 또는 앱 복귀) payload 를 다시 읽어 새 URL 로 재분석
  * - 홈의 테스트 입력 → ?url= 파라미터로 진입
  */
 export default function HandleShare() {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const params = useLocalSearchParams<{ url?: string }>();
+  const params = useLocalSearchParams<{ url?: string; shareAt?: string }>();
   const { sharedPayloads, clearSharedPayloads, refreshSharePayloads } = useIncomingShare();
 
   const [targetUrl, setTargetUrl] = useState<string | null>(null);
@@ -31,33 +33,53 @@ export default function HandleShare() {
   const [loading, setLoading] = useState(false);
   const [outcome, setOutcome] = useState<AnalyzeOutcome | null>(null);
   const lastPayloadKey = useRef<string | null>(null);
+  const currentUrl = useRef<string | null>(null);
+
+  /** 새 URL 이면 분석 대상으로, 지금 분석 중이거나 방금 분석한 URL 이면 무시 */
+  const acceptUrl = (url: string, source: string) => {
+    if (url === currentUrl.current) {
+      console.log(`[handle-share] skip duplicate url=${url} (${source})`);
+      return;
+    }
+    console.log(`[handle-share] url=${url} (${source})`);
+    currentUrl.current = url;
+    setNoUrlFound(false);
+    setTargetUrl(url);
+  };
 
   // 홈에서 직접 입력한 URL
   useEffect(() => {
-    if (typeof params.url === 'string' && params.url) setTargetUrl(params.url);
+    if (typeof params.url === 'string' && params.url) acceptUrl(params.url, 'manual');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [params.url]);
 
   // 다른 앱에서 공유된 payload
   useEffect(() => {
     if (!sharedPayloads || sharedPayloads.length === 0) return;
     const key = JSON.stringify(sharedPayloads);
-    if (key === lastPayloadKey.current) return; // 같은 공유를 두 번 처리하지 않음
+    if (key === lastPayloadKey.current) return; // 같은 payload 를 두 번 처리하지 않음
     lastPayloadKey.current = key;
     console.log('[handle-share] payloads=' + key);
     const url = extractUrlFromPayloads(sharedPayloads);
     if (url) {
-      console.log(`[handle-share] url=${url}`);
-      setNoUrlFound(false);
-      setTargetUrl(url);
+      acceptUrl(url, 'share');
     } else {
       console.log('[handle-share] error=NO_URL_IN_PAYLOAD');
+      currentUrl.current = null;
+      setTargetUrl(null);
+      setOutcome(null);
       setNoUrlFound(true);
     }
-    // 같은 공유가 화면 재진입 시 다시 분석되지 않도록 비운다
+    // 같은 공유가 화면 재진입 시 다시 처리되지 않도록 비운다
     clearSharedPayloads();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sharedPayloads, clearSharedPayloads]);
 
-  // 이 화면이 열려 있는 상태에서 새로 공유되는 경우 대비
+  // 화면이 떠 있는 상태에서 새 공유가 들어온 경우: 딥링크 파라미터 변경 / 앱 복귀 시 payload 다시 읽기
+  useEffect(() => {
+    if (params.shareAt) refreshSharePayloads();
+  }, [params.shareAt, refreshSharePayloads]);
+
   useEffect(() => {
     const sub = AppState.addEventListener('change', (state) => {
       if (state === 'active') refreshSharePayloads();
@@ -65,9 +87,12 @@ export default function HandleShare() {
     return () => sub.remove();
   }, [refreshSharePayloads]);
 
-  // 분석 호출
+  // 분석 호출 (새 URL 이 오면 이전 요청 결과는 버린다)
   useEffect(() => {
-    if (!targetUrl) return;
+    if (!targetUrl) {
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
     setLoading(true);
     setOutcome(null);
@@ -87,6 +112,10 @@ export default function HandleShare() {
     };
   }, [targetUrl, attempt]);
 
+  const failure = outcome && !outcome.ok ? describeFailure(outcome) : null;
+  const httpStatus =
+    outcome && !outcome.ok && 'httpStatus' in outcome.error ? outcome.error.httpStatus : undefined;
+
   return (
     <ScrollView style={styles.flex} contentContainerStyle={styles.container}>
       {targetUrl ? <Text style={styles.sourceUrl} numberOfLines={1}>{targetUrl}</Text> : null}
@@ -98,12 +127,12 @@ export default function HandleShare() {
         </View>
       ) : outcome?.ok ? (
         <ResultCard data={outcome} />
-      ) : outcome && !outcome.ok ? (
+      ) : failure ? (
         <Message
           tone="error"
-          title="분석하지 못했어요"
-          body={outcome.error.message}
-          meta={outcome.error.code}
+          title={failure.title}
+          body={failure.message}
+          meta={httpStatus ? `${failure.code} · HTTP ${httpStatus}` : failure.code}
         />
       ) : noUrlFound ? (
         <Message tone="error" title="공유된 내용에서 링크를 찾지 못했어요" body="영상의 공유 버튼에서 다시 시도해 주세요." />
@@ -112,7 +141,7 @@ export default function HandleShare() {
       )}
 
       <View style={styles.actions}>
-        {outcome && !outcome.ok && targetUrl ? (
+        {failure?.retryable && targetUrl && !loading ? (
           <Button label="다시 시도" onPress={() => setAttempt((n) => n + 1)} />
         ) : null}
         <Button label="홈으로" variant="secondary" onPress={() => router.replace('/')} />
@@ -199,9 +228,22 @@ function Message({
   tone?: 'neutral' | 'error';
 }) {
   const styles = useThemedStyles(makeStyles);
+  const isError = tone === 'error';
   return (
-    <View style={[styles.card, tone === 'error' && styles.errorCard]}>
-      <Text style={[styles.messageTitle, tone === 'error' && styles.errorText]}>{title}</Text>
+    <View
+      style={[styles.card, isError && styles.errorCard]}
+      accessibilityRole={isError ? 'alert' : undefined}
+    >
+      {isError ? (
+        // 오류는 색(danger)만으로 구분하지 않는다: 코랄 포인트와 혼동되지 않도록 아이콘 + "오류" 문구 (ADR-017)
+        <View style={styles.errorLabelRow}>
+          <View style={styles.errorIcon}>
+            <Text style={styles.errorIconText}>!</Text>
+          </View>
+          <Text style={styles.errorLabel}>오류</Text>
+        </View>
+      ) : null}
+      <Text style={styles.messageTitle}>{title}</Text>
       {body ? <Text style={styles.muted}>{body}</Text> : null}
       {meta ? <Text style={styles.meta}>{meta}</Text> : null}
     </View>
@@ -224,8 +266,18 @@ const makeStyles = (c: Colors) =>
       padding: spacing.xl,
       gap: spacing.lg,
     },
-    errorCard: { backgroundColor: c.dangerMuted, borderColor: c.dangerMuted },
-    errorText: { color: c.danger },
+    errorCard: { borderColor: c.danger },
+    errorLabelRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginBottom: -spacing.sm },
+    errorIcon: {
+      width: 20,
+      height: 20,
+      borderRadius: radius.pill,
+      backgroundColor: c.dangerMuted,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    errorIconText: { fontSize: fontSize.caption, fontWeight: fontWeight.bold, color: c.danger },
+    errorLabel: { fontSize: fontSize.caption, fontWeight: fontWeight.semibold, color: c.danger },
     messageTitle: { fontSize: fontSize.bodyLarge, fontWeight: fontWeight.semibold, color: c.textPrimary },
     badge: {
       alignSelf: 'flex-start',
