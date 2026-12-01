@@ -52,14 +52,14 @@ Project ref와 publishable 키 위치는 스크립트가 안내한다. **secret 
 ## 5. 내 폰에서 앱 실행
 ```bash
 cd app
-npm install                 # 끝에 "Applying patches... expo-modules-jsi@58.0.24 ✔"가 나와야 한다
+npm install                 # 끝에 "Applying patches... expo-modules-jsi@58.0.24 ✔"가 나와야 한다 (app/.npmrc가 peer 충돌을 우회)
 npx expo install --fix      # SDK 58에 맞게 버전 보정
 npx expo prebuild
 npx expo run:android        # Android 폰을 USB로 연결하거나 에뮬레이터
 npx expo run:ios --device <UDID> --configuration Release   # iPhone 실기기 (Xcode에서 서명 팀 선택 필요)
 ```
 - `npm install`/`npm ci` 뒤 `postinstall`이 `patch-package`로 `app/patches/`를 자동 적용한다. 지금은 macOS 15 + Xcode 26.3(Swift 6.2.4)에서 `expo-modules-jsi`가 컴파일되지 않는 문제를 우회하는 패치 하나뿐이다. 손으로 `node_modules`를 고칠 필요 없다. 이유와 제거 조건은 `app/patches/README.md`.
-- `npm ci`가 "package.json and package-lock.json ... are in sync" 오류로 멈추면 `npm ci --legacy-peer-deps`를 쓴다 (lockfile에 일부 peer 의존성이 빠져 있음).
+- `app/.npmrc`의 `legacy-peer-deps=true` 때문에 플래그 없이 `npm install`/`npm ci`가 된다. Expo SDK 58(react 19.3.0 고정)과 react-dom 19.3.1의 peer 범위 충돌 우회용이다. 지우면 ERESOLVE로 설치가 실패한다.
 - `npx expo install --fix`로 `expo-modules-jsi` 버전이 바뀌면 패치가 "버전 불일치" 경고와 함께 건너뛰어진다 → iOS 빌드가 다시 깨지면 `app/patches/README.md`의 "다시 만드는 법"대로 새로 만든다.
 - 실기기는 Release 빌드를 쓴다. Debug 빌드는 같은 Wi‑Fi의 Metro 접속이 필요하고 회사 네트워크에서는 막힐 수 있다.
 - Expo Go로는 공유 수신이 동작하지 않는다 (네이티브 코드 필요).
@@ -83,8 +83,11 @@ GitHub 저장소 → Settings → Secrets and variables → Actions 에 추가:
 - `SUPABASE_ACCESS_TOKEN`: Supabase 대시보드 → Account → Access Tokens에서 발급
 - `SUPABASE_PROJECT_REF`: 1단계 프로젝트의 ref
 
-추가하면 `.github/workflows/ci.yml`이 `main` push 때 테스트 통과 후 `analyze`를 자동 배포한다. 없으면 테스트만 돈다.
-테스트와 앱 타입 체크는 `main`·`redesign/expo-supabase` push와 모든 PR에서 돈다. 작업 브랜치는 자동 배포하지 않는다. GitHub → Actions → ci → **Run workflow**에서 `redesign/expo-supabase`를 골라 누르면 테스트 통과 후 `analyze`를 배포한다. DB 마이그레이션이 있으면 그 전에 적용한다.
+추가하면 `.github/workflows/ci.yml`이 **`redesign/expo-supabase`** push(병합) 때 테스트 통과 후 `analyze`를 자동 배포한다. 없으면 테스트만 돈다.
+- `main`은 재설계 이전 구버전이라 배포하지 않는다.
+- DB 마이그레이션이 들어간 변경은 **병합 전에** 마이그레이션을 먼저 적용한다(`supabase db push`). 함수가 먼저 배포되면 없는 테이블을 찾다 실패한다.
+- 수동 배포: GitHub → Actions → ci → Run workflow → 브랜치 `redesign/expo-supabase` 선택.
+- 테스트와 앱 타입 체크는 `main`·`redesign/expo-supabase` push와 모든 PR에서 돈다.
 
 ## 월 비용 예상 (지인 10명, 하루 5번 공유 기준)
 | 항목 | 비용 |
