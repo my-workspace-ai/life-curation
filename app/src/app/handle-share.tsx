@@ -1,0 +1,252 @@
+import { useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, AppState, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { router, useLocalSearchParams } from 'expo-router';
+import { useIncomingShare } from 'expo-sharing';
+
+import { Button } from '@/components/Button';
+import {
+  analyze,
+  PLATFORM_LABEL,
+  type AnalyzeOutcome,
+  type AnalyzeSuccess,
+} from '@/lib/analyzeClient';
+import { extractUrlFromPayloads } from '@/lib/extractUrl';
+import { colors, fontSize, fontWeight, lineHeight, radius, spacing } from '@/theme/tokens';
+
+/**
+ * 공유 수신 화면.
+ * - 다른 앱에서 공유 → +native-intent.ts 가 여기로 라우팅 → useIncomingShare 로 payload 수신
+ * - 홈의 테스트 입력 → ?url= 파라미터로 진입
+ */
+export default function HandleShare() {
+  const params = useLocalSearchParams<{ url?: string }>();
+  const { sharedPayloads, clearSharedPayloads, refreshSharePayloads } = useIncomingShare();
+
+  const [targetUrl, setTargetUrl] = useState<string | null>(null);
+  const [noUrlFound, setNoUrlFound] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [outcome, setOutcome] = useState<AnalyzeOutcome | null>(null);
+  const lastPayloadKey = useRef<string | null>(null);
+
+  // 홈에서 직접 입력한 URL
+  useEffect(() => {
+    if (typeof params.url === 'string' && params.url) setTargetUrl(params.url);
+  }, [params.url]);
+
+  // 다른 앱에서 공유된 payload
+  useEffect(() => {
+    if (!sharedPayloads || sharedPayloads.length === 0) return;
+    const key = JSON.stringify(sharedPayloads);
+    if (key === lastPayloadKey.current) return; // 같은 공유를 두 번 처리하지 않음
+    lastPayloadKey.current = key;
+    console.log('[handle-share] payloads=' + key);
+    const url = extractUrlFromPayloads(sharedPayloads);
+    if (url) {
+      console.log(`[handle-share] url=${url}`);
+      setNoUrlFound(false);
+      setTargetUrl(url);
+    } else {
+      console.log('[handle-share] error=NO_URL_IN_PAYLOAD');
+      setNoUrlFound(true);
+    }
+    // 같은 공유가 화면 재진입 시 다시 분석되지 않도록 비운다
+    clearSharedPayloads();
+  }, [sharedPayloads, clearSharedPayloads]);
+
+  // 이 화면이 열려 있는 상태에서 새로 공유되는 경우 대비
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') refreshSharePayloads();
+    });
+    return () => sub.remove();
+  }, [refreshSharePayloads]);
+
+  // 분석 호출
+  useEffect(() => {
+    if (!targetUrl) return;
+    let cancelled = false;
+    setLoading(true);
+    setOutcome(null);
+    analyze(targetUrl).then((res) => {
+      if (cancelled) return;
+      if (res.ok) {
+        console.log(`[analyze] platform=${res.platform} url=${res.sourceUrl}`);
+        console.log('[analyze] result=' + JSON.stringify(res.result));
+      } else {
+        console.log(`[analyze] error=${res.error.code} message=${res.error.message}`);
+      }
+      setOutcome(res);
+      setLoading(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [targetUrl, attempt]);
+
+  return (
+    <ScrollView style={styles.flex} contentContainerStyle={styles.container}>
+      {targetUrl ? <Text style={styles.sourceUrl} numberOfLines={1}>{targetUrl}</Text> : null}
+
+      {loading ? (
+        <View style={styles.center}>
+          <ActivityIndicator color={colors.accent} />
+          <Text style={styles.muted}>캡션을 분석하고 있어요…</Text>
+        </View>
+      ) : outcome?.ok ? (
+        <ResultCard data={outcome} />
+      ) : outcome && !outcome.ok ? (
+        <Message
+          tone="error"
+          title="분석하지 못했어요"
+          body={outcome.error.message}
+          meta={outcome.error.code}
+        />
+      ) : noUrlFound ? (
+        <Message tone="error" title="공유된 내용에서 링크를 찾지 못했어요" body="영상의 공유 버튼에서 다시 시도해 주세요." />
+      ) : (
+        <Message title="공유된 링크를 기다리고 있어요" body="영상 앱에서 공유 → Life Curation을 선택하세요." />
+      )}
+
+      <View style={styles.actions}>
+        {outcome && !outcome.ok && targetUrl ? (
+          <Button label="다시 시도" onPress={() => setAttempt((n) => n + 1)} />
+        ) : null}
+        <Button label="홈으로" variant="secondary" onPress={() => router.replace('/')} />
+      </View>
+    </ScrollView>
+  );
+}
+
+function ResultCard({ data }: { data: AnalyzeSuccess }) {
+  const { result, platform, caption } = data;
+
+  if (result.place_name === null) {
+    return <Message title="캡션에서 장소를 찾지 못했어요" />;
+  }
+
+  const menu = Array.isArray(result.recommended_menu) ? result.recommended_menu : [];
+
+  return (
+    <View style={styles.card}>
+      <View style={styles.badge}>
+        <Text style={styles.badgeText}>{PLATFORM_LABEL[platform] ?? platform}</Text>
+      </View>
+      <Text style={styles.placeName}>{result.place_name}</Text>
+
+      <Field label="주소" value={result.address} />
+      <Field label="카테고리" value={result.category} />
+      <Field label="분위기" value={result.mood} />
+
+      <View style={styles.field}>
+        <Text style={styles.fieldLabel}>추천 메뉴</Text>
+        {menu.length > 0 ? (
+          <View style={styles.chips}>
+            {menu.map((m, i) => (
+              <View key={`${i}-${m}`} style={styles.chip}>
+                <Text style={styles.chipText}>{m}</Text>
+              </View>
+            ))}
+          </View>
+        ) : (
+          <Text style={styles.fieldEmpty}>-</Text>
+        )}
+      </View>
+
+      <Caption text={caption} />
+    </View>
+  );
+}
+
+function Field({ label, value }: { label: string; value: string | null }) {
+  return (
+    <View style={styles.field}>
+      <Text style={styles.fieldLabel}>{label}</Text>
+      <Text style={value ? styles.fieldValue : styles.fieldEmpty}>{value ?? '-'}</Text>
+    </View>
+  );
+}
+
+function Caption({ text }: { text: string }) {
+  const [expanded, setExpanded] = useState(false);
+  if (!text) return null;
+  return (
+    <View style={[styles.field, styles.captionBox]}>
+      <Pressable onPress={() => setExpanded((v) => !v)} accessibilityRole="button" style={styles.captionHeader}>
+        <Text style={styles.fieldLabel}>캡션 원문</Text>
+        <Text style={styles.toggle}>{expanded ? '접기' : '펼치기'}</Text>
+      </Pressable>
+      {expanded ? <Text style={styles.captionText}>{text}</Text> : null}
+    </View>
+  );
+}
+
+function Message({
+  title,
+  body,
+  meta,
+  tone = 'neutral',
+}: {
+  title: string;
+  body?: string;
+  meta?: string;
+  tone?: 'neutral' | 'error';
+}) {
+  return (
+    <View style={[styles.card, tone === 'error' && styles.errorCard]}>
+      <Text style={[styles.messageTitle, tone === 'error' && styles.errorText]}>{title}</Text>
+      {body ? <Text style={styles.muted}>{body}</Text> : null}
+      {meta ? <Text style={styles.meta}>{meta}</Text> : null}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  flex: { flex: 1, backgroundColor: colors.background },
+  container: { padding: spacing.xl, gap: spacing.lg },
+  center: { alignItems: 'center', gap: spacing.md, paddingVertical: spacing.xxl },
+  sourceUrl: { fontSize: fontSize.caption, color: colors.textTertiary },
+  muted: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: colors.textSecondary },
+  meta: { fontSize: fontSize.caption, color: colors.textTertiary },
+  card: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    padding: spacing.xl,
+    gap: spacing.lg,
+  },
+  errorCard: { backgroundColor: colors.dangerMuted, borderColor: colors.dangerMuted },
+  errorText: { color: colors.danger },
+  messageTitle: { fontSize: fontSize.bodyLarge, fontWeight: fontWeight.semibold, color: colors.textPrimary },
+  badge: {
+    alignSelf: 'flex-start',
+    backgroundColor: colors.accentMuted,
+    borderRadius: radius.pill,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs,
+  },
+  badgeText: { fontSize: fontSize.caption, fontWeight: fontWeight.medium, color: colors.accent },
+  placeName: { fontSize: fontSize.display, fontWeight: fontWeight.bold, color: colors.textPrimary },
+  field: { gap: spacing.xs },
+  fieldLabel: { fontSize: fontSize.caption, fontWeight: fontWeight.semibold, color: colors.textTertiary },
+  fieldValue: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: colors.textPrimary },
+  fieldEmpty: { fontSize: fontSize.body, color: colors.textTertiary },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
+  chip: {
+    backgroundColor: colors.surfaceMuted,
+    borderRadius: radius.pill,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs,
+  },
+  chipText: { fontSize: fontSize.body, color: colors.textPrimary },
+  captionBox: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border,
+    paddingTop: spacing.md,
+  },
+  captionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  toggle: { fontSize: fontSize.caption, color: colors.accent, fontWeight: fontWeight.medium },
+  captionText: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: colors.textSecondary },
+  actions: { gap: spacing.sm },
+});
