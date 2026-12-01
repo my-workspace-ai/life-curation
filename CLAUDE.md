@@ -9,6 +9,8 @@
 - 답하기 전에 질문자의 의도를 인터뷰 형식으로 먼저 확인한다 (선택지 질문 1~4개).
 - 사용자는 Kotlin/Spring 개발 경험이 있는 풀스택 개발자. 언어보다 최적 구조를 우선한다.
 - 빠른 POC가 최우선. 비용은 최소로 (월 3만원 이하).
+- **기술 결정은 Claude가 내린다** (2026-12-01 사용자 위임). 구조·의존성·CI·배포 방식 같은 기술 선택은 묻지 않고 정한 뒤, 근거와 ADR 요약을 남긴다. 가격·약관 판단(HikerAPI 등)·비즈니스 방향은 계속 가안으로 두고 사용자가 정한다.
+- **세션은 승인 없이 동작한다.** `.claude/settings.json`의 `defaultMode: bypassPermissions`. 단 Supabase 배포·secret 설정·DB push, `main`/`redesign/expo-supabase` 직접 push, force push는 `deny`로 막아 둔다 (배포는 CI가, 병합은 오케스트레이터가 한다).
 - 계정 생성, API 키 입력, 결제는 사용자가 직접 한다. Claude는 대신하지 않고, 단계와 명령을 준비한다.
 
 ## 저장소와 브랜치
@@ -111,6 +113,7 @@ places (
 ```
 ├── CLAUDE.md
 ├── .claude/agents/               ← app-maker, backend-maker, qa-maker
+├── .claude/settings.json         ← 권한: bypassPermissions + 배포·보호 브랜치 push deny
 ├── .github/workflows/ci.yml      ← 테스트·앱 타입 체크(main·redesign/expo-supabase push, PR) + redesign/expo-supabase 병합 시 analyze 자동 배포 (Secrets 필요, 수동 실행 가능)
 ├── docs/
 │   ├── api-contract.md           ← 앱↔백엔드 유일한 계약
