@@ -17,20 +17,24 @@
 - `main`은 재설계 이전 구버전(Spring Boot + Next.js + Python `poc.py`, 카카오 로그인·포트원 결제·어드민 포함). **건드리지 않는다.** 병합 시점·기존 기능 재사용 여부는 미결정 (ADR-022).
 
 ## 현재 상태 (2026-12-01)
-- POC 코드 완료. 테스트 134개 전부 통과 (실제 API·Deno 런타임·기기 빌드는 아직 미검증).
-- **다음 작업: POC 실기기 세팅·검증** (아래 체크리스트). 사용자는 Claude 앱의 Code에서 작업한다.
+- POC 실기기 검증 완료 (iOS 실기기, 2026-12-01). YouTube 쇼츠·Instagram 릴스 공유 → 결과 카드까지 동작. 테스트 138개 통과.
+- Supabase 프로젝트 `txxxapjwlakspgzydgtl` (Free, 서울). secrets: `ANTHROPIC_API_KEY`, `YOUTUBE_API_KEY`, `HIKERAPI_KEY`.
+- **다음 작업: 디벨롭** — 저장 + My Page, 여러 장소 추출, 지도 연동, 결과 화면 개선. 순서와 범위는 사용자와 정한다.
 
-### POC 실기기 검증 체크리스트
-사용자와 함께 진행한다. 키 발급·로그인·결제는 사용자가 직접 하고, Claude는 명령 실행과 문제 해결을 돕는다. 상세는 `docs/setup.md`.
-- [ ] Supabase 프로젝트 생성 (Free, 리전 Northeast Asia (Seoul))
-- [ ] Claude API 키 발급 + 크레딧 충전 (최소 $5)
-- [ ] YouTube Data API v3 키 발급 (이 API로만 제한)
-- [ ] `brew install supabase/tap/supabase` → `bash scripts/setup-backend.sh` (secrets 저장, `analyze` 배포, `app/.env` 작성, curl 동작 확인)
-- [ ] `cd app && npm install && npx expo install --fix && npx expo prebuild`
-- [ ] `npx expo run:android` (또는 `npx expo run:ios --device` — Apple 개발자 계정 필요할 수 있음)
-- [ ] YouTube 쇼츠 / TikTok / Instagram 릴스 각각 공유 → 결과 카드 + Supabase 함수 로그 확인
-- [ ] 확인할 것: 공유 시트에 앱이 뜨는지, 실제 공유 payload 형태, Haiku 5.5 추출 품질(한국어 캡션), `thinking: disabled` 수용 여부, TikTok vt/vm 단축 URL, Instagram 로그인 벽 비율, 응답 시간(앱 타임아웃 45초 안)
-- [ ] 결과와 발견한 문제를 정리해 사용자에게 보고 → 결정이 필요하면 ADR로
+### POC 실기기 검증 결과 (2026-12-01)
+| 항목 | 결과 |
+|---|---|
+| 공유 시트에 앱 표시 (iOS) | 됨. Personal Team(무료 계정)으로도 App Group 서명 통과 |
+| 공유 payload | URL 한 개만 옴 (`shareType: "url"`). YouTube는 `?si=`, Instagram은 `?knvt=`/`?img_index=` 같은 추적 파라미터가 붙음 |
+| YouTube 쇼츠 | 성공. 약 2초 |
+| Instagram 릴스·게시물 | 메타 태그 방식은 서버·일반 네트워크 모두 로그인 페이지만 받아 항상 실패 → HikerAPI로 교체 후 성공. 약 2~5초 |
+| TikTok | 미검증 (사용자 기기에 앱 없음) |
+| Haiku 5.5 추출 품질 | 캡션에 가게명·주소가 있으면 정확. `thinking: disabled` 수용 |
+| 한계 | 여러 곳을 정리한 게시물은 첫 곳만 추출하거나 장소를 못 찾음. 가게명이 사진 속 글자에만 있으면 추출 불가 |
+
+### 로컬 빌드 주의 (iOS)
+- Mac이 macOS 15(Sequoia)라 Xcode 26.3이 최신. Expo SDK 58의 `expo-modules-jsi`가 Swift 6.2.4에서 컴파일되지 않아 `node_modules/expo-modules-jsi/apple/Sources/ExpoModulesJSI/Runtime/Values/JavaScriptObject.swift`를 로컬에서 고쳐 빌드했다. `npm install` 하면 사라지므로 다시 고쳐야 한다. macOS·Xcode를 올리면 필요 없다.
+- 실기기 테스트는 Release 빌드(`npx expo run:ios --device <UDID> --configuration Release`)로 한다. Debug 빌드는 같은 Wi‑Fi의 Metro 접속이 필요한데 회사 네트워크에서 막혔다.
 
 ## 작업 방식: 오케스트레이터 + maker 서브에이전트 (ADR-015)
 메인 세션이 오케스트레이터다: 작업 분배, 계약 관리, 병합, 결정 정리, 디자인 sync(사용자와 직접).
@@ -79,8 +83,8 @@ node --experimental-strip-types --no-warnings --test \
 |---|---|---|
 | YouTube | Data API `videos.list` (snippet), 키는 `X-Goog-Api-Key` 헤더 | 키가 로그·응답에 새지 않게 |
 | TikTok | oEmbed `https://www.tiktok.com/oembed?url=...` (인증 불필요), `title` = 캡션 | 기존 Embed Videos 종료 예정 공지 → 응답 변경 가능 |
-| Instagram | 페이지 메타 태그 best-effort, `/share/`는 instagram.com 안에서만 리다이렉트 | 공식 oEmbed는 메타데이터 추출·저장 금지. 약관 회색지대 |
-- 위치 태그는 공식 경로로 받기 어려움 → 캡션 본문·해시태그에서 추출. Claude 입력 캡션은 6,000자 제한.
+| Instagram | HikerAPI(유료 외부 API) `GET /v1/media/by/code`, 키는 `x-access-key` 헤더. `caption_text`와 위치 태그(`location`)를 합쳐 캡션으로 만듦. `/share/`는 리다이렉트로 게시물 코드만 얻음 | 비공식 수집 대행이라 약관 회색지대(**가안**, ADR 반영 대기). 공식 oEmbed는 추출·저장 금지, Business Discovery는 username이 필요해 불가 |
+- YouTube·TikTok은 위치 태그를 공식 경로로 받기 어려워 캡션 본문·해시태그에서 추출. Instagram은 HikerAPI가 위치 태그(장소명·주소·좌표)를 준다. Claude 입력 캡션은 6,000자 제한.
 
 ### 처리 흐름 — `analyze`
 공유 → 앱이 텍스트에서 URL 추출 → `POST /functions/v1/analyze {url}` (헤더 `Authorization: Bearer` + `apikey`) → 플랫폼 판별·정규화 → 캡션 수집 → Claude로 JSON 추출 → 로그 + 응답. 계약 상세는 `docs/api-contract.md`.
@@ -132,4 +136,6 @@ places (
 - 가격 정책 확정 (ADR-021 가안)
 - 기존 main 처리와 병합 시점, 카카오 로그인·포트원 결제·어드민 재사용 여부 (ADR-022)
 - 베타 때 iOS 포함 여부, 베타 전 `analyze` 호출 제한·로그인 방식
-- 캡션 분석 실패 영상 처리 (ADR-013), Instagram 수집 약관 검토, 한국 스토어 구독 수수료, 도메인
+- 캡션 분석 실패 영상 처리 (ADR-013), 한국 스토어 구독 수수료, 도메인
+- Instagram 수집을 HikerAPI로 계속할지 (약관 회색지대, 정식 출시 전 재판단. 무료 100회 이후 비용)
+- 한 게시물에 장소가 여럿일 때 결과 형태 (지금 계약은 장소 하나)
