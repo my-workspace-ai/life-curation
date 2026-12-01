@@ -28,6 +28,7 @@ export default function RootLayout() {
       >
         <Stack.Screen name="index" options={{ title: 'Life Curation' }} />
         <Stack.Screen name="handle-share" options={{ title: '분석 결과' }} />
+        <Stack.Screen name="my" options={{ title: '내 장소' }} />
       </Stack>
     </>
   );

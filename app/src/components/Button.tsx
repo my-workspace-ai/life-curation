@@ -8,15 +8,20 @@ type Props = {
   onPress: () => void;
   variant?: 'primary' | 'secondary';
   disabled?: boolean;
+  /** 화면 낭독기용 (라벨만으로 대상이 모호할 때. 예: 장소가 여러 개인 카드의 지도 버튼) */
+  accessibilityLabel?: string;
+  accessibilityHint?: string;
 };
 
-export function Button({ label, onPress, variant = 'primary', disabled }: Props) {
+export function Button({ label, onPress, variant = 'primary', disabled, accessibilityLabel, accessibilityHint }: Props) {
   const styles = useThemedStyles(makeStyles);
   const primary = variant === 'primary';
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityState={{ disabled: !!disabled }}
+      accessibilityLabel={accessibilityLabel}
+      accessibilityHint={accessibilityHint}
       onPress={onPress}
       disabled={disabled}
       style={({ pressed }) => [

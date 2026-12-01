@@ -39,6 +39,14 @@ const light = {
   // 상태
   danger: '#B42318',
   dangerMuted: '#FDECEA',
+
+  // 상태: 성공 (저장 완료 안내)
+  success: '#1F7A3E',
+  successMuted: '#E6F4EA',
+
+  // 카카오 로그인 버튼 (카카오 브랜드 가이드: 배경 #FEE500, 글자 #191919 85%). 라이트·다크 동일
+  kakao: '#FEE500',
+  textOnKakao: '#191919',
 } as const;
 
 const dark = {
@@ -62,6 +70,12 @@ const dark = {
 
   danger: '#FF8A80',
   dangerMuted: 'rgba(255, 138, 128, 0.15)',
+
+  success: '#7DD99A',
+  successMuted: 'rgba(125, 217, 154, 0.15)',
+
+  kakao: '#FEE500',
+  textOnKakao: '#191919',
 } as const;
 
 export type Colors = { [K in keyof typeof light]: string };
@@ -89,6 +103,12 @@ export const size = {
   thumbHeight: 96,
   /** 장소 번호 배지 지름 */
   indexBadge: 24,
+  /** 오류·상태 아이콘 원 지름 */
+  statusIcon: 20,
+  /** 버튼 최소 높이 (터치 영역 44pt 이상) */
+  minTouch: 44,
+  /** 홈 링크 입력창 최소 높이 */
+  inputMinHeight: 72,
 } as const;
 
 export const radius = {

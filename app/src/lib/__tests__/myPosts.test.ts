@@ -1,0 +1,124 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { formatSavedDate, POSTS_SELECT, thumbnailPublicUrl, toSavedPost, toSavedPosts } from '../myPosts.ts';
+
+const BASE = 'https://abc.supabase.co/';
+
+const place = (position: number, name: string, extra: Record<string, unknown> = {}) => ({
+  position,
+  place_name: name,
+  address: '부산 해운대구',
+  category: '식당',
+  recommended_menu: ['갈비'],
+  mood: null,
+  lat: null,
+  lng: null,
+  naver_map_url: `https://map.naver.com/p/search/${encodeURIComponent(name)}`,
+  kakao_map_url: `https://map.kakao.com/link/search/${encodeURIComponent(name)}`,
+  ...extra,
+});
+
+const row = (over: Record<string, unknown> = {}) => ({
+  id: 'post-1',
+  source_url: 'https://www.youtube.com/shorts/abc',
+  source_platform: 'youtube',
+  caption: '캡션',
+  thumbnail_path: 'user-1/thumb-1.jpg',
+  created_at: '2026-12-01T03:00:00+00:00',
+  places: [place(1, 'B'), place(0, 'A')],
+  ...over,
+});
+
+test('select 문에 필요한 컬럼과 places 관계', () => {
+  for (const col of ['id', 'source_url', 'source_platform', 'caption', 'thumbnail_path', 'created_at', 'places(', 'position', 'naver_map_url', 'kakao_map_url']) {
+    assert.ok(POSTS_SELECT.includes(col), col);
+  }
+});
+
+test('thumbnailPublicUrl: 공개 URL 조립 (끝 슬래시 정리, 조각 인코딩)', () => {
+  assert.equal(
+    thumbnailPublicUrl(BASE, 'user-1/a b.jpg'),
+    'https://abc.supabase.co/storage/v1/object/public/thumbnails/user-1/a%20b.jpg',
+  );
+  assert.equal(
+    thumbnailPublicUrl('http://127.0.0.1:54321', 'u/x.png'),
+    'http://127.0.0.1:54321/storage/v1/object/public/thumbnails/u/x.png',
+  );
+});
+
+test('thumbnailPublicUrl: 경로·주소가 이상하면 null', () => {
+  for (const p of [null, undefined, '', '../x.jpg', 'u/../x', 'u//x', '/u/x', 'u\\x', 42]) {
+    assert.equal(thumbnailPublicUrl(BASE, p), null, String(p));
+  }
+  assert.equal(thumbnailPublicUrl(null, 'u/x.jpg'), null);
+  assert.equal(thumbnailPublicUrl('', 'u/x.jpg'), null);
+  assert.equal(thumbnailPublicUrl('javascript:alert(1)', 'u/x.jpg'), null);
+});
+
+test('toSavedPost: 행 → 화면 모델, places 는 position 순', () => {
+  const p = toSavedPost(row(), BASE)!;
+  assert.equal(p.id, 'post-1');
+  assert.equal(p.platform, 'youtube');
+  assert.equal(p.sourceUrl, 'https://www.youtube.com/shorts/abc');
+  assert.equal(p.thumbnailPath, 'user-1/thumb-1.jpg');
+  assert.equal(p.thumbnailUrl, 'https://abc.supabase.co/storage/v1/object/public/thumbnails/user-1/thumb-1.jpg');
+  assert.deepEqual(p.places.map((x) => x.place_name), ['A', 'B']);
+  assert.equal(p.places[0].naver_map_url, 'https://map.naver.com/p/search/A');
+});
+
+test('toSavedPost: 지도 링크는 safeMapUrl 검증 (다른 호스트·http 는 null)', () => {
+  const p = toSavedPost(
+    row({ places: [place(0, 'A', { naver_map_url: 'https://evil.example/x', kakao_map_url: 'http://map.kakao.com/link/search/A' })] }),
+    BASE,
+  )!;
+  assert.equal(p.places[0].naver_map_url, null);
+  assert.equal(p.places[0].kakao_map_url, null);
+});
+
+test('toSavedPost: 좌표·메뉴 정규화 (한쪽만 있는 좌표 버림, 문자열 아닌 메뉴 제거)', () => {
+  const p = toSavedPost(row({ places: [place(0, 'A', { lat: 35.1, lng: null, recommended_menu: ['a', 1, ''] })] }), BASE)!;
+  assert.equal(p.places[0].lat, null);
+  assert.equal(p.places[0].lng, null);
+  assert.deepEqual(p.places[0].recommended_menu, ['a']);
+});
+
+test('toSavedPost: 썸네일 없음·원본 URL 이상·places 없음', () => {
+  const p = toSavedPost(row({ thumbnail_path: null, source_url: 'javascript:alert(1)', places: null, caption: null }), BASE)!;
+  assert.equal(p.thumbnailPath, null);
+  assert.equal(p.thumbnailUrl, null);
+  assert.equal(p.sourceUrl, null);
+  assert.deepEqual(p.places, []);
+  assert.equal(p.caption, '');
+});
+
+test('toSavedPost: 이름 없는 장소는 뺀다', () => {
+  const p = toSavedPost(row({ places: [place(0, ''), place(1, 'B')] }), BASE)!;
+  assert.deepEqual(p.places.map((x) => x.place_name), ['B']);
+});
+
+test('toSavedPost: id·플랫폼이 없거나 이상하면 null', () => {
+  assert.equal(toSavedPost(row({ id: null }), BASE), null);
+  assert.equal(toSavedPost(row({ source_platform: 'naver' }), BASE), null);
+  assert.equal(toSavedPost('x', BASE), null);
+  assert.equal(toSavedPost(null, BASE), null);
+});
+
+test('toSavedPosts: 잘못된 행은 빼고 최신순', () => {
+  const list = toSavedPosts(
+    [
+      row({ id: 'old', created_at: '2026-11-01T00:00:00Z' }),
+      { bad: true },
+      row({ id: 'new', created_at: '2026-12-01T00:00:00Z' }),
+    ],
+    BASE,
+  );
+  assert.deepEqual(list.map((p) => p.id), ['new', 'old']);
+  assert.deepEqual(toSavedPosts(null, BASE), []);
+});
+
+test('formatSavedDate: 기기 시간대 기준 YYYY.MM.DD, 읽을 수 없으면 null', () => {
+  const local = new Date(2026, 11, 1, 9, 30).toISOString();
+  assert.equal(formatSavedDate(local), '2026.12.01');
+  assert.equal(formatSavedDate('nope'), null);
+  assert.equal(formatSavedDate(null), null);
+});

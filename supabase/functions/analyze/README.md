@@ -1,6 +1,6 @@
 # analyze (POC)
 
-영상 URL → 플랫폼 판별·정규화 → (캐시 적중이면 바로 응답 / 아니면 호출 한도 확인) → 캡션 수집 → Claude(`claude-haiku-5-5`)로 장소 목록 추출(0~10개) → 위치 태그 적용 → 캐시 저장 → 로그 + JSON 응답.
+영상 URL → 플랫폼 판별·정규화 → (로그인이면 토큰 검증·저장분 조회) → (캐시 적중이면 분석 생략 / 아니면 호출 한도 확인) → 캡션 수집 → Claude(`claude-haiku-5-5`)로 장소 목록 추출(0~10개) → 위치 태그 적용 → 캐시 저장(백그라운드) → (로그인이면 썸네일 복사·저장) → 로그 + JSON 응답.
 계약은 [`docs/api-contract.md`](../../../docs/api-contract.md). 계정·키·결제까지 포함한 전체 세팅은 [`docs/setup.md`](../../../docs/setup.md)
 (한 번에 하려면 저장소 루트에서 `bash scripts/setup-backend.sh`).
 
@@ -15,6 +15,11 @@ _shared/maps.ts          장소 → 네이버·카카오 지도 웹 링크 (with
 _shared/guard.ts         결과 캐시 키·TTL·버전, 호출 제한(IP·전체 한도, KST 창) — AnalyzeStore 인터페이스만 사용
 _shared/store.ts         AnalyzeStore 실제 구현 (PostgREST + service_role, fetch만 사용)
 ../migrations/           analyze_cache, analyze_rate_limits 테이블 + analyze_consume_quota 함수 (RLS on, service_role만)
+_shared/save.ts          저장 흐름 묶음: resolveUser(토큰 판별) · findExisting(저장분 조회) · autoSave(썸네일 복사 + RPC)
+_shared/auth.ts          JWT payload 디코드(검증 없이) → 사용자 토큰 후보 → GET /auth/v1/user 검증
+_shared/posts.ts         PostgREST: posts+places 조회, DB 행 → 응답 Place, rpc/save_analysis
+_shared/thumbnail.ts     썸네일 허용 호스트·MIME·크기 검사, 다운로드 → Storage `thumbnails` 업로드·정리
+_shared/supabase.ts      Supabase REST 공통 (URL 정규화, 사용자 토큰 헤더, SaveStepError)
 _shared/__tests__/       node:test 단위 테스트 (가짜 fetch)
 ```
 
@@ -49,6 +54,17 @@ supabase link --project-ref <PROJECT_REF>
 - 로컬 스택: `supabase status` 출력의 `Publishable key`(또는 `anon key`)
 - **secret / service_role 키는 앱이나 curl 예시에 쓰지 않는다.**
 
+## 0-1. DB 마이그레이션 (저장 + My Page)
+
+`supabase/migrations/20261201100000_posts_places.sql`: `posts`·`places` 테이블(RLS 본인 행만), `save_analysis` RPC, `thumbnails` 버킷(공개 읽기, 2MB, jpeg·png·webp).
+
+```bash
+supabase db push            # 연결된 원격 프로젝트에 적용 (link 필요)
+supabase migration list     # 적용 여부 확인
+# 로컬 스택: supabase start 시 자동 적용, 다시 적용하려면 supabase db reset
+```
+마이그레이션이 없으면 로그인 사용자도 분석은 그대로 되고 `saved: null` (로그 `save_error=lookup`·`save_error=rpc`).
+
 ## 1. 로컬 실행
 
 ```bash
@@ -64,6 +80,8 @@ supabase functions serve analyze --env-file supabase/.env.local --no-verify-jwt
 
 로컬에서 캐시·호출 제한까지 확인하려면 `supabase start` 뒤 `supabase db reset`(로컬 DB에 마이그레이션 적용)을 먼저 한다.
 `functions serve`는 로컬 `SUPABASE_URL`·`SUPABASE_SERVICE_ROLE_KEY`를 자동으로 넣어 준다.
+`SUPABASE_URL`·`SUPABASE_ANON_KEY`는 Edge Functions에 자동 주입되므로 `.env.local`에 넣지 않는다.
+둘 중 하나라도 없으면 저장 기능만 꺼지고(로그 `save_error=config`) 분석은 그대로 동작한다.
 
 ## 2. 배포
 
@@ -109,15 +127,51 @@ curl -i -X POST "$SUPABASE_URL/functions/v1/analyze" \
 다른 플랫폼: `https://youtube.com/shorts/<ID>`, `https://youtu.be/<ID>`, `https://vm.tiktok.com/<CODE>/`,
 `https://www.instagram.com/reel/<CODE>/`, `https://www.instagram.com/share/reel/<TOKEN>/`
 
-## 4. 로그 확인
+로그인 사용자로 호출하려면 `Authorization`에 사용자 access token을 넣는다 (`apikey`는 그대로 anon 키).
+토큰은 앱 로그인 후 supabase-js `session.access_token`에서, 또는 대시보드 Authentication에서 테스트 사용자를 만들어
+`POST $SUPABASE_URL/auth/v1/token?grant_type=password`로 받는다.
+
+## 4. 저장 흐름 (로그인 사용자, 계약 "저장")
+
+```
+Authorization 토큰
+ ├─ JWT payload가 role=authenticated + sub 아님 (anon 키, sb_publishable_..., 없음) → 비로그인: 분석만, saved:null
+ └─ 사용자 토큰 후보 → GET /auth/v1/user (apikey=anon, Bearer=사용자 토큰, 5초)
+     ├─ 401·403 또는 id ≠ sub → AUTH_INVALID 401 (분석 안 함)
+     ├─ 네트워크 오류·5xx 등   → 비로그인으로 진행 (save_error=auth)
+     └─ 200, id = sub → user=<uuid>
+         ├─ GET /rest/v1/posts?source_url=eq.<정규화 URL>&select=...,places(...)  (5초)
+         │    ├─ 있음 → 캡션 수집·Claude 없이 저장분 그대로 응답 (saved.existing=true)
+         │    └─ 실패 → 로그만 (save_error=lookup), 일반 분석으로
+         ├─ 캡션 수집 → Claude → 장소 정리
+         ├─ 썸네일 복사: 허용 호스트(i.ytimg.com, *.cdninstagram.com, *.fbcdn.net, *.tiktokcdn.com, *.tiktokcdn-us.com)만,
+         │    redirect:"error", 5초, image/jpeg|png|webp, 2MB(content-length 먼저, 본문도 실제 바이트로 다시)
+         │    → POST /storage/v1/object/thumbnails/{uid}/{uuid}.{jpg|png|webp}
+         │    실패하면 thumbnail_path=null, 응답 thumbnailUrl=원본 CDN URL (save_error=thumbnail / upload)
+         └─ POST /rest/v1/rpc/save_analysis (게시물 + 장소 한 트랜잭션, 10초)
+              ├─ [{post_id, existing:false}] → saved, thumbnailUrl = {SUPABASE_URL}/storage/v1/object/public/thumbnails/{path}
+              ├─ existing:true (조회 후 다른 요청이 먼저 저장) → 방금 올린 썸네일은 지우고 원본 URL
+              └─ 실패 → saved:null, ok:true (save_error=rpc), 올린 썸네일은 지움 (실패 시 save_error=cleanup)
+```
+- 모든 호출은 **사용자 토큰**으로 한다 → RLS가 그대로 적용된다. service_role 키는 쓰지 않는다.
+- supabase-js 없이 주입된 `fetch`로 REST를 직접 부른다 (Node 테스트에서 가짜 fetch로 검증, `tests/e2e/save-flow.test.ts`).
+- 로그·응답에 사용자 토큰·anon 키·API 키를 남기지 않는다 (`detail`은 URL 제거 + 비밀값 `***` + 300자).
+- 캡션 수집·Claude가 실패하면(4xx/5xx 응답) 저장하지 않는다.
+
+## 5. 로그 확인
 
 - 로컬: `functions serve`를 띄운 터미널에 그대로 출력
 - 배포: Supabase 대시보드 → Edge Functions → `analyze` → Logs
 
 ```
 [analyze] platform=tiktok url=https://www.tiktok.com/@user/video/...
+[analyze] user=anon                                                      ← 또는 user=<uuid> (검증된 로그인 사용자)
 [analyze] caption="성수 숨은 파스타집 🍝 #성수맛집 ..." length=123        ← 앞 300자 + 전체 길이
 [analyze] places=[{"place_name":"...","address":null,"category":"양식","recommended_menu":["..."],"mood":"...","lat":null,"lng":null,"naver_map_url":"https://map.naver.com/p/search/...","kakao_map_url":"https://map.kakao.com/link/search/..."}]
+[analyze] saved post=<uuid> existing=false thumbnail=<uid>/<uuid>.jpg   ← 저장 성공 (thumbnail=null 이면 원본 URL 응답)
+[analyze] save_error=thumbnail message=허용하지 않는 썸네일 호스트 detail="\"evil.example.com\""
+[analyze] save_error=rpc message=save_analysis HTTP 403 detail="..."      ← 저장 실패: 응답은 ok:true, saved:null
+[analyze] error=AUTH_INVALID message=로그인 세션이 만료되었거나 올바르지 않습니다 detail="auth HTTP 401: ..."
 [analyze] error=CAPTION_FETCH_FAILED message=TikTok oEmbed HTTP 400 detail="..."   ← detail은 로그에만
 [analyze] platform=null url="https://naver.me/..."                       ← 지원하지 않는 URL (JSON 문자열)
 [analyze] cache=hit key=youtube:<ID> places=1                             ← 캐시 적중 (외부 호출 없음)
@@ -125,7 +179,10 @@ curl -i -X POST "$SUPABASE_URL/functions/v1/analyze" \
 [analyze] quota=exceeded limit=ip_hour ip_source=...  /  error=RATE_LIMITED message=...
 ```
 
-## 5. 테스트 (Deno 없이 Node 22로)
+`save_error=<단계>`: `config`(SUPABASE_URL·ANON_KEY 없음) · `auth`(auth 서버 오류 → 비로그인) · `lookup` · `thumbnail` · `upload` · `rpc` · `cleanup`.
+`thumbnail`·`upload`·`cleanup`은 저장 자체는 성공할 수 있다 (뒤따르는 `saved post=` 줄로 확인).
+
+## 6. 테스트 (Deno 없이 Node 22로)
 
 ```bash
 node --experimental-strip-types --no-warnings --test \

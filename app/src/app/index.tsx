@@ -3,8 +3,10 @@ import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput
 import { router } from 'expo-router';
 
 import { Button } from '@/components/Button';
+import { displayNameOf, useSession } from '@/lib/auth';
 import { extractFirstUrl } from '@/lib/extractUrl';
-import { fontSize, fontWeight, lineHeight, radius, spacing, type Colors } from '@/theme/tokens';
+import { authAvailable } from '@/lib/supabase';
+import { fontSize, fontWeight, lineHeight, radius, size, spacing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
 export default function Home() {
@@ -12,6 +14,14 @@ export default function Home() {
   const styles = useThemedStyles(makeStyles);
   const [input, setInput] = useState('');
   const [inputError, setInputError] = useState<string | null>(null);
+  const session = useSession();
+  const loginStatus = !authAvailable
+    ? '로그인 기능이 꺼져 있어요 (Supabase 설정 없음)'
+    : session === undefined
+      ? '로그인 상태 확인 중…'
+      : session
+        ? `${displayNameOf(session)} 님으로 로그인됨 · 분석하면 자동 저장돼요`
+        : '로그인하지 않았어요 · 로그인하면 분석 결과가 자동 저장돼요';
 
   const onAnalyze = () => {
     const url = extractFirstUrl(input);
@@ -28,6 +38,19 @@ export default function Home() {
     <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
         <Text style={styles.title}>본 영상 속 장소를{'\n'}한 번에 정리해요</Text>
+
+        <View style={styles.card}>
+          <Text style={styles.sectionLabel}>내 장소</Text>
+          <Text style={styles.step} accessibilityLiveRegion="polite">
+            {loginStatus}
+          </Text>
+          <Button
+            label={session ? '내 장소 보기' : '내 장소 · 카카오 로그인'}
+            variant="secondary"
+            onPress={() => router.push('/my')}
+            accessibilityHint="저장한 게시물과 장소 목록으로 이동해요"
+          />
+        </View>
 
         <View style={styles.card}>
           <Text style={styles.sectionLabel}>사용 방법</Text>
@@ -89,7 +112,7 @@ const makeStyles = (c: Colors) =>
     },
     step: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textSecondary },
     input: {
-      minHeight: 72,
+      minHeight: size.inputMinHeight,
       borderRadius: radius.md,
       backgroundColor: c.surfaceMuted,
       padding: spacing.md,

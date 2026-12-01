@@ -28,5 +28,8 @@ Deno.serve((req: Request) =>
     store,
     limits,
     ipSalt,
+    // Edge Functions에 자동 주입. 없으면 저장만 끄고 분석은 그대로
+    supabaseUrl: Deno.env.get("SUPABASE_URL"),
+    supabaseAnonKey: Deno.env.get("SUPABASE_ANON_KEY"),
   })
 );

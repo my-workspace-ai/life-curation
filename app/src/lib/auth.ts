@@ -1,0 +1,99 @@
+/**
+ * 카카오 로그인 (Supabase Auth Kakao OAuth, PKCE) + 세션 훅.
+ * 콜백 처리: openAuthSessionAsync 가 리다이렉트 URL 을 직접 받아 돌려주고, 여기서 code → 세션 교환.
+ * (Android 등에서 같은 딥링크가 라우터로도 들어오면 +native-intent.ts 가 /my 로 보낸다)
+ */
+import { useEffect, useState } from 'react';
+import * as WebBrowser from 'expo-web-browser';
+import type { Session } from '@supabase/supabase-js';
+
+import { AUTH_REDIRECT_URL, parseAuthCallback } from './authCallback';
+import { supabase } from './supabase';
+
+export type LoginResult = { ok: true } | { ok: false; cancelled: boolean; message: string };
+
+export async function signInWithKakao(): Promise<LoginResult> {
+  if (!supabase) {
+    return { ok: false, cancelled: false, message: '앱 설정(Supabase 주소·키)이 비어 있어 로그인할 수 없어요.' };
+  }
+  const { data, error } = await supabase.auth.signInWithOAuth({
+    provider: 'kakao',
+    options: { redirectTo: AUTH_REDIRECT_URL, skipBrowserRedirect: true },
+  });
+  if (error || !data?.url) {
+    console.log(`[auth] signInWithOAuth error=${error?.message ?? 'no url'}`);
+    return { ok: false, cancelled: false, message: error?.message ?? '로그인 페이지를 열지 못했어요.' };
+  }
+
+  const result = await WebBrowser.openAuthSessionAsync(data.url, AUTH_REDIRECT_URL);
+  if (result.type !== 'success') {
+    console.log(`[auth] browser result=${result.type}`);
+    return { ok: false, cancelled: true, message: '로그인을 취소했어요.' };
+  }
+
+  const cb = parseAuthCallback(result.url);
+  if (cb.kind === 'error') {
+    console.log(`[auth] callback error=${cb.message}`);
+    return { ok: false, cancelled: false, message: cb.message };
+  }
+  if (cb.kind === 'none') {
+    return { ok: false, cancelled: false, message: '로그인 응답에 인증 코드가 없어요.' };
+  }
+  const { error: exchangeError } = await supabase.auth.exchangeCodeForSession(cb.code);
+  if (exchangeError) {
+    console.log(`[auth] exchange error=${exchangeError.message}`);
+    return { ok: false, cancelled: false, message: exchangeError.message };
+  }
+  console.log('[auth] signed in');
+  return { ok: true };
+}
+
+export async function signOut(): Promise<void> {
+  if (!supabase) return;
+  // 서버 세션 폐기가 실패해도(오프라인 등) 기기의 세션은 지운다
+  const { error } = await supabase.auth.signOut();
+  if (error) await supabase.auth.signOut({ scope: 'local' });
+}
+
+/** 현재 세션 (undefined = 아직 읽는 중, null = 비로그인) */
+export function useSession(): Session | null | undefined {
+  const [session, setSession] = useState<Session | null | undefined>(supabase ? undefined : null);
+  useEffect(() => {
+    if (!supabase) return;
+    let alive = true;
+    supabase.auth.getSession().then(({ data }) => {
+      if (alive) setSession(data.session);
+    });
+    const { data } = supabase.auth.onAuthStateChange((_event, s) => setSession(s));
+    return () => {
+      alive = false;
+      data.subscription.unsubscribe();
+    };
+  }, []);
+  return session;
+}
+
+/** 세션 사용자 표시 이름 (카카오 닉네임 → 이메일 → 기본값) */
+export function displayNameOf(session: Session): string {
+  const meta = session.user.user_metadata ?? {};
+  const name = [meta.name, meta.full_name, meta.nickname, meta.user_name, meta.preferred_username].find(
+    (v): v is string => typeof v === 'string' && v.trim() !== '',
+  );
+  return name ?? session.user.email ?? '카카오 사용자';
+}
+
+/** analyzeWithAuth 에 넘길 의존성 */
+export const authDeps = {
+  getAccessToken: async (): Promise<string | null> => {
+    if (!supabase) return null;
+    const { data } = await supabase.auth.getSession();
+    return data.session?.access_token ?? null;
+  },
+  refreshAccessToken: async (): Promise<string | null> => {
+    if (!supabase) return null;
+    const { data, error } = await supabase.auth.refreshSession();
+    if (error) console.log(`[auth] refresh error=${error.message}`);
+    return data.session?.access_token ?? null;
+  },
+  signOut,
+};

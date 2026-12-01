@@ -12,12 +12,17 @@ import { DEFAULT_RATE_LIMITS, cacheKey, consumeQuota, defaultBackground, rateLim
 import type { AnalyzeStore, Background, CachedAnalysis, RateLimits } from "../_shared/guard.ts";
 import { AnalyzeError, ERROR_STATUS, charLength, safeDetail, truncate } from "../_shared/types.ts";
 import type { CollectedPost, ErrorCode, FetchLike, Place, Platform, PlaceResult } from "../_shared/types.ts";
+import { autoSave, findExisting, resolveUser } from "../_shared/save.ts";
+import type { SaveResult } from "../_shared/posts.ts";
 
 export interface AnalyzeDeps {
   fetch: FetchLike;
   anthropicApiKey: string | undefined;
   youtubeApiKey: string | undefined;
   hikerapiKey: string | undefined;
+  /** SUPABASE_URL / SUPABASE_ANON_KEY (Edge Functions 자동 주입). 둘 중 하나라도 없으면 저장 기능만 끈다 */
+  supabaseUrl?: string | undefined;
+  supabaseAnonKey?: string | undefined;
   log?: (line: string) => void;
   /** 결과 캐시 + 호출 제한 저장소 (_shared/store.ts). 없으면 둘 다 끈다 */
   store?: AnalyzeStore | null;
@@ -52,6 +57,8 @@ export interface AnalyzeSuccess {
   caption: string;
   /** 게시물 썸네일 (https, 없으면 null). 플랫폼 CDN 주소라 만료될 수 있다 */
   thumbnailUrl: string | null;
+  /** 저장 결과 (계약 "저장"). 비로그인이거나 저장 실패면 null */
+  saved: SaveResult | null;
   /** 캡션에서 찾은 장소들 (0개 이상, 등장 순) */
   places: Place[];
   /** @deprecated places[0] 의 PlaceResult 필드 (없으면 모두 null). 구버전 앱 호환용, 앱 재배포 후 제거 */
@@ -83,10 +90,16 @@ function json(body: AnalyzeSuccess | AnalyzeFailure, status: number, extraHeader
 /** 캐시 적중 여부 헤더 (본문 계약은 그대로). off = 저장소 없음 */
 type CacheStatus = "hit" | "miss" | "off";
 
-function success(info: PlatformInfo, data: CachedAnalysis, cache: CacheStatus, mapped?: Place[]): Response {
+function success(
+  info: PlatformInfo,
+  data: CachedAnalysis,
+  cache: CacheStatus,
+  mapped?: Place[],
+  save: { saved: SaveResult | null; thumbnailUrl: string | null } = { saved: null, thumbnailUrl: data.thumbnailUrl },
+): Response {
   const places = mapped ?? withMapLinks(data.places);
   return json(
-    { ok: true, platform: info.platform, sourceUrl: info.url, caption: data.caption, thumbnailUrl: data.thumbnailUrl, places, result: legacyResult(places) },
+    { ok: true, platform: info.platform, sourceUrl: info.url, caption: data.caption, thumbnailUrl: save.thumbnailUrl, saved: save.saved, places, result: legacyResult(places) },
     200,
     { "X-Analyze-Cache": cache },
   );
@@ -145,7 +158,22 @@ export async function handleAnalyze(req: Request, deps: AnalyzeDeps): Promise<Re
   platform = info.platform;
   log(`[analyze] platform=${info.platform} url=${info.url}`);
 
-  // 2-1. 캐시 적중이면 외부 호출 없이 결과를 얻는다 (호출 한도도 쓰지 않음). 2-2. 아니면 호출 한도 1 사용 (_shared/guard.ts)
+  // 2-1. 로그인 사용자 판별 + 이미 저장한 게시물이면 외부 호출 없이 그대로 (_shared/save.ts)
+  const user = await resolveUser(req.headers.get("authorization"), {
+    fetch: deps.fetch,
+    supabaseUrl: deps.supabaseUrl,
+    supabaseAnonKey: deps.supabaseAnonKey,
+    secrets: [deps.anthropicApiKey, deps.youtubeApiKey, deps.hikerapiKey],
+    log,
+  });
+  if (user.status === "invalid") return fail("AUTH_INVALID", "로그인 세션이 만료되었거나 올바르지 않습니다", user.detail);
+  const session = user.status === "user" ? user.session : null;
+  const existing = session ? await findExisting(session, info.url) : null;
+  if (existing) {
+    return json({ ok: true, platform: info.platform, sourceUrl: info.url, ...existing, result: legacyResult(existing.places) }, 200);
+  }
+
+  // 2-2. 캐시 적중이면 외부 호출 없이 결과를 얻는다 (호출 한도도 쓰지 않음). 2-3. 아니면 호출 한도 1 사용 (_shared/guard.ts)
   const store = deps.store ?? null;
   const now = deps.now ?? (() => new Date());
   const key = cacheKey(info);
@@ -178,8 +206,13 @@ export async function handleAnalyze(req: Request, deps: AnalyzeDeps): Promise<Re
     if (store) (deps.background ?? defaultBackground(log))(writeCache(store, key, info.platform, outcome.data, now(), log));
   }
 
-  // 8. 응답 — 캐시 적중·새 분석이 같은 경로를 탄다 (응답 직전 후처리는 여기에)
-  return success(info, outcome.data, cacheStatus, outcome.places);
+  // 8. 자동 저장 (로그인 사용자만, 실패해도 ok:true) — 캐시 적중·새 분석이 같은 경로를 탄다
+  const { saved, thumbnailUrl } = await autoSave(session, {
+    sourceUrl: info.url, platform: info.platform, caption: outcome.data.caption, thumbnailUrl: outcome.data.thumbnailUrl, places: outcome.places,
+  });
+
+  // 9. 응답
+  return success(info, outcome.data, cacheStatus, outcome.places, { saved, thumbnailUrl });
 }
 
 /** 캐시에 넣는 결과(data) + 지도 링크까지 붙인 응답용 장소(places) */

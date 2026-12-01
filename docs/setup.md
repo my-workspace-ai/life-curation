@@ -85,6 +85,47 @@ Expo 계정(무료)을 만들고 `npm i -g eas-cli && eas login`.
   eas env:create --name EXPO_PUBLIC_SUPABASE_ANON_KEY --value <publishable 키> --environment preview --environment production --visibility plaintext
   ```
 
+## 6-1. 저장 + My Page: DB 마이그레이션과 카카오 로그인 (디벨롭 4단계)
+> 이 단계는 클라우드 세션에서 Supabase·카카오 문서를 열어 볼 수 없어 **알려진 절차로 정리했다.** 메뉴 이름이 다르면 가장 가까운 항목을 찾고, 다른 점을 알려 주면 이 문서를 고친다.
+
+### (1) DB 마이그레이션 적용
+```bash
+# 저장소 루트, supabase link 가 된 상태에서
+supabase db push        # supabase/migrations/20261201100000_posts_places.sql → posts·places 테이블, save_analysis 함수, thumbnails 버킷
+```
+대시보드 → Table Editor에 `posts`, `places`가 보이고, Storage에 `thumbnails`(Public) 버킷이 보이면 성공.
+
+### (2) Kakao Developers 앱 (무료)
+1. https://developers.kakao.com 로그인 → 내 애플리케이션 → 애플리케이션 추가 (앱 이름: Life Curation)
+2. 앱 키 → **REST API 키** 복사 → Supabase의 *Client ID*
+3. 카카오 로그인 → **활성화 ON**, Redirect URI 에 `https://<PROJECT_REF>.supabase.co/auth/v1/callback` 등록
+4. 카카오 로그인 → 보안 → **Client Secret** 생성, 활성화 상태 "사용함" → Supabase의 *Client Secret*
+5. 카카오 로그인 → 동의항목: 닉네임·프로필 사진 설정.
+   - 이메일(`account_email`)은 **비즈 앱**이어야 받을 수 있다 (개인 개발자도 비즈 앱 전환 가능).
+   - Supabase가 이메일을 필수로 요구하면 로그인 시 오류가 난다. 아래 (3)에서 "이메일 없는 사용자 허용" 옵션을 켜거나, 비즈 앱으로 전환해 이메일 동의항목을 켠다.
+6. 플랫폼: 웹 사이트 도메인에 `https://<PROJECT_REF>.supabase.co` 등록 (요구되면)
+
+### (3) Supabase Auth 설정
+1. 대시보드 → Authentication → Sign In / Providers → **Kakao** → Enable
+   - Client ID = REST API 키, Client Secret = (2)-4의 값
+   - "Allow users without an email"(이메일 없는 사용자 허용) 같은 옵션이 있으면 켠다 (이메일 동의항목을 안 쓰는 경우)
+2. Authentication → URL Configuration → **Redirect URLs**에 `lifecuration://auth-callback` 추가
+   - 이게 없으면 로그인 후 앱으로 돌아오지 않고 Site URL로 간다.
+
+### (4) 함수 재배포 + 앱 재빌드
+```bash
+supabase functions deploy analyze --no-verify-jwt
+cd app && npm install      # 새 네이티브 모듈 추가. patch-package가 Swift 패치를 자동 적용 (끝에 "Applying patches..." 확인)
+npx expo run:ios --device <UDID> --configuration Release
+```
+
+### 실기기 확인
+- My Page(내 장소) → 카카오로 로그인 → 카카오 로그인 화면 → 앱으로 돌아와 로그인 상태가 되는지
+- 로그인 상태로 영상 공유 → 결과 화면에 "저장했어요" → My Page에 게시물·장소·썸네일이 보이는지
+- 같은 영상을 다시 공유 → "이미 저장한 게시물이에요" (바로 나와야 함, 외부 호출 없음)
+- My Page에서 게시물 삭제 → 목록에서 사라지고, 대시보드 Storage `thumbnails`에서도 파일이 지워지는지
+- 로그아웃 후 공유 → 분석은 되고 "카카오로 로그인하면 자동으로 저장돼요"
+
 ## 7. (선택) main에 병합되면 자동 배포
 GitHub 저장소 → Settings → Secrets and variables → Actions 에 추가:
 - `SUPABASE_ACCESS_TOKEN`: Supabase 대시보드 → Account → Access Tokens에서 발급
@@ -114,4 +155,5 @@ GitHub 저장소 → Settings → Secrets and variables → Actions 에 추가:
   전체 한도 150회/일 = 최악의 경우 월 약 4,500회 외부 분석. Claude Haiku 5.5($0.10/$0.50 per MTok, 호출당 약 $0.0006)로는 월 $3 안팎이고,
   나머지 예산은 HikerAPI(Instagram 몫, 요금제에 따라 다름)에 남긴다. 지인 베타 사용량이 늘면 `ANALYZE_LIMIT_GLOBAL_DAY`로 올린다.
 - 알려진 한계(전체 한도가 실패 요청도 셈, 공유 링크 캐시 중복, 동시 요청 미병합 등)는 `supabase/functions/analyze/README.md` "알려진 한계".
-- **남은 일:** IP 헤더는 위조될 수 있고 여러 IP를 쓰는 공격은 전체 한도로만 막힌다 (그때는 정상 사용자도 그날 막힘). 로그인 방식이 정해지면 사용자 단위 한도로 바꾼다 (결정 로그 미결정 사항).
+- **남은 일:** IP 헤더는 위조될 수 있고 여러 IP를 쓰는 공격은 전체 한도로만 막힌다 (그때는 정상 사용자도 그날 막힘). 카카오 로그인이 생겼으니 로그인 사용자 단위 한도(`rateLimitSubject`만 바꾸면 됨)나 로그인 필수로 바꾸는 것을 베타 전에 정한다.
+- App Store에 낼 때는 카카오 로그인이 있으면 **Sign in with Apple**도 넣어야 하고(가이드라인 4.8, 유료 개발자 계정 필요), 계정을 만들 수 있으면 **앱 안 계정 삭제** 기능도 필요하다 (5.1.1(v)).
