@@ -81,7 +81,7 @@ export function displayNameOf(session: Session): string {
   const name = [meta.name, meta.full_name, meta.nickname, meta.user_name, meta.preferred_username].find(
     (v): v is string => typeof v === 'string' && v.trim() !== '',
   );
-  return name ?? session.user.email ?? '카카오 사용자';
+  return name ?? (session.user.email || '카카오 사용자');
 }
 
 /** analyzeWithAuth 에 넘길 의존성 */

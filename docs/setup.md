@@ -103,14 +103,14 @@ supabase functions deploy analyze --no-verify-jwt
 3. 카카오 로그인 → **활성화 ON**, Redirect URI 에 `https://<PROJECT_REF>.supabase.co/auth/v1/callback` 등록
 4. 카카오 로그인 → 보안 → **Client Secret** 생성, 활성화 상태 "사용함" → Supabase의 *Client Secret*
 5. 카카오 로그인 → 동의항목: 닉네임·프로필 사진 설정.
-   - 이메일(`account_email`)은 **비즈 앱**이어야 받을 수 있다 (개인 개발자도 비즈 앱 전환 가능).
-   - Supabase가 이메일을 필수로 요구하면 로그인 시 오류가 난다. 아래 (3)에서 "이메일 없는 사용자 허용" 옵션을 켜거나, 비즈 앱으로 전환해 이메일 동의항목을 켠다.
+   - Supabase는 카카오 인가 요청에 이메일(`account_email`)을 항상 포함하고, 앱이 넘긴 scopes는 그 뒤에 추가될 뿐이다. 이메일 동의항목이 없으면 KOE205로 로그인이 실패한다.
+   - 이메일 동의항목은 **비즈 앱**에서만 설정할 수 있으므로 앱 설정 → 비즈니스에서 개인 개발자 비즈 앱으로 전환(본인 인증)하고, 카카오계정(이메일)을 **선택 동의**로 설정한다.
 6. 플랫폼: 웹 사이트 도메인에 `https://<PROJECT_REF>.supabase.co` 등록 (요구되면)
 
 ### (3) Supabase Auth 설정
 1. 대시보드 → Authentication → Sign In / Providers → **Kakao** → Enable
    - Client ID = REST API 키, Client Secret = (2)-4의 값
-   - "Allow users without an email"(이메일 없는 사용자 허용) 같은 옵션이 있으면 켠다 (이메일 동의항목을 안 쓰는 경우)
+   - "Allow users without an email"(이메일 없는 사용자 허용)을 활성화한다. 사용자가 이메일 선택 동의를 거부해도 로그인할 수 있다
 2. Authentication → URL Configuration → **Redirect URLs**에 `lifecuration://auth-callback` 추가
    - 이게 없으면 로그인 후 앱으로 돌아오지 않고 Site URL로 간다.
 

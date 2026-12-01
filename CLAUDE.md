@@ -138,7 +138,7 @@ places (
 │       └── theme/                ← tokens.ts (라이트·다크), useTheme.ts
 ├── supabase/
 │   ├── config.toml               ← [functions.analyze] verify_jwt = false
-│   ├── migrations/               ← 캐시·호출 제한(090000), posts·places·thumbnails(100000)
+│   ├── migrations/               ← 캐시·호출 제한(090000), posts·places·thumbnails(100000), posts·places 권한(110000). 새 테이블은 GRANT를 직접 적는다 (기본 권한 없음)
 │   └── functions/
 │       ├── analyze/              ← index.ts(진입점), handler.ts, README.md
 │       └── _shared/              ← platform, claude, places, maps, save·auth·posts·thumbnail·supabase·deadline(저장), guard·store(캐시·호출 제한), types, collectors/{youtube,tiktok,instagram} (+ __tests__)

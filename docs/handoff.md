@@ -35,6 +35,8 @@
 - 로컬 Mac 셸에 `LANG`이 비어 있으면 `prebuild`의 `pod install`이 `Encoding::CompatibilityError`로 실패한다 → 명령 앞에 `LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8`을 지정한다.
 - `prebuild --clean`은 `DEVELOPMENT_TEAM`을 지운다. 두 타깃 모두 Personal Team으로 다시 지정한다(`ios/`는 git 비추적).
 - Swift 6 오류가 `JavaScriptObject.swift`의 `withEncodedValue`에서도 나서 패치에 추가했다 (`app/patches/README.md`).
+- 카카오 로그인 KOE205(`account_email`): Supabase가 인가 요청에 이메일을 항상 포함한다. 카카오 앱을 개인 개발자 비즈 앱으로 전환하고 이메일을 선택 동의, 닉네임을 필수 동의로 바꿨다 (2026-12-01).
+- 로그인 뒤 My Page의 "permission denied for table posts": 이 프로젝트는 새 테이블에 API 역할 기본 권한을 주지 않는다. `20261201110000_posts_places_grants.sql`로 authenticated에 조회·삭제 권한을 주고 운영 DB에 적용했다. 새 테이블을 만들 때는 마이그레이션에 GRANT를 함께 적는다.
 - 클라우드 세션은 개인 계정에서 만들어져, 회사 계정으로 로그인한 로컬 CLI의 `claude --teleport`로는 찾을 수 없었다. 맥락은 이 문서로 넘긴다.
 
 ## 6번 이후 절차
