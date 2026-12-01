@@ -1,0 +1,13 @@
+diff --git a/node_modules/expo-modules-jsi/apple/Sources/ExpoModulesJSI/Runtime/Values/JavaScriptObject.swift b/node_modules/expo-modules-jsi/apple/Sources/ExpoModulesJSI/Runtime/Values/JavaScriptObject.swift
+index de76b97..06fd592 100644
+--- a/node_modules/expo-modules-jsi/apple/Sources/ExpoModulesJSI/Runtime/Values/JavaScriptObject.swift
++++ b/node_modules/expo-modules-jsi/apple/Sources/ExpoModulesJSI/Runtime/Values/JavaScriptObject.swift
+@@ -5,7 +5,7 @@ internal import jsi
+ 
+ /// A Swift representation of a JavaScript object. Provides access to JavaScript object properties and methods,
+ /// supporting property access, modification, enumeration, prototype manipulation, and function calling.
+-public struct JavaScriptObject: JavaScriptType, Sendable, ~Copyable {
++public struct JavaScriptObject: JavaScriptType, @unchecked Sendable, ~Copyable {
+   /// Handle to the runtime the object belongs to.
+   internal let runtimeHandle: JavaScriptRuntimeHandle
+   internal var pointee: facebook.jsi.Object
