@@ -154,7 +154,7 @@ Authorization 토큰
               └─ 실패 → saved:null, ok:true (save_error=rpc), 올린 썸네일은 지움 (실패 시 save_error=cleanup)
 ```
 - 모든 호출은 **사용자 토큰**으로 한다. service_role 키는 쓰지 않는다. posts·places 직접 INSERT는 RLS로 막혀 있고 `save_analysis`로만 추가된다.
-- **전체 마감 40초** (`_shared/deadline.ts`): 위 각 호출과 캡션 수집·Claude의 타임아웃 = min(기본값, 남은 시간). 저장은 RPC 몫 3초를 남기고 썸네일 다운로드·업로드에 각 2초 이상 남을 때만 복사 → 모자라면 썸네일을 건너뛰고 RPC 우선. 남은 시간이 0.5초 미만인 단계는 건너뛰고 `save_error=<단계> message=시간 부족...`.
+- **전체 마감 40초** (`_shared/deadline.ts`): 위 각 호출과 캡션 수집·Claude의 타임아웃 = min(기본값, 남은 시간). 캡션 수집은 Claude 몫 8초(`CLAUDE_RESERVE_MS`)를 남긴다. 저장은 RPC 몫 3초를 남기고 썸네일 다운로드·업로드에 각 2초 이상 남을 때만 복사 → 모자라면 썸네일을 건너뛰고 RPC 우선. 남은 시간이 0.5초 미만인 단계는 건너뛰고 `save_error=<단계> message=시간 부족...`.
 - supabase-js 없이 주입된 `fetch`로 REST를 직접 부른다 (Node 테스트에서 가짜 fetch로 검증, `tests/e2e/save-flow.test.ts`).
 - 로그·응답에 사용자 토큰·anon 키·API 키를 남기지 않는다 (`detail`은 URL 제거 + 비밀값 `***` + 300자).
 - 캡션 수집·Claude가 실패하면(4xx/5xx 응답) 저장하지 않는다.

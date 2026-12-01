@@ -344,7 +344,7 @@ test("재검증: AUTH_INVALID 판별 — GoTrue 토큰 오류 코드만 invalid,
   assert.equal(mismatch.status, "invalid");
 });
 
-test.todo("[경미] 장소 이름이 길면(한글 약 210자 이상) 지도 URL이 DB 상한 2048자를 넘어 save_analysis 전체가 실패한다 → RPC 본문의 지도 URL도 잘린 이름으로 만들거나 상한 안이어야 한다", async () => {
+test("[경미] 장소 이름이 길어도(한글 250자) RPC 본문의 지도 URL은 잘린 이름으로 다시 만들어 DB 상한 2048자 안 (save_analysis 실패 방지)", async () => {
   const { withMapLinks } = await import("../../supabase/functions/_shared/maps.ts");
   const { saveAnalysisBody, SAVE_LIMITS } = await import("../../supabase/functions/_shared/posts.ts");
   const places = withMapLinks([{ place_name: "가".repeat(250), address: "서울 성동구 성수동", category: null, recommended_menu: [], mood: null, lat: 37.5, lng: 127.0 }]);
@@ -352,5 +352,46 @@ test.todo("[경미] 장소 이름이 길면(한글 약 210자 이상) 지도 URL
   for (const p of body.p_places) {
     assert.ok(p.naver_map_url.length <= SAVE_LIMITS.url, `naver ${p.naver_map_url.length}`);
     assert.ok(p.kakao_map_url.length <= SAVE_LIMITS.url, `kakao ${p.kakao_map_url.length}`);
+    // 잘린 이름(200자)으로 만든 링크 — withMapLinks 규칙 그대로
+    assert.equal(p.place_name, "가".repeat(SAVE_LIMITS.placeName));
+    assert.ok(p.kakao_map_url.includes(encodeURIComponent("가".repeat(SAVE_LIMITS.placeName)) + ","), "카카오 핀 이름이 잘린 이름");
+    assert.match(p.naver_map_url, /^https:\/\/map\.naver\.com\/p\/search\//);
   }
+  // 주소 덩어리가 아주 길어 상한을 넘으면 주소 없이 이름만으로
+  const longAddr = withMapLinks([{ place_name: "가".repeat(200), address: "나".repeat(150) + " " + "다".repeat(150), category: null, recommended_menu: [], mood: null, lat: null, lng: null }]);
+  const b2 = saveAnalysisBody({ postKey: "youtube:y", sourceUrl: "https://x", platform: "youtube", caption: "c", thumbnailPath: null, thumbnailSourceUrl: null, places: longAddr }) as any;
+  assert.ok(b2.p_places[0].naver_map_url.length <= SAVE_LIMITS.url, `naver ${b2.p_places[0].naver_map_url.length}`);
+  assert.ok(!b2.p_places[0].naver_map_url.includes(encodeURIComponent("나")), "주소 없이 이름만");
+});
+
+test("캡션 수집은 Claude 몫 8초(CLAUDE_RESERVE_MS)를 남긴다: 남은 시간이 그보다 적으면 수집하지 않고 CAPTION_FETCH_FAILED", async () => {
+  const { CLAUDE_RESERVE_MS } = await import("../../supabase/functions/analyze/handler.ts");
+  assert.equal(CLAUDE_RESERVE_MS, 8_000);
+  // 토큰 확인이 32초 걸린 것으로 → 남은 8초 - 예약 8초 = 0 → 수집 건너뜀
+  const clock = { ms: Date.UTC(2026, 11, 1) };
+  const e = env({
+    auth: () => {
+      clock.ms += ANALYZE_DEADLINE_MS - CLAUDE_RESERVE_MS;
+      return json({ id: UID });
+    },
+    now: () => new Date(clock.ms),
+  });
+  const r = await e.run(SHORTS, `Bearer ${USER_TOKEN}`);
+  assert.equal(r.status, 502);
+  assert.equal(r.body.error.code, "CAPTION_FETCH_FAILED");
+  assert.ok(!r.hosts.includes("www.googleapis.com"), "수집기를 부르면 안 됨");
+  assert.ok(!r.hosts.includes("api.anthropic.com"));
+
+  // 예약을 빼고도 최소 단계 시간 이상 남으면 정상 분석
+  const clock2 = { ms: Date.UTC(2026, 11, 1) };
+  const ok = env({
+    auth: () => {
+      clock2.ms += ANALYZE_DEADLINE_MS - CLAUDE_RESERVE_MS - 2_000;
+      return json({ id: UID });
+    },
+    now: () => new Date(clock2.ms),
+  });
+  const r2 = await ok.run(SHORTS, `Bearer ${USER_TOKEN}`);
+  assert.equal(r2.status, 200);
+  assert.ok(r2.hosts.includes("www.googleapis.com"));
 });

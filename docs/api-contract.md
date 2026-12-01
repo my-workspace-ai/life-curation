@@ -86,7 +86,7 @@
 - 썸네일 복사: `thumbnailUrl` 호스트가 허용 목록(`i.ytimg.com`, `*.cdninstagram.com`, `*.fbcdn.net`, `*.tiktokcdn.com`, `*.tiktokcdn-us.com`)일 때만 받는다 (리다이렉트 불허, 5초, `image/jpeg|png|webp`, 2MB 이하). Storage `thumbnails` 버킷(공개 읽기) `{user_id}/{uuid}.{ext}`에 올린다.
   - 원본 CDN URL은 복사 성공 여부와 관계없이 `posts.thumbnail_source_url`에 저장한다 (https만).
   - 응답 `thumbnailUrl`과 My Page: `thumbnail_path`가 있으면 `{SUPABASE_URL}/storage/v1/object/public/thumbnails/{path}`, 없으면(복사 실패·시간 부족) 원본 CDN URL(만료됐을 수 있음 → 앱은 로드 실패 시 숨김), 둘 다 없으면 `null`.
-- **처리 시간 상한**: 요청 시작부터 **40초** 마감(앱 타임아웃 45초 안). 토큰 확인·저장분 조회·캡션 수집·Claude·썸네일·업로드·RPC·정리의 타임아웃은 `min(단계 기본값, 남은 시간)`. 남은 시간이 0.5초 미만이면 그 단계를 건너뛴다. 저장 단계는 RPC 몫 3초를 남기고 썸네일 다운로드·업로드에 각각 2초 이상 남을 때만 복사한다 — 시간이 모자라면 **썸네일을 건너뛰고 저장(RPC)을 우선**한다. 캐시·한도 저장소 호출(각 1.5초)은 고정. 시간이 모자라 건너뛴 단계는 `save_error=<단계> message=시간 부족...` 로그.
+- **처리 시간 상한**: 요청 시작부터 **40초** 마감(앱 타임아웃 45초 안). 토큰 확인·저장분 조회·캡션 수집·Claude·썸네일·업로드·RPC·정리의 타임아웃은 `min(단계 기본값, 남은 시간)`. 남은 시간이 0.5초 미만이면 그 단계를 건너뛴다. 캡션 수집은 Claude 몫 8초를 남기고 `min(수집 기본값, 남은 시간 - 8초)`(모자라면 `CAPTION_FETCH_FAILED`). 저장 단계는 RPC 몫 3초를 남기고 썸네일 다운로드·업로드에 각각 2초 이상 남을 때만 복사한다 — 시간이 모자라면 **썸네일을 건너뛰고 저장(RPC)을 우선**한다. 캐시·한도 저장소 호출(각 1.5초)은 고정. 시간이 모자라 건너뛴 단계는 `save_error=<단계> message=시간 부족...` 로그.
 - 앱(My Page)은 supabase-js로 `posts`·`places`를 직접 읽고 지운다 (RLS). 게시물을 지우면 장소도 같이 지워진다(cascade). 썸네일 파일은 앱이 `thumbnails` 버킷에서 함께 지운다.
 - 처리 순서 (캐시·호출 제한과 함께): 토큰 확인(`AUTH_INVALID`) → 저장분 조회(있으면 그대로 응답, 한도 미사용) → 캐시 조회(적중이면 한도 미사용) → 호출 한도(`RATE_LIMITED`) → 분석 → 캐시 저장(응답을 막지 않음) → 자동 저장 → 응답. 캐시 적중 결과도 로그인 사용자면 저장된다.
 
