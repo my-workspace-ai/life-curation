@@ -21,11 +21,14 @@
 ## 현재 상태 (2026-12-01)
 - POC 실기기 검증 완료 (iOS 실기기, 2026-12-01). YouTube 쇼츠·Instagram 릴스 공유 → 결과 카드까지 동작. 테스트 138개 통과.
 - Supabase 프로젝트 `txxxapjwlakspgzydgtl` (Free, 서울). secrets: `ANTHROPIC_API_KEY`, `YOUTUBE_API_KEY`, `HIKERAPI_KEY`.
-- **디벨롭 진행 중** (사용자 합의 순서): ① 여러 장소 추출 ✅ → ② 지도 연동 ✅ → ③ 결과 화면 개선(썸네일) ✅ → ④ 저장 + My Page(로그인 방식 결정 후).
+- **디벨롭 진행 중** (사용자 합의 순서): ① 여러 장소 추출 ✅ → ② 지도 연동 ✅ → ③ 결과 화면 개선(썸네일) ✅ → ④ 저장 + My Page ✅ (코드 완료, 실기기·실 Supabase 미검증).
   - ① `analyze` 응답에 `places[]`(0~10개, 좌표 `lat`/`lng` 포함). `result`는 구버전 앱 호환용 deprecated(`places[0]`). Instagram 위치 태그는 이름이 맞는 장소에만 주소·좌표 적용. 결과 화면은 장소별 카드.
   - ② 장소마다 `naver_map_url`·`kakao_map_url`(웹 링크, 백엔드 `_shared/maps.ts`에서 조립, 유료 API 없음). 좌표 있으면 카카오 핀·네이버 좌표 중심. 결과 카드에 "네이버 지도"·"카카오맵" 버튼.
   - ③ 응답에 `thumbnailUrl`(YouTube snippet 최대 크기 / Instagram HikerAPI `thumbnail_url` / TikTok oEmbed). 결과 화면 = 게시물 요약 카드(썸네일·플랫폼·장소 수·캡션) + 번호 붙은 장소 카드. 썸네일 로드 실패 시 숨김. 테스트 174개 통과. QA 지적(서로게이트, 동네 태그 매칭, 잡담 속 배열 등) 반영 후 195개.
-  - 썸네일은 플랫폼 CDN 주소라 만료될 수 있다 (Instagram·TikTok 서명 URL) → ④ 저장 때 Supabase Storage 복사 여부 결정 필요.
+  - ④ 사용자 결정(2026-12-01): **카카오 로그인**(Supabase Auth Kakao, PKCE + `lifecuration://auth-callback`) / 분석 성공 시 **자동 저장** / **posts + places** 분리(`unique(user_id, source_url)`, RLS 본인 행만) / 썸네일 **Supabase Storage 복사**(`thumbnails/{uid}/`, 허용 CDN만).
+    - 마이그레이션 `supabase/migrations/20261201100000_posts_places.sql` (로컬 Postgres 16에서 RLS·cascade·중복 방지 검증). 백엔드는 사용자 토큰으로 PostgREST·Storage를 호출(service_role 미사용). 같은 URL 재공유는 외부 호출 없이 저장분 응답.
+    - 앱: 결과 화면 저장 안내, My Page(`/my`: 목록·지도·삭제·로그아웃), `AUTH_INVALID` 시 세션 갱신 후 재시도.
+    - 사용자 할 일: 카카오 개발자 앱·Supabase Kakao 공급자·Redirect URL 등록, `supabase db push` (`docs/setup.md` 6-1). 테스트 266개 통과.
   - 백엔드 미배포 상태면 실기기 앱은 구버전 서버(`result`만)도 1개짜리 `places`로 처리한다.
 
 ### POC 실기기 검증 결과 (2026-12-01)
@@ -123,14 +126,15 @@ places (
 │   ├── patches/                  ← patch-package 패치 (expo-modules-jsi Swift 6 우회, README에 제거 조건)
 │   └── src/
 │       ├── app/                  ← _layout, index, handle-share, +native-intent
-│       ├── components/Button.tsx
-│       ├── lib/                  ← extractUrl, analyzeClient (+ __tests__)
+│       ├── app/my.tsx            ← My Page (카카오 로그인, 저장 목록)
+│       ├── components/           ← Button, PlaceCard, Thumbnail, KakaoLoginButton 등
+│       ├── lib/                  ← extractUrl, analyzeClient, analyzeWithAuth, authCallback, myPosts, saveNotice, supabase, auth (+ __tests__)
 │       └── theme/                ← tokens.ts (라이트·다크), useTheme.ts
 ├── supabase/
 │   ├── config.toml               ← [functions.analyze] verify_jwt = false
 │   └── functions/
 │       ├── analyze/              ← index.ts(진입점), handler.ts, README.md
-│       └── _shared/              ← platform, claude, places, maps, types, collectors/{youtube,tiktok,instagram} (+ __tests__)
+│       └── _shared/              ← platform, claude, places, maps, save·auth·posts·thumbnail·supabase(저장), types, collectors/{youtube,tiktok,instagram} (+ __tests__)
 └── tests/e2e/                    ← 공유 문구 → extractUrl → handleAnalyze 통합 테스트
 ```
 
@@ -138,7 +142,7 @@ places (
 - 공유 수신은 네이티브 코드 → **Expo Go 불가**, 개발 빌드(`npx expo run:*`) 필요. `expo-sharing`의 공유 수신은 문서상 실험적 기능 (대안: `expo-share-intent`).
 - iOS는 공유 시 메인 앱이 열리는 방식. Share Extension의 App Group 때문에 iOS 실기기는 Apple 개발자 계정이 필요할 가능성이 높다.
 - 로컬 백엔드(`127.0.0.1:54321`)는 폰·Android 에뮬레이터에서 안 보인다 → LAN IP 또는 `10.0.2.2`.
-- `analyze`는 인증 없는 공개 주소 → 베타 전에 호출 제한 또는 로그인 필요 (미결정).
+- `analyze`는 비로그인 호출도 받는다 (구버전 앱 호환·미리보기). 베타 전에 로그인 필수 또는 호출 제한 필요.
 - secret / service_role 키는 앱에 넣지 않는다.
 
 ## 미결정 사항
@@ -148,3 +152,5 @@ places (
 - 캡션 분석 실패 영상 처리 (ADR-013), 한국 스토어 구독 수수료, 도메인
 - Instagram 수집을 HikerAPI로 계속할지 (약관 회색지대, 정식 출시 전 재판단. 무료 100회 이후 비용)
 - 응답의 deprecated `result` 제거 시점 (설치된 앱이 모두 `places`를 읽게 된 뒤)
+- `analyze` 비로그인 호출을 언제 막을지 (로그인 필수 전환 시점)
+- App Store 출시 시 Sign in with Apple(유료 개발자 계정)·앱 내 계정 삭제 — 4단계 범위 밖
