@@ -13,6 +13,7 @@ import { analyze, describeFailure, PLATFORM_LABEL, type AnalyzeOutcome, type Ana
 import { authDeps } from '@/lib/auth';
 import { analyzeWithAuth } from '@/lib/analyzeWithAuth';
 import { extractUrlFromPayloads } from '@/lib/extractUrl';
+import { withNetworkRetry } from '@/lib/networkRetry';
 import { saveNoticeOf, type SaveNotice } from '@/lib/saveNotice';
 import { authAvailable } from '@/lib/supabase';
 import { fontSize, fontWeight, lineHeight, radius, size, spacing, type Colors } from '@/theme/tokens';
@@ -102,7 +103,7 @@ export default function HandleShare() {
     setLoading(true);
     setOutcome(null);
     setNotice(null);
-    analyzeWithAuth(targetUrl, { analyze, ...authDeps }).then(({ outcome: res, authed, signedOut }) => {
+    analyzeWithAuth(targetUrl, { analyze: withNetworkRetry(analyze), ...authDeps }).then(({ outcome: res, authed, signedOut }) => {
       if (cancelled) return;
       console.log(`[analyze] user=${authed ? 'authed' : 'anon'}${signedOut ? ' (signed out after AUTH_INVALID)' : ''}`);
       if (res.ok) {
