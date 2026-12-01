@@ -92,6 +92,7 @@ function env(opts: { upstreams?: Upstreams; limits?: AnalyzeDeps["limits"]; now?
   const pg = fakePostgrest();
   const up = upstreamFetch(opts.upstreams ?? {});
   const logs: string[] = [];
+  const pending: Promise<unknown>[] = [];
   let now = new Date(opts.now ?? "2026-12-01T03:10:00Z");
   const store = new PostgrestStore({ supabaseUrl: SUPABASE_URL, serviceRoleKey: SERVICE_KEY, fetch: pg.fetch, timeoutMs: opts.timeoutMs });
   const deps: AnalyzeDeps = {
@@ -103,6 +104,10 @@ function env(opts: { upstreams?: Upstreams; limits?: AnalyzeDeps["limits"]; now?
     store,
     limits: opts.limits ?? { ipPerHour: 100, ipPerDay: 100, globalPerDay: 100 },
     now: () => now,
+    // 캐시 쓰기는 응답 뒤 백그라운드로 돈다. 테스트에선 모아 두었다가 call()이 끝나기 전에 기다린다.
+    background: (p) => {
+      pending.push(p);
+    },
   };
   return {
     pg,
@@ -115,6 +120,7 @@ function env(opts: { upstreams?: Upstreams; limits?: AnalyzeDeps["limits"]; now?
     call: async (url: string, headers?: Record<string, string>) => {
       const res = await handleAnalyze(req(url, headers), deps);
       const raw = await res.text();
+      await Promise.allSettled(pending.splice(0));
       return { res, raw, body: JSON.parse(raw) };
     },
   };
@@ -283,9 +289,9 @@ test("한도 카운터 키에 IP 원문이 없다", async () => {
   for (const c of e.pg.calls) assert.equal(String(c.init?.body ?? "").includes("198.51.100.77"), false);
 });
 
-test.todo("IP 해시는 서버 비밀 없이 재계산할 수 없어야 한다 (IPv4 전수 대입으로 원문 복원 가능)", async () => {
-  // 지금: SHA-256("analyze-rate-limit:" + IP) 앞 32자 — 상수 접두사뿐이라 2^32 대입으로 역산된다.
-  const ours = await hashBucket("198.51.100.77");
+test("IP 해시는 서버 비밀(ANALYZE_IP_SALT)이 있으면 비밀 없이 재계산할 수 없다", async () => {
+  // salt가 없으면 SHA-256("analyze-rate-limit:" + IP)라 2^32 대입으로 역산된다 → 운영은 salt 필수.
+  const ours = await hashBucket("198.51.100.77", "server-secret");
   const attacker = createHash("sha256").update("analyze-rate-limit:198.51.100.77").digest("hex").slice(0, 32);
   assert.notEqual(ours, attacker);
 });
