@@ -1,22 +1,23 @@
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, AppState, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, AppState, Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useIncomingShare } from 'expo-sharing';
 
 import { Button } from '@/components/Button';
+import { Card } from '@/components/Card';
 import { Caption } from '@/components/Caption';
 import { Message } from '@/components/Message';
 import { PlaceCard } from '@/components/PlaceCard';
 import { PlatformBadge } from '@/components/PlatformBadge';
 import { Thumbnail } from '@/components/Thumbnail';
-import { analyze, describeFailure, PLATFORM_LABEL, type AnalyzeOutcome, type AnalyzeSuccess } from '@/lib/analyzeClient';
+import { analyze, describeFailure, PLATFORM_LABEL, TIMEOUT_MS, type AnalyzeOutcome, type AnalyzeSuccess } from '@/lib/analyzeClient';
 import { authDeps } from '@/lib/auth';
 import { analyzeWithAuth } from '@/lib/analyzeWithAuth';
 import { extractUrlFromPayloads } from '@/lib/extractUrl';
 import { withNetworkRetry } from '@/lib/networkRetry';
 import { saveNoticeOf, type SaveNotice } from '@/lib/saveNotice';
 import { authAvailable } from '@/lib/supabase';
-import { fontSize, fontWeight, lineHeight, radius, size, spacing, type Colors } from '@/theme/tokens';
+import { fontSize, fontWeight, lineHeight, radius, size, skeletonWidth, spacing, timing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
 /**
@@ -125,84 +126,135 @@ export default function HandleShare() {
   const failure = outcome && !outcome.ok ? describeFailure(outcome) : null;
   const httpStatus =
     outcome && !outcome.ok && 'httpStatus' in outcome.error ? outcome.error.httpStatus : undefined;
+  if (failure) console.log(`[handle-share] failure detail=${failure.message}`);
 
   return (
     <ScrollView style={styles.flex} contentContainerStyle={styles.container}>
-      {targetUrl ? <Text style={styles.sourceUrl} numberOfLines={1}>{targetUrl}</Text> : null}
-
       {loading ? (
-        <View style={styles.center}>
-          <ActivityIndicator color={colors.accent} />
-          <Text style={styles.muted}>캡션을 분석하고 있어요…</Text>
-        </View>
+        <AnalyzingView />
       ) : outcome?.ok ? (
-        <>
-          {notice ? <SaveNoticeBar notice={notice} /> : null}
-          <ResultList data={outcome} />
-        </>
+        <ResultList data={outcome} notice={notice} />
       ) : failure ? (
         <Message
           tone="error"
           title={failure.title}
-          body={failure.message}
-          meta={httpStatus ? `${failure.code} · HTTP ${httpStatus}` : failure.code}
+          body={failure.hint}
+          meta={`오류 코드 ${failure.code}${httpStatus ? ` · HTTP ${httpStatus}` : ''}`}
         />
       ) : noUrlFound ? (
-        <Message tone="error" title="공유된 내용에서 링크를 찾지 못했어요" body="영상의 공유 버튼에서 다시 시도해 주세요." />
+        <Message tone="error" title="공유된 내용에서 링크를 찾지 못했어요" body="영상 앱의 공유 버튼에서 다시 공유해 주세요." />
       ) : (
-        <Message title="공유된 링크를 기다리고 있어요" body="영상 앱에서 공유 → Life Curation을 선택하세요." />
+        <Message title="공유된 링크를 기다리고 있어요" body="영상 앱에서 공유 버튼을 누르고 Life Curation을 선택하세요." />
       )}
 
-      <View style={styles.actions}>
-        {failure?.retryable && targetUrl && !loading ? (
-          <Button label="다시 시도" onPress={() => setAttempt((n) => n + 1)} />
-        ) : null}
-        <Button label="홈으로" variant="secondary" onPress={() => router.replace('/')} />
-      </View>
+      {loading ? null : (
+        <View style={styles.actions}>
+          {failure?.retryable && targetUrl ? <Button label="다시 시도" onPress={() => setAttempt((n) => n + 1)} /> : null}
+          <Button label="다른 영상 분석하기" variant="secondary" onPress={() => router.replace('/')} />
+        </View>
+      )}
     </ScrollView>
   );
 }
 
-/** 저장 상태 안내. 비로그인이면 My Page(로그인) 이동 버튼 */
-function SaveNoticeBar({ notice }: { notice: SaveNotice }) {
+const ANALYZE_STEPS = ['링크 확인', '캡션 읽기', '장소 찾기'] as const;
+
+/**
+ * 분석 대기: 진행 단계 + 결과 카드 모양의 스켈레톤.
+ * 서버는 단계별 진행을 알려 주지 않으므로 일정 간격으로 다음 단계를 보여 주고 마지막 단계에서 멈춘다.
+ */
+function AnalyzingView() {
+  const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const tone =
-    notice.kind === 'saved' || notice.kind === 'existing'
-      ? styles.noticeSuccess
-      : notice.kind === 'failed'
-        ? styles.noticeError
-        : styles.noticeNeutral;
-  const icon = notice.kind === 'saved' || notice.kind === 'existing' ? '✓' : notice.kind === 'failed' ? '!' : 'i';
-  const iconText =
-    notice.kind === 'failed' ? styles.noticeTextError : notice.kind === 'login' ? styles.noticeTextNeutral : styles.noticeTextSuccess;
+  const [step, setStep] = useState(0);
+
+  useEffect(() => {
+    if (step >= ANALYZE_STEPS.length - 1) return;
+    const t = setTimeout(() => setStep((n) => n + 1), timing.analyzeStepMs);
+    return () => clearTimeout(t);
+  }, [step]);
+
   return (
-    <View style={[styles.notice, tone]} accessibilityRole={notice.kind === 'failed' ? 'alert' : 'summary'}>
+    <View style={styles.list}>
+      <Card>
+        <View style={styles.loadingHeader}>
+          <ActivityIndicator color={colors.accent} />
+          <Text style={styles.loadingTitle} accessibilityRole="header">
+            장소를 찾고 있어요
+          </Text>
+        </View>
+        <View style={styles.steps}>
+          {ANALYZE_STEPS.map((label, i) => {
+            const state = i < step ? 'done' : i === step ? 'current' : 'todo';
+            return (
+              <View key={label} style={styles.stepRow}>
+                <View style={[styles.stepDot, state === 'todo' ? styles.stepDotTodo : styles.stepDotActive]} />
+                <Text
+                  style={state === 'todo' ? styles.stepTextTodo : styles.stepText}
+                  accessibilityLiveRegion={state === 'current' ? 'polite' : 'none'}
+                  accessibilityLabel={`${label}, ${state === 'done' ? '완료' : state === 'current' ? '진행 중' : '대기'}`}
+                >
+                  {label}
+                </Text>
+              </View>
+            );
+          })}
+        </View>
+        <Text style={styles.muted}>{`최대 ${TIMEOUT_MS / 1000}초 걸릴 수 있어요. 화면을 닫지 말고 기다려 주세요.`}</Text>
+      </Card>
+      <SkeletonCard />
+    </View>
+  );
+}
+
+function SkeletonCard() {
+  const styles = useThemedStyles(makeStyles);
+  return (
+    <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+      <Card style={styles.skeletonCard}>
+        <View style={[styles.skeletonLine, { width: skeletonWidth.medium }]} />
+        <View style={[styles.skeletonLine, { width: skeletonWidth.long }]} />
+        <View style={[styles.skeletonLine, { width: skeletonWidth.short }]} />
+      </Card>
+    </View>
+  );
+}
+
+/** 저장 상태 한 줄. 비로그인이면 My Page(로그인) 이동 버튼 */
+function SaveNoticeRow({ notice }: { notice: SaveNotice }) {
+  const styles = useThemedStyles(makeStyles);
+  const ok = notice.kind === 'saved' || notice.kind === 'existing';
+  const icon = ok ? '✓' : notice.kind === 'failed' ? '!' : 'i';
+  const iconTone = ok ? styles.noticeTextSuccess : notice.kind === 'failed' ? styles.noticeTextError : styles.noticeTextNeutral;
+  return (
+    <View style={styles.notice} accessibilityRole={notice.kind === 'failed' ? 'alert' : 'summary'}>
       <View style={styles.noticeRow}>
         <View style={styles.noticeIcon} importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
-          <Text style={[styles.noticeIconText, iconText]}>{icon}</Text>
+          <Text style={[styles.noticeIconText, iconTone]}>{icon}</Text>
         </View>
         <Text style={styles.noticeText}>{notice.text}</Text>
+        {ok ? (
+          <Pressable accessibilityRole="link" onPress={() => router.push('/my')} style={styles.noticeLink}>
+            <Text style={styles.link}>내 장소 보기</Text>
+          </Pressable>
+        ) : null}
       </View>
       {notice.kind === 'login' ? (
-        <Button label="내 장소에서 로그인" variant="secondary" onPress={() => router.push('/my')} />
-      ) : notice.kind !== 'failed' ? (
-        <Pressable accessibilityRole="link" onPress={() => router.push('/my')} hitSlop={spacing.sm}>
-          <Text style={styles.toggle}>내 장소 보기</Text>
-        </Pressable>
+        <Button label="카카오로 로그인하고 저장하기" variant="secondary" onPress={() => router.push('/my')} />
       ) : null}
     </View>
   );
 }
 
-/** 게시물 요약(썸네일·플랫폼·장소 수·캡션) + 장소 카드들. 장소 0개면 요약 아래 안내 */
-function ResultList({ data }: { data: AnalyzeSuccess }) {
+/** 요약 카드(장소 수·썸네일·플랫폼·저장 상태·캡션) + 장소 카드들 */
+function ResultList({ data, notice }: { data: AnalyzeSuccess; notice: SaveNotice | null }) {
   const styles = useThemedStyles(makeStyles);
   const { places } = data;
   const numbered = places.length > 1;
 
   return (
     <View style={styles.list}>
-      <SourceCard data={data} />
+      <SummaryCard data={data} notice={notice} />
       {places.length === 0 ? (
         <Message title="캡션에서 장소를 찾지 못했어요" body="가게 이름이 캡션이 아닌 영상·사진 속에만 있으면 찾지 못할 수 있어요." />
       ) : (
@@ -212,23 +264,39 @@ function ResultList({ data }: { data: AnalyzeSuccess }) {
   );
 }
 
-function SourceCard({ data }: { data: AnalyzeSuccess }) {
+function SummaryCard({ data, notice }: { data: AnalyzeSuccess; notice: SaveNotice | null }) {
   const styles = useThemedStyles(makeStyles);
-  const { platform, places, caption, thumbnailUrl } = data;
+  const { platform, places, caption, thumbnailUrl, sourceUrl } = data;
+  const platformLabel = PLATFORM_LABEL[platform] ?? platform;
+
+  const openSource = () => {
+    Linking.openURL(sourceUrl).catch((e) => console.log(`[handle-share] source open failed: ${String(e)}`));
+  };
 
   return (
-    <View style={styles.card}>
+    <Card>
       <View style={styles.sourceRow}>
-        <Thumbnail uri={thumbnailUrl} label={`${PLATFORM_LABEL[platform] ?? platform} 게시물 썸네일`} />
+        <Thumbnail uri={thumbnailUrl} label={`${platformLabel} 게시물 썸네일`} />
         <View style={styles.sourceInfo}>
           <PlatformBadge platform={platform} />
-          <Text style={styles.summaryText}>
+          <Text style={styles.summaryTitle} accessibilityRole="header">
             {places.length > 0 ? `장소 ${places.length}곳을 찾았어요` : '장소를 찾지 못했어요'}
           </Text>
+          {sourceUrl ? (
+            <Pressable
+              accessibilityRole="link"
+              accessibilityLabel={`${platformLabel} 원본 영상 열기`}
+              onPress={openSource}
+              style={styles.sourceLink}
+            >
+              <Text style={styles.link}>원본 영상 열기</Text>
+            </Pressable>
+          ) : null}
         </View>
       </View>
+      {notice ? <SaveNoticeRow notice={notice} /> : null}
       <Caption text={caption} />
-    </View>
+    </Card>
   );
 }
 
@@ -236,27 +304,27 @@ const makeStyles = (c: Colors) =>
   StyleSheet.create({
     flex: { flex: 1, backgroundColor: c.background },
     container: { padding: spacing.xl, gap: spacing.lg },
-    center: { alignItems: 'center', gap: spacing.md, paddingVertical: spacing.xxl },
-    sourceUrl: { fontSize: fontSize.caption, color: c.textTertiary },
     muted: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textSecondary },
-    card: {
-      backgroundColor: c.surface,
-      borderRadius: radius.lg,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: c.border,
-      padding: spacing.xl,
-      gap: spacing.lg,
-    },
+    list: { gap: spacing.lg },
+    loadingHeader: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+    loadingTitle: { fontSize: fontSize.bodyLarge, fontWeight: fontWeight.semibold, color: c.textPrimary },
+    steps: { gap: spacing.sm },
+    stepRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+    stepDot: { width: size.stepDot, height: size.stepDot, borderRadius: radius.pill },
+    stepDotActive: { backgroundColor: c.accent },
+    stepDotTodo: { backgroundColor: c.border },
+    stepText: { fontSize: fontSize.body, fontWeight: fontWeight.medium, color: c.textPrimary },
+    stepTextTodo: { fontSize: fontSize.body, color: c.textTertiary },
+    skeletonCard: { gap: spacing.md },
+    skeletonLine: { height: size.skeletonLine, borderRadius: radius.sm, backgroundColor: c.surfaceMuted },
     notice: {
-      borderRadius: radius.lg,
-      borderWidth: StyleSheet.hairlineWidth,
-      padding: spacing.lg,
-      gap: spacing.md,
+      borderRadius: radius.md,
+      backgroundColor: c.surfaceMuted,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.xs,
+      gap: spacing.sm,
     },
-    noticeSuccess: { backgroundColor: c.successMuted, borderColor: c.success },
-    noticeError: { backgroundColor: c.dangerMuted, borderColor: c.danger },
-    noticeNeutral: { backgroundColor: c.surfaceMuted, borderColor: c.border },
-    noticeRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+    noticeRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: size.minTouch },
     noticeIcon: {
       width: size.statusIcon,
       height: size.statusIcon,
@@ -269,11 +337,12 @@ const makeStyles = (c: Colors) =>
     noticeTextSuccess: { color: c.success },
     noticeTextError: { color: c.danger },
     noticeTextNeutral: { color: c.textSecondary },
-    noticeText: { flex: 1, fontSize: fontSize.body, lineHeight: lineHeight.body, fontWeight: fontWeight.semibold, color: c.textPrimary },
+    noticeText: { flex: 1, fontSize: fontSize.body, lineHeight: lineHeight.body, fontWeight: fontWeight.medium, color: c.textPrimary },
+    noticeLink: { minHeight: size.minTouch, justifyContent: 'center' },
     sourceRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
-    sourceInfo: { flex: 1, gap: spacing.sm },
-    list: { gap: spacing.lg },
-    summaryText: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.textSecondary },
-    toggle: { fontSize: fontSize.caption, color: c.accentText, fontWeight: fontWeight.medium },
+    sourceInfo: { flex: 1, gap: spacing.xs, alignItems: 'flex-start' },
+    summaryTitle: { fontSize: fontSize.title, lineHeight: lineHeight.title, fontWeight: fontWeight.bold, color: c.textPrimary },
+    sourceLink: { minHeight: size.minTouch, justifyContent: 'center' },
+    link: { fontSize: fontSize.body, fontWeight: fontWeight.medium, color: c.accentText },
     actions: { gap: spacing.sm },
   });

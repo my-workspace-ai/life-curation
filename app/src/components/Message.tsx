@@ -1,6 +1,8 @@
 import type { ReactNode } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
+import { Card } from '@/components/Card';
+
 import { fontSize, fontWeight, lineHeight, radius, size, spacing, type Colors } from '@/theme/tokens';
 import { useThemedStyles } from '@/theme/useTheme';
 
@@ -21,7 +23,7 @@ export function Message({
   const styles = useThemedStyles(makeStyles);
   const isError = tone === 'error';
   return (
-    <View style={[styles.card, isError && styles.errorCard]} accessibilityRole={isError ? 'alert' : undefined}>
+    <Card style={isError ? styles.errorCard : undefined} accessibilityRole={isError ? 'alert' : undefined}>
       {isError ? (
         <View style={styles.errorLabelRow}>
           <View style={styles.errorIcon}>
@@ -34,20 +36,12 @@ export function Message({
       {body ? <Text style={styles.muted}>{body}</Text> : null}
       {meta ? <Text style={styles.meta}>{meta}</Text> : null}
       {children}
-    </View>
+    </Card>
   );
 }
 
 const makeStyles = (c: Colors) =>
   StyleSheet.create({
-    card: {
-      backgroundColor: c.surface,
-      borderRadius: radius.lg,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: c.border,
-      padding: spacing.xl,
-      gap: spacing.lg,
-    },
     errorCard: { borderColor: c.danger },
     errorLabelRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginBottom: -spacing.sm },
     errorIcon: {

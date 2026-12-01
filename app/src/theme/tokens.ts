@@ -6,7 +6,7 @@
  *   - 코랄은 흰 글자와 대비가 부족하므로, 코랄로 채운 버튼·배지의 글자는 같은 계열의 진한 색(textOnAccent)을 쓴다.
  *   - 코랄을 글자색으로 쓸 때(링크, 토글)는 대비를 맞춘 accentText를 쓴다.
  * 무드: 깔끔하고 미니멀 (ADR-016)
- * 연한 회색(chrome, surfaceMuted): 메뉴바·헤더·칩 등 보조 영역 (ADR-018). 코랄은 브랜드 포인트(버튼·배지)에만.
+ * 연한 회색(chrome, surfaceMuted): 메뉴바·헤더·칩·배지 등 보조 영역 (ADR-018). 코랄은 주 버튼과 진행 표시에만.
  *
  * 화면에서는 `useTheme()` / `useThemedStyles(makeStyles)` (theme/useTheme.ts)로 현재 모드의 색을 받는다.
  */
@@ -27,7 +27,7 @@ const light = {
   // 텍스트
   textPrimary: '#18181B',
   textSecondary: '#52525B',
-  textTertiary: '#A1A1AA',
+  textTertiary: '#6B6B73', // 흰 배경 5.3:1, surfaceMuted 위 4.7:1 (WCAG AA)
 
   // 시그니처 (Coral)
   accent: '#FF6B57', // 채움: 버튼, 상단 띠, 인디케이터
@@ -60,7 +60,7 @@ const dark = {
 
   textPrimary: '#F2F2F3',
   textSecondary: '#A8A8B0',
-  textTertiary: '#6E6E78',
+  textTertiary: '#8E8E98', // surface 5.5:1, surfaceMuted 위 4.8:1
 
   accent: '#FF8574',
   accentMuted: 'rgba(255, 133, 116, 0.18)',
@@ -109,6 +109,10 @@ export const size = {
   minTouch: 44,
   /** 홈 링크 입력창 최소 높이 */
   inputMinHeight: 72,
+  /** 분석 대기 스켈레톤: 글자 줄 높이 */
+  skeletonLine: 12,
+  /** 분석 대기 단계 표시 점 지름 */
+  stepDot: 8,
 } as const;
 
 export const radius = {
@@ -126,6 +130,18 @@ export const fontSize = {
   display: 28,
 } as const;
 
+/** 분석 대기 스켈레톤 줄 너비 (카드 폭 대비 비율) */
+export const skeletonWidth = {
+  long: '80%',
+  medium: '55%',
+  short: '35%',
+} as const;
+
+/** 분석 대기 단계 문구를 넘기는 간격 (ms). 실제 서버 단계와 무관한 안내용 */
+export const timing = {
+  analyzeStepMs: 2500,
+} as const;
+
 export const fontWeight = {
   regular: '400',
   medium: '500',
@@ -136,7 +152,8 @@ export const fontWeight = {
 export const lineHeight = {
   body: 22,
   title: 30,
+  display: 36,
 } as const;
 
-export const tokens = { palettes, getColors, spacing, size, radius, fontSize, fontWeight, lineHeight };
+export const tokens = { palettes, getColors, spacing, size, radius, fontSize, fontWeight, lineHeight, skeletonWidth, timing };
 export default tokens;

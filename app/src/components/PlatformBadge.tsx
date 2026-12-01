@@ -18,10 +18,10 @@ const makeStyles = (c: Colors) =>
   StyleSheet.create({
     badge: {
       alignSelf: 'flex-start',
-      backgroundColor: c.accentMuted,
+      backgroundColor: c.surfaceMuted,
       borderRadius: radius.pill,
       paddingHorizontal: spacing.md,
       paddingVertical: spacing.xs,
     },
-    badgeText: { fontSize: fontSize.caption, fontWeight: fontWeight.medium, color: c.accentOnMuted },
+    badgeText: { fontSize: fontSize.caption, fontWeight: fontWeight.medium, color: c.textSecondary },
   });

@@ -1,6 +1,6 @@
 import { Pressable, StyleSheet, Text } from 'react-native';
 
-import { fontSize, fontWeight, radius, spacing, type Colors } from '@/theme/tokens';
+import { fontSize, fontWeight, radius, size, spacing, type Colors } from '@/theme/tokens';
 import { useThemedStyles } from '@/theme/useTheme';
 
 type Props = {
@@ -26,11 +26,13 @@ export function Button({ label, onPress, variant = 'primary', disabled, accessib
       disabled={disabled}
       style={({ pressed }) => [
         styles.base,
-        primary ? styles.primary : styles.secondary,
-        (pressed || disabled) && styles.dimmed,
+        disabled ? styles.disabled : primary ? styles.primary : styles.secondary,
+        pressed && !disabled && styles.dimmed,
       ]}
     >
-      <Text style={[styles.label, primary ? styles.labelPrimary : styles.labelSecondary]}>{label}</Text>
+      <Text style={[styles.label, disabled ? styles.labelDisabled : primary ? styles.labelPrimary : styles.labelSecondary]}>
+        {label}
+      </Text>
     </Pressable>
   );
 }
@@ -38,6 +40,8 @@ export function Button({ label, onPress, variant = 'primary', disabled, accessib
 const makeStyles = (c: Colors) =>
   StyleSheet.create({
     base: {
+      minHeight: size.minTouch,
+      justifyContent: 'center',
       paddingVertical: spacing.md,
       paddingHorizontal: spacing.lg,
       borderRadius: radius.md,
@@ -50,8 +54,11 @@ const makeStyles = (c: Colors) =>
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: c.border,
     },
+    // 비활성 버튼은 회색으로 칠해 누를 수 없음을 드러낸다
+    disabled: { backgroundColor: c.surfaceMuted },
     dimmed: { opacity: 0.6 },
     label: { fontSize: fontSize.body, fontWeight: fontWeight.semibold },
     labelPrimary: { color: c.textOnAccent },
     labelSecondary: { color: c.textPrimary },
+    labelDisabled: { color: c.textTertiary },
   });

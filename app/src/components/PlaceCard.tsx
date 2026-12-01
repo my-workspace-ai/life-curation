@@ -1,6 +1,7 @@
 import { Linking, StyleSheet, Text, View } from 'react-native';
 
 import { Button } from '@/components/Button';
+import { Card } from '@/components/Card';
 import type { Place } from '@/lib/analyzeClient';
 import { fontSize, fontWeight, lineHeight, radius, size, spacing, type Colors } from '@/theme/tokens';
 import { useThemedStyles } from '@/theme/useTheme';
@@ -9,6 +10,9 @@ import { useThemedStyles } from '@/theme/useTheme';
  * 장소 카드 (결과 화면·My Page 공용).
  * - variant="card": 단독 카드 (결과 화면)
  * - variant="inline": 게시물 카드 안의 한 항목 (My Page, 메뉴·분위기 생략)
+ *
+ * 이름 → 카테고리·주소 → 분위기·추천 메뉴 순으로, 라벨 없이 한 줄씩 보여 카드 길이를 줄인다.
+ * VoiceOver 는 줄마다 "주소: ..." 처럼 항목 이름을 함께 읽는다.
  */
 export function PlaceCard({
   place,
@@ -22,28 +26,46 @@ export function PlaceCard({
   const styles = useThemedStyles(makeStyles);
   const inline = variant === 'inline';
   const menu = place.recommended_menu;
+  const name = place.place_name ?? '이름 없는 장소';
 
-  return (
-    <View style={inline ? styles.inline : styles.card}>
+  const body = (
+    <>
       <View style={styles.placeHeader}>
         {index !== null ? (
-          <View style={styles.indexBadge} accessibilityLabel={`${index}번째 장소`}>
+          <View style={styles.indexBadge} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
             <Text style={styles.indexText}>{index}</Text>
           </View>
         ) : null}
-        <Text style={inline ? styles.placeNameInline : styles.placeName} accessibilityRole="header">
-          {place.place_name}
+        <Text
+          style={inline ? styles.placeNameInline : styles.placeName}
+          accessibilityRole="header"
+          accessibilityLabel={index !== null ? `${index}번째 장소, ${name}` : name}
+        >
+          {name}
         </Text>
       </View>
 
-      <Field label="주소" value={place.address} />
-      <Field label="카테고리" value={place.category} />
+      <View style={styles.meta}>
+        {place.category ? (
+          <View style={styles.chip} accessible accessibilityLabel={`카테고리: ${place.category}`}>
+            <Text style={styles.chipText}>{place.category}</Text>
+          </View>
+        ) : null}
+        <Text style={place.address ? styles.address : styles.empty} accessibilityLabel={`주소: ${place.address ?? '없음'}`}>
+          {place.address ?? '주소 정보 없음'}
+        </Text>
+      </View>
+
       {inline ? null : (
         <>
-          <Field label="분위기" value={place.mood} />
-          <View style={styles.field}>
-            <Text style={styles.fieldLabel}>추천 메뉴</Text>
-            {menu.length > 0 ? (
+          {place.mood ? (
+            <Text style={styles.mood} accessibilityLabel={`분위기: ${place.mood}`}>
+              {place.mood}
+            </Text>
+          ) : null}
+          {menu.length > 0 ? (
+            <View style={styles.menu} accessible accessibilityLabel={`추천 메뉴: ${menu.join(', ')}`}>
+              <Text style={styles.menuLabel}>추천 메뉴</Text>
               <View style={styles.chips}>
                 {menu.map((m, i) => (
                   <View key={`${i}-${m}`} style={styles.chip}>
@@ -51,16 +73,16 @@ export function PlaceCard({
                   </View>
                 ))}
               </View>
-            ) : (
-              <Text style={styles.fieldEmpty}>-</Text>
-            )}
-          </View>
+            </View>
+          ) : null}
         </>
       )}
 
       <MapButtons place={place} />
-    </View>
+    </>
   );
+
+  return inline ? <View style={styles.inline}>{body}</View> : <Card style={styles.card}>{body}</Card>;
 }
 
 /** 네이버·카카오 지도 웹 링크 (analyzeClient 의 safeMapUrl 을 통과한 것만). 지도 앱이 있으면 iOS가 앱으로 연다 */
@@ -92,26 +114,9 @@ export function MapButtons({ place }: { place: Place }) {
   );
 }
 
-export function Field({ label, value }: { label: string; value: string | null }) {
-  const styles = useThemedStyles(makeStyles);
-  return (
-    <View style={styles.field} accessible accessibilityLabel={`${label}: ${value ?? '없음'}`}>
-      <Text style={styles.fieldLabel}>{label}</Text>
-      <Text style={value ? styles.fieldValue : styles.fieldEmpty}>{value ?? '-'}</Text>
-    </View>
-  );
-}
-
 const makeStyles = (c: Colors) =>
   StyleSheet.create({
-    card: {
-      backgroundColor: c.surface,
-      borderRadius: radius.lg,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: c.border,
-      padding: spacing.xl,
-      gap: spacing.lg,
-    },
+    card: { gap: spacing.md },
     inline: {
       gap: spacing.md,
       paddingTop: spacing.lg,
@@ -132,19 +137,22 @@ const makeStyles = (c: Colors) =>
       fontWeight: fontWeight.bold,
       color: c.textPrimary,
     },
+    // 번호 배지는 회색 칩 (ADR-018: 코랄은 주 버튼·진행 표시에만)
     indexBadge: {
       width: size.indexBadge,
       height: size.indexBadge,
       borderRadius: radius.pill,
-      backgroundColor: c.accentMuted,
+      backgroundColor: c.surfaceMuted,
       alignItems: 'center',
       justifyContent: 'center',
     },
-    indexText: { fontSize: fontSize.caption, fontWeight: fontWeight.bold, color: c.accentOnMuted },
-    field: { gap: spacing.xs },
-    fieldLabel: { fontSize: fontSize.caption, fontWeight: fontWeight.semibold, color: c.textTertiary },
-    fieldValue: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textPrimary },
-    fieldEmpty: { fontSize: fontSize.body, color: c.textTertiary },
+    indexText: { fontSize: fontSize.caption, fontWeight: fontWeight.bold, color: c.textSecondary },
+    meta: { gap: spacing.sm, alignItems: 'flex-start' },
+    address: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textSecondary },
+    empty: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textTertiary },
+    mood: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textPrimary },
+    menu: { gap: spacing.xs },
+    menuLabel: { fontSize: fontSize.caption, fontWeight: fontWeight.semibold, color: c.textTertiary },
     chips: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
     chip: {
       backgroundColor: c.surfaceMuted,
@@ -152,7 +160,7 @@ const makeStyles = (c: Colors) =>
       paddingHorizontal: spacing.md,
       paddingVertical: spacing.xs,
     },
-    chipText: { fontSize: fontSize.body, color: c.textPrimary },
-    mapRow: { flexDirection: 'row', gap: spacing.sm },
+    chipText: { fontSize: fontSize.caption, fontWeight: fontWeight.medium, color: c.textSecondary },
+    mapRow: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.xs },
     mapButton: { flex: 1 },
   });

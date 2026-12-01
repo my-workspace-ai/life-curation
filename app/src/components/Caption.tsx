@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { fontSize, fontWeight, lineHeight, spacing, type Colors } from '@/theme/tokens';
+import { fontSize, fontWeight, lineHeight, size, spacing, type Colors } from '@/theme/tokens';
 import { useThemedStyles } from '@/theme/useTheme';
 
 /** 캡션 원문 (기본 접힘) */
@@ -30,7 +30,7 @@ const makeStyles = (c: Colors) =>
   StyleSheet.create({
     field: { gap: spacing.xs },
     fieldLabel: { fontSize: fontSize.caption, fontWeight: fontWeight.semibold, color: c.textTertiary },
-    captionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+    captionHeader: { minHeight: size.minTouch, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
     toggle: { fontSize: fontSize.caption, color: c.accentText, fontWeight: fontWeight.medium },
     captionText: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textSecondary },
   });

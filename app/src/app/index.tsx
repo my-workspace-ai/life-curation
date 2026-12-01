@@ -3,6 +3,7 @@ import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput
 import { router } from 'expo-router';
 
 import { Button } from '@/components/Button';
+import { Card } from '@/components/Card';
 import { displayNameOf, useSession } from '@/lib/auth';
 import { extractFirstUrl } from '@/lib/extractUrl';
 import { authAvailable } from '@/lib/supabase';
@@ -15,18 +16,17 @@ export default function Home() {
   const [input, setInput] = useState('');
   const [inputError, setInputError] = useState<string | null>(null);
   const session = useSession();
-  const loginStatus = !authAvailable
-    ? '로그인 기능이 꺼져 있어요 (Supabase 설정 없음)'
-    : session === undefined
+  const loginStatus =
+    session === undefined
       ? '로그인 상태 확인 중…'
       : session
         ? `${displayNameOf(session)} 님으로 로그인됨 · 분석하면 자동 저장돼요`
-        : '로그인하지 않았어요 · 로그인하면 분석 결과가 자동 저장돼요';
+        : '카카오로 로그인하면 분석한 장소가 자동으로 저장돼요';
 
   const onAnalyze = () => {
     const url = extractFirstUrl(input);
     if (!url) {
-      setInputError('http(s) 링크를 찾지 못했어요.');
+      setInputError('링크를 찾지 못했어요. https:// 로 시작하는 영상 링크를 붙여 넣어 주세요.');
       return;
     }
     setInputError(null);
@@ -37,49 +37,70 @@ export default function Home() {
   return (
     <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
-        <Text style={styles.title}>본 영상 속 장소를{'\n'}한 번에 정리해요</Text>
-
-        <View style={styles.card}>
-          <Text style={styles.sectionLabel}>내 장소</Text>
-          <Text style={styles.step} accessibilityLiveRegion="polite">
-            {loginStatus}
+        <View style={styles.hero}>
+          <Text style={styles.title} accessibilityRole="header">
+            본 영상 속 장소를{'\n'}한 번에 정리해요
           </Text>
-          <Button
-            label={session ? '내 장소 보기' : '내 장소 · 카카오 로그인'}
-            variant="secondary"
-            onPress={() => router.push('/my')}
-            accessibilityHint="저장한 게시물과 장소 목록으로 이동해요"
-          />
+          <Text style={styles.subtitle}>쇼츠, 릴스, 틱톡 링크를 넣으면 캡션에서 장소를 찾아 카드로 보여 드려요.</Text>
         </View>
 
-        <View style={styles.card}>
-          <Text style={styles.sectionLabel}>사용 방법</Text>
-          <Text style={styles.step}>1. YouTube · TikTok · Instagram에서 영상을 열어요</Text>
-          <Text style={styles.step}>2. 공유 버튼을 눌러요</Text>
-          <Text style={styles.step}>3. 공유 목록에서 Life Curation을 선택하세요</Text>
-        </View>
-
-        <View style={styles.card}>
-          <Text style={styles.sectionLabel}>테스트: 링크 직접 붙여넣기</Text>
+        <Card style={styles.inputCard}>
+          <Text style={styles.cardTitle} accessibilityRole="header">
+            영상 링크로 분석하기
+          </Text>
           <TextInput
             value={input}
             onChangeText={(t) => {
               setInput(t);
               if (inputError) setInputError(null);
             }}
-            placeholder="https://vt.tiktok.com/..."
+            placeholder="영상 링크를 붙여 넣으세요"
             placeholderTextColor={colors.textTertiary}
             selectionColor={colors.accent}
             keyboardAppearance={scheme}
             autoCapitalize="none"
             autoCorrect={false}
             keyboardType="url"
+            returnKeyType="go"
+            onSubmitEditing={onAnalyze}
+            accessibilityLabel="영상 링크"
+            accessibilityHint="YouTube, Instagram, TikTok 영상 링크를 붙여 넣어요"
             multiline
-            style={styles.input}
+            submitBehavior="blurAndSubmit"
+            style={[styles.input, inputError ? styles.inputError : null]}
           />
-          {inputError ? <Text style={styles.error}>{inputError}</Text> : null}
-          <Button label="분석하기" onPress={onAnalyze} disabled={input.trim().length === 0} />
-        </View>
+          {inputError ? (
+            <Text style={styles.error} accessibilityRole="alert">
+              {inputError}
+            </Text>
+          ) : null}
+          <Button label="장소 찾기" onPress={onAnalyze} disabled={input.trim().length === 0} />
+        </Card>
+
+        <Card style={styles.compactCard}>
+          <Text style={styles.cardTitle} accessibilityRole="header">
+            영상 앱에서 바로 공유하기
+          </Text>
+          <Text style={styles.step}>1. YouTube, Instagram, TikTok에서 영상을 열어요</Text>
+          <Text style={styles.step}>2. 공유 버튼을 누르고 Life Curation을 선택해요</Text>
+        </Card>
+
+        {authAvailable ? (
+          <Card style={styles.compactCard}>
+            <Text style={styles.cardTitle} accessibilityRole="header">
+              내 장소
+            </Text>
+            <Text style={styles.step} accessibilityLiveRegion="polite">
+              {loginStatus}
+            </Text>
+            <Button
+              label={session ? '내 장소 보기' : '카카오로 로그인하고 저장하기'}
+              variant="secondary"
+              onPress={() => router.push('/my')}
+              accessibilityHint="저장한 게시물과 장소 목록으로 이동해요"
+            />
+          </Card>
+        ) : null}
       </ScrollView>
     </KeyboardAvoidingView>
   );
@@ -89,36 +110,29 @@ const makeStyles = (c: Colors) =>
   StyleSheet.create({
     flex: { flex: 1, backgroundColor: c.background },
     container: { padding: spacing.xl, gap: spacing.lg },
+    hero: { gap: spacing.sm, marginBottom: spacing.sm },
     title: {
-      fontSize: fontSize.title,
-      lineHeight: lineHeight.title,
+      fontSize: fontSize.display,
+      lineHeight: lineHeight.display,
       fontWeight: fontWeight.bold,
       color: c.textPrimary,
-      marginBottom: spacing.sm,
     },
-    card: {
-      backgroundColor: c.surface,
-      borderRadius: radius.lg,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: c.border,
-      padding: spacing.lg,
-      gap: spacing.sm,
-    },
-    sectionLabel: {
-      fontSize: fontSize.caption,
-      fontWeight: fontWeight.semibold,
-      color: c.textTertiary,
-      marginBottom: spacing.xs,
-    },
+    subtitle: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textSecondary },
+    inputCard: { gap: spacing.md },
+    compactCard: { gap: spacing.sm },
+    cardTitle: { fontSize: fontSize.bodyLarge, fontWeight: fontWeight.semibold, color: c.textPrimary },
     step: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textSecondary },
     input: {
       minHeight: size.inputMinHeight,
       borderRadius: radius.md,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: c.border,
       backgroundColor: c.surfaceMuted,
       padding: spacing.md,
       fontSize: fontSize.body,
       color: c.textPrimary,
       textAlignVertical: 'top',
     },
-    error: { fontSize: fontSize.caption, color: c.danger },
+    inputError: { borderColor: c.danger },
+    error: { fontSize: fontSize.caption, lineHeight: lineHeight.body, color: c.danger },
   });
