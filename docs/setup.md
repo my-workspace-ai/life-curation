@@ -134,7 +134,7 @@ GitHub 저장소 → Settings → Secrets and variables → Actions 에 추가:
 
 추가하면 `.github/workflows/ci.yml`이 **`redesign/expo-supabase`** push(병합) 때 테스트 통과 후 `analyze`를 자동 배포한다. 없으면 테스트만 돈다.
 - `main`은 재설계 이전 구버전이라 배포하지 않는다.
-- DB 마이그레이션이 들어간 변경은 **병합 전에** 마이그레이션을 먼저 적용한다(`supabase db push`). 함수가 먼저 배포되면 없는 테이블을 찾다 실패한다.
+- DB 마이그레이션이 들어간 변경은 **병합 전에** 마이그레이션을 먼저 적용한다(`supabase db push`). 함수가 먼저 배포돼도 분석은 되지만, 테이블이 생길 때까지 캐시·호출 제한·저장이 조용히 꺼진다(로그 `cache=error`·`quota=error`·`save_error=`).
 - 수동 배포: GitHub → Actions → ci → Run workflow → 브랜치 `redesign/expo-supabase` 선택.
 - 테스트와 앱 타입 체크는 `main`·`redesign/expo-supabase` push와 모든 PR에서 돈다.
 
