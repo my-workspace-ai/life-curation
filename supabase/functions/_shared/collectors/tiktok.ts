@@ -1,7 +1,7 @@
 // TikTok oEmbed → title(해시태그 포함 캡션)을 캡션으로. 인증 불필요.
 // 주의: TikTok이 Embed 지원 종료를 예고함 → 응답 형식이 바뀌면 여기만 교체.
-import { AnalyzeError, DEFAULT_TIMEOUT_MS, errorName, redact, safeDetail } from "../types.ts";
-import type { FetchLike } from "../types.ts";
+import { AnalyzeError, DEFAULT_TIMEOUT_MS, errorName, httpsUrlOrNull, redact, safeDetail } from "../types.ts";
+import type { CollectedPost, FetchLike } from "../types.ts";
 
 export interface TiktokDeps {
   fetch: FetchLike;
@@ -16,7 +16,7 @@ export function buildTiktokCaption(body: unknown): string {
   return title;
 }
 
-export async function fetchTiktokCaption(url: string, deps: TiktokDeps): Promise<string> {
+export async function fetchTiktokPost(url: string, deps: TiktokDeps): Promise<CollectedPost> {
   const endpoint = `https://www.tiktok.com/oembed?url=${encodeURIComponent(url)}`;
   let res: Response;
   try {
@@ -37,5 +37,6 @@ export async function fetchTiktokCaption(url: string, deps: TiktokDeps): Promise
   } catch (e) {
     throw new AnalyzeError("CAPTION_FETCH_FAILED", "TikTok oEmbed 응답 JSON 파싱 실패", safeDetail(e));
   }
-  return buildTiktokCaption(body);
+  const thumbnailUrl = httpsUrlOrNull((body as { thumbnail_url?: unknown } | null)?.thumbnail_url);
+  return { caption: buildTiktokCaption(body), location: null, thumbnailUrl };
 }

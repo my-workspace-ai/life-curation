@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, AppState, Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, AppState, Image, Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useIncomingShare } from 'expo-sharing';
 
@@ -151,47 +151,76 @@ export default function HandleShare() {
   );
 }
 
-/** 장소 0개: 안내 + 캡션 / 1개 이상: 요약 줄 + 장소 카드들 + 캡션 */
+/** 게시물 요약(썸네일·플랫폼·장소 수·캡션) + 장소 카드들. 장소 0개면 요약 아래 안내 */
 function ResultList({ data }: { data: AnalyzeSuccess }) {
   const styles = useThemedStyles(makeStyles);
-  const { places, platform, caption } = data;
-
-  if (places.length === 0) {
-    return (
-      <View style={styles.list}>
-        <Message title="캡션에서 장소를 찾지 못했어요" />
-        <View style={styles.card}>
-          <Caption text={caption} />
-        </View>
-      </View>
-    );
-  }
+  const { places } = data;
+  const numbered = places.length > 1;
 
   return (
     <View style={styles.list}>
-      <View style={styles.summaryRow}>
-        <View style={styles.badge}>
-          <Text style={styles.badgeText}>{PLATFORM_LABEL[platform] ?? platform}</Text>
-        </View>
-        <Text style={styles.summaryText}>장소 {places.length}곳</Text>
-      </View>
-      {places.map((p, i) => (
-        <PlaceCard key={`${i}-${p.place_name}`} place={p} />
-      ))}
-      <View style={styles.card}>
-        <Caption text={caption} />
-      </View>
+      <SourceCard data={data} />
+      {places.length === 0 ? (
+        <Message title="캡션에서 장소를 찾지 못했어요" body="가게 이름이 캡션이 아닌 영상·사진 속에만 있으면 찾지 못할 수 있어요." />
+      ) : (
+        places.map((p, i) => <PlaceCard key={`${i}-${p.place_name}`} place={p} index={numbered ? i + 1 : null} />)
+      )}
     </View>
   );
 }
 
-function PlaceCard({ place }: { place: Place }) {
+/** 썸네일 크기: 쇼츠·릴스 비율(9:16)에 가까운 세로형 */
+const THUMB_WIDTH = 72;
+const THUMB_HEIGHT = 96;
+
+function SourceCard({ data }: { data: AnalyzeSuccess }) {
+  const styles = useThemedStyles(makeStyles);
+  const { platform, places, caption, thumbnailUrl } = data;
+  // CDN 썸네일은 만료·차단될 수 있다 → 로드 실패하면 자리째 숨김
+  const [thumbFailed, setThumbFailed] = useState(false);
+  const showThumb = thumbnailUrl !== null && !thumbFailed;
+
+  return (
+    <View style={styles.card}>
+      <View style={styles.sourceRow}>
+        {showThumb ? (
+          <Image
+            source={{ uri: thumbnailUrl }}
+            style={styles.thumb}
+            resizeMode="cover"
+            accessibilityIgnoresInvertColors
+            accessibilityLabel={`${PLATFORM_LABEL[platform] ?? platform} 게시물 썸네일`}
+            onError={() => setThumbFailed(true)}
+          />
+        ) : null}
+        <View style={styles.sourceInfo}>
+          <View style={styles.badge}>
+            <Text style={styles.badgeText}>{PLATFORM_LABEL[platform] ?? platform}</Text>
+          </View>
+          <Text style={styles.summaryText}>
+            {places.length > 0 ? `장소 ${places.length}곳을 찾았어요` : '장소를 찾지 못했어요'}
+          </Text>
+        </View>
+      </View>
+      <Caption text={caption} />
+    </View>
+  );
+}
+
+function PlaceCard({ place, index }: { place: Place; index: number | null }) {
   const styles = useThemedStyles(makeStyles);
   const menu = place.recommended_menu;
 
   return (
     <View style={styles.card}>
-      <Text style={styles.placeName}>{place.place_name}</Text>
+      <View style={styles.placeHeader}>
+        {index !== null ? (
+          <View style={styles.indexBadge}>
+            <Text style={styles.indexText}>{index}</Text>
+          </View>
+        ) : null}
+        <Text style={styles.placeName}>{place.place_name}</Text>
+      </View>
 
       <Field label="주소" value={place.address} />
       <Field label="카테고리" value={place.category} />
@@ -337,7 +366,20 @@ const makeStyles = (c: Colors) =>
       paddingVertical: spacing.xs,
     },
     badgeText: { fontSize: fontSize.caption, fontWeight: fontWeight.medium, color: c.accentOnMuted },
-    placeName: { fontSize: fontSize.display, fontWeight: fontWeight.bold, color: c.textPrimary },
+    placeHeader: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+    placeName: { flexShrink: 1, fontSize: fontSize.title, lineHeight: lineHeight.title, fontWeight: fontWeight.bold, color: c.textPrimary },
+    indexBadge: {
+      width: 24,
+      height: 24,
+      borderRadius: radius.pill,
+      backgroundColor: c.accentMuted,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    indexText: { fontSize: fontSize.caption, fontWeight: fontWeight.bold, color: c.accentOnMuted },
+    sourceRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+    sourceInfo: { flex: 1, gap: spacing.sm },
+    thumb: { width: THUMB_WIDTH, height: THUMB_HEIGHT, borderRadius: radius.md, backgroundColor: c.surfaceMuted },
     field: { gap: spacing.xs },
     fieldLabel: { fontSize: fontSize.caption, fontWeight: fontWeight.semibold, color: c.textTertiary },
     fieldValue: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textPrimary },
@@ -353,7 +395,6 @@ const makeStyles = (c: Colors) =>
     list: { gap: spacing.lg },
     mapRow: { flexDirection: 'row', gap: spacing.sm },
     mapButton: { flex: 1 },
-    summaryRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
     summaryText: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.textSecondary },
     captionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
     toggle: { fontSize: fontSize.caption, color: c.accentText, fontWeight: fontWeight.medium },

@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildYoutubeCaption, fetchYoutubeCaption } from "../collectors/youtube.ts";
-import { buildTiktokCaption, fetchTiktokCaption } from "../collectors/tiktok.ts";
-import { buildInstagramCaption, fetchInstagramPost, nextInstagramUrl, parseTaggedLocation } from "../collectors/instagram.ts";
+import { buildYoutubeCaption, fetchYoutubePost, pickYoutubeThumbnail } from "../collectors/youtube.ts";
+import { buildTiktokCaption, fetchTiktokPost } from "../collectors/tiktok.ts";
+import { buildInstagramCaption, fetchInstagramPost, nextInstagramUrl, parseTaggedLocation, pickInstagramThumbnail } from "../collectors/instagram.ts";
 import { detectPlatform } from "../platform.ts";
 import { AnalyzeError } from "../types.ts";
 import { fakeFetch, jsonResponse } from "./fake-fetch.ts";
@@ -24,8 +24,8 @@ test("YouTube: 영상 없음 → CAPTION_FETCH_FAILED", () => {
 
 test("YouTube: 키는 X-Goog-Api-Key 헤더로만 (URL에 없음)", async () => {
   const { fetch, calls } = fakeFetch([[/googleapis\.com/, () => jsonResponse({ items: [{ snippet: { title: "t" } }] })]]);
-  const caption = await fetchYoutubeCaption("dQw4w9WgXcQ", { apiKey: "KEY-SECRET", fetch });
-  assert.equal(caption, "t");
+  const post = await fetchYoutubePost("dQw4w9WgXcQ", { apiKey: "KEY-SECRET", fetch });
+  assert.deepEqual(post, { caption: "t", location: null, thumbnailUrl: null });
   const u = new URL(calls[0].url);
   assert.equal(u.pathname, "/youtube/v3/videos");
   assert.equal(u.searchParams.get("part"), "snippet");
@@ -37,22 +37,22 @@ test("YouTube: 키는 X-Goog-Api-Key 헤더로만 (URL에 없음)", async () => 
 
 test("YouTube: 키 없음 / HTTP 에러 / 네트워크 에러", async () => {
   const { fetch } = fakeFetch([[/googleapis/, () => jsonResponse({ error: { message: "API key not valid" } }, 400)]]);
-  await assert.rejects(fetchYoutubeCaption("dQw4w9WgXcQ", { apiKey: undefined, fetch }), isCaptionFail);
-  await assert.rejects(fetchYoutubeCaption("dQw4w9WgXcQ", { apiKey: "K", fetch }), (e) => isCaptionFail(e) && /HTTP 400/.test((e as Error).message));
+  await assert.rejects(fetchYoutubePost("dQw4w9WgXcQ", { apiKey: undefined, fetch }), isCaptionFail);
+  await assert.rejects(fetchYoutubePost("dQw4w9WgXcQ", { apiKey: "K", fetch }), (e) => isCaptionFail(e) && /HTTP 400/.test((e as Error).message));
   const boom = fakeFetch([]);
-  await assert.rejects(fetchYoutubeCaption("dQw4w9WgXcQ", { apiKey: "K", fetch: boom.fetch }), isCaptionFail);
+  await assert.rejects(fetchYoutubePost("dQw4w9WgXcQ", { apiKey: "K", fetch: boom.fetch }), isCaptionFail);
 });
 
 test("YouTube: 외부 응답 본문은 message가 아닌 detail로, 키·URL은 지움", async () => {
   const { fetch } = fakeFetch([[/googleapis/, () => jsonResponse({ error: { message: "bad key SECRET-K at https://x.example/?key=SECRET-K" } }, 400)]]);
-  const err = await fetchYoutubeCaption("dQw4w9WgXcQ", { apiKey: "SECRET-K", fetch }).catch((e) => e as AnalyzeError);
+  const err = await fetchYoutubePost("dQw4w9WgXcQ", { apiKey: "SECRET-K", fetch }).catch((e) => e as AnalyzeError);
   assert.ok(err instanceof AnalyzeError);
   assert.equal(err.message, "YouTube API HTTP 400");
   assert.ok(err.detail && /bad key \*\*\*/.test(err.detail), err.detail);
   assert.ok(!err.detail!.includes("SECRET-K"));
   assert.ok(!err.detail!.includes("https://"));
   const deno = fakeFetch([[/googleapis/, (url) => { throw new TypeError(`error sending request for url (${url}): tcp connect error`); }]]);
-  const err2 = await fetchYoutubeCaption("dQw4w9WgXcQ", { apiKey: "SECRET-K", fetch: deno.fetch }).catch((e) => e as AnalyzeError);
+  const err2 = await fetchYoutubePost("dQw4w9WgXcQ", { apiKey: "SECRET-K", fetch: deno.fetch }).catch((e) => e as AnalyzeError);
   assert.equal(err2.message, "YouTube API 호출 실패 (TypeError)");
   assert.ok(!err2.detail!.includes("googleapis"), err2.detail);
 });
@@ -62,8 +62,9 @@ test("TikTok: oEmbed title을 캡션으로", async () => {
   const { fetch, calls } = fakeFetch([
     [/tiktok\.com\/oembed/, () => jsonResponse({ title: "성수 숨은 파스타집 🍝 #성수맛집 #데이트코스", author_name: "foodie" })],
   ]);
-  const caption = await fetchTiktokCaption("https://vm.tiktok.com/ZMabc/", { fetch });
-  assert.equal(caption, "성수 숨은 파스타집 🍝 #성수맛집 #데이트코스");
+  const post = await fetchTiktokPost("https://vm.tiktok.com/ZMabc/", { fetch });
+  assert.equal(post.caption, "성수 숨은 파스타집 🍝 #성수맛집 #데이트코스");
+  assert.equal(post.thumbnailUrl, null);
   assert.equal(new URL(calls[0].url).searchParams.get("url"), "https://vm.tiktok.com/ZMabc/");
 });
 
@@ -71,7 +72,7 @@ test("TikTok: title 없음 / 404 → CAPTION_FETCH_FAILED", async () => {
   assert.throws(() => buildTiktokCaption({ author_name: "x" }), isCaptionFail);
   assert.throws(() => buildTiktokCaption({ title: "" }), isCaptionFail);
   const { fetch } = fakeFetch([[/oembed/, () => new Response("not found", { status: 404 })]]);
-  await assert.rejects(fetchTiktokCaption("https://www.tiktok.com/@a/video/1", { fetch }), isCaptionFail);
+  await assert.rejects(fetchTiktokPost("https://www.tiktok.com/@a/video/1", { fetch }), isCaptionFail);
 });
 
 // ---------- Instagram (HikerAPI) ----------
@@ -82,7 +83,7 @@ const LOC = { name: "성수 파스타집", address: "서울 성동구 연무장�
 test("Instagram: 키는 x-access-key 헤더로만, shortcode는 code 쿼리로", async () => {
   const { fetch, calls } = fakeFetch([[/api\.hikerapi\.com/, () => jsonResponse({ caption_text: "성수 파스타 🍝", location: null })]]);
   const post = await fetchInstagramPost(igInfo("https://www.instagram.com/reel/C9xYz_1AbC/?igsh=x"), { apiKey: IG_KEY, fetch });
-  assert.deepEqual(post, { caption: "성수 파스타 🍝", location: null });
+  assert.deepEqual(post, { caption: "성수 파스타 🍝", location: null, thumbnailUrl: null });
   assert.equal(calls.length, 1);
   const u = new URL(calls[0].url);
   assert.equal(u.origin + u.pathname, "https://api.hikerapi.com/v1/media/by/code");
@@ -220,4 +221,41 @@ test("parseTaggedLocation: 이름 없음 → null, 빈 문자열 → null, 잘�
     assert.equal(loc.lat, null, `${lat},${lng}`);
     assert.equal(loc.lng, null, `${lat},${lng}`);
   }
+});
+
+// ---------- 썸네일 ----------
+test("YouTube 썸네일: 가장 큰 크기부터, https만", async () => {
+  const snippet = (thumbnails: unknown) => ({ items: [{ snippet: { title: "t", thumbnails } }] });
+  assert.equal(
+    pickYoutubeThumbnail(snippet({ default: { url: "https://i.ytimg.com/vi/x/default.jpg" }, high: { url: "https://i.ytimg.com/vi/x/hqdefault.jpg" } })),
+    "https://i.ytimg.com/vi/x/hqdefault.jpg",
+  );
+  assert.equal(
+    pickYoutubeThumbnail(snippet({ maxres: { url: "http://i.ytimg.com/vi/x/maxres.jpg" }, medium: { url: "https://i.ytimg.com/vi/x/mq.jpg" } })),
+    "https://i.ytimg.com/vi/x/mq.jpg",
+  );
+  assert.equal(pickYoutubeThumbnail(snippet(undefined)), null);
+  assert.equal(pickYoutubeThumbnail({ items: [] }), null);
+  const { fetch } = fakeFetch([[/googleapis/, () => jsonResponse(snippet({ high: { url: "https://i.ytimg.com/vi/x/hq.jpg" } }))]]);
+  assert.equal((await fetchYoutubePost("dQw4w9WgXcQ", { apiKey: "K", fetch })).thumbnailUrl, "https://i.ytimg.com/vi/x/hq.jpg");
+});
+
+test("TikTok 썸네일: oEmbed thumbnail_url (https만)", async () => {
+  const ok = fakeFetch([[/oembed/, () => jsonResponse({ title: "t", thumbnail_url: "https://p16-sign.tiktokcdn.com/x.jpeg?x-expires=1" })]]);
+  assert.equal((await fetchTiktokPost("https://vm.tiktok.com/Z/", { fetch: ok.fetch })).thumbnailUrl, "https://p16-sign.tiktokcdn.com/x.jpeg?x-expires=1");
+  const bad = fakeFetch([[/oembed/, () => jsonResponse({ title: "t", thumbnail_url: "javascript:alert(1)" })]]);
+  assert.equal((await fetchTiktokPost("https://vm.tiktok.com/Z/", { fetch: bad.fetch })).thumbnailUrl, null);
+});
+
+test("Instagram 썸네일: thumbnail_url, 없으면 resources[0].thumbnail_url", async () => {
+  assert.equal(pickInstagramThumbnail({ thumbnail_url: "https://scontent.cdninstagram.com/a.jpg" }), "https://scontent.cdninstagram.com/a.jpg");
+  assert.equal(
+    pickInstagramThumbnail({ thumbnail_url: null, resources: [{ thumbnail_url: "https://scontent.cdninstagram.com/b.jpg" }] }),
+    "https://scontent.cdninstagram.com/b.jpg",
+  );
+  assert.equal(pickInstagramThumbnail({ thumbnail_url: "ftp://x/a.jpg", resources: "x" }), null);
+  assert.equal(pickInstagramThumbnail(null), null);
+  const { fetch } = fakeFetch([[/api\.hikerapi\.com/, () => jsonResponse({ caption_text: "c", thumbnail_url: "https://scontent.cdninstagram.com/c.jpg" })]]);
+  const post = await fetchInstagramPost(igInfo("https://www.instagram.com/p/C9xYz_1AbC/"), { apiKey: IG_KEY, fetch });
+  assert.equal(post.thumbnailUrl, "https://scontent.cdninstagram.com/c.jpg");
 });

@@ -2,8 +2,8 @@
 // 계약: docs/api-contract.md
 import { detectPlatform } from "../_shared/platform.ts";
 import type { PlatformInfo } from "../_shared/platform.ts";
-import { fetchYoutubeCaption } from "../_shared/collectors/youtube.ts";
-import { fetchTiktokCaption } from "../_shared/collectors/tiktok.ts";
+import { fetchYoutubePost } from "../_shared/collectors/youtube.ts";
+import { fetchTiktokPost } from "../_shared/collectors/tiktok.ts";
 import { fetchInstagramPost } from "../_shared/collectors/instagram.ts";
 import { extractPlaces } from "../_shared/claude.ts";
 import { attachLocation } from "../_shared/places.ts";
@@ -38,6 +38,8 @@ export interface AnalyzeSuccess {
   platform: Platform;
   sourceUrl: string;
   caption: string;
+  /** 게시물 썸네일 (https, 없으면 null). 플랫폼 CDN 주소라 만료될 수 있다 */
+  thumbnailUrl: string | null;
   /** 캡션에서 찾은 장소들 (0개 이상, 등장 순) */
   places: Place[];
   /** @deprecated places[0] 의 PlaceResult 필드 (없으면 모두 null). 구버전 앱 호환용, 앱 재배포 후 제거 */
@@ -69,9 +71,9 @@ function json(body: AnalyzeSuccess | AnalyzeFailure, status: number): Response {
 export async function collectPost(info: PlatformInfo, deps: AnalyzeDeps): Promise<CollectedPost> {
   switch (info.platform) {
     case "youtube":
-      return { caption: await fetchYoutubeCaption(info.id ?? "", { apiKey: deps.youtubeApiKey, fetch: deps.fetch }), location: null };
+      return await fetchYoutubePost(info.id ?? "", { apiKey: deps.youtubeApiKey, fetch: deps.fetch });
     case "tiktok":
-      return { caption: await fetchTiktokCaption(info.url, { fetch: deps.fetch }), location: null };
+      return await fetchTiktokPost(info.url, { fetch: deps.fetch });
     case "instagram":
       return await fetchInstagramPost(info, { apiKey: deps.hikerapiKey, fetch: deps.fetch });
   }
@@ -143,7 +145,7 @@ export async function handleAnalyze(req: Request, deps: AnalyzeDeps): Promise<Re
   log(`[analyze] places=${JSON.stringify(places)}`);
 
   return json(
-    { ok: true, platform: info.platform, sourceUrl: info.url, caption, places, result: legacyResult(places) },
+    { ok: true, platform: info.platform, sourceUrl: info.url, caption, thumbnailUrl: post.thumbnailUrl, places, result: legacyResult(places) },
     200,
   );
 }

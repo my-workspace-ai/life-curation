@@ -23,6 +23,7 @@
   "platform": "youtube | tiktok | instagram",
   "sourceUrl": "정규화된 URL",
   "caption": "수집한 캡션 원문",
+  "thumbnailUrl": "string | null",
   "places": [
     {
       "place_name": "string",
@@ -39,6 +40,12 @@
   "result": { "...": "deprecated — places[0] (아래 참고)" }
 }
 ```
+- `thumbnailUrl`: 게시물 썸네일 (https만, 없으면 `null`). 외부 유료 API 추가 호출 없이 캡션 수집 응답에서 꺼낸다.
+  - YouTube: Data API `snippet.thumbnails` 중 가장 큰 것 (`maxres` → `standard` → `high` → `medium` → `default`)
+  - Instagram: HikerAPI `thumbnail_url`, 없으면 `resources[0].thumbnail_url` (캐러셀)
+  - TikTok: oEmbed `thumbnail_url`
+  - 플랫폼 CDN 주소라 **만료될 수 있다** (Instagram·TikTok은 서명 URL). 앱은 로드 실패 시 숨긴다. 저장(My Page) 단계에서 보관 방식을 정한다.
+  - 앱은 `https`가 아니거나 필드가 없으면(구버전 서버) `null`로 본다.
 - `places`: 캡션에서 찾은 장소들, 캡션 등장 순, **0개 이상 최대 10개**. 장소가 하나면 1개, 없으면 `[]` (`ok: true` 그대로. 실패 처리는 별도 마일스톤).
   - `place_name`은 항상 문자열 (이름을 특정할 수 없는 장소는 넣지 않는다). 이름이 같은 장소(공백·대소문자·문장부호 무시)는 하나만.
   - `lat`/`lng`: 게시물 **위치 태그**(현재 Instagram만)의 이름이 `place_name`과 맞는 장소 하나에만 채운다. 그 밖에는 둘 다 `null` (둘 중 하나만 채우지 않음).

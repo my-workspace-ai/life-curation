@@ -49,6 +49,19 @@ export interface TaggedLocation {
 export interface CollectedPost {
   caption: string;
   location: TaggedLocation | null;
+  /** 게시물 썸네일 (https만). 플랫폼 CDN 주소라 만료될 수 있음 (특히 Instagram) */
+  thumbnailUrl: string | null;
+}
+
+/** https URL 문자열이면 그대로, 아니면 null (썸네일 등 외부 응답의 URL 검증용) */
+export function httpsUrlOrNull(v: unknown): string | null {
+  if (typeof v !== "string" || v.trim() === "") return null;
+  try {
+    const u = new URL(v.trim());
+    return u.protocol === "https:" && !u.username && !u.password ? u.toString() : null;
+  } catch {
+    return null;
+  }
 }
 
 /** 외부 호출 주입용 fetch 타입 (테스트에서 가짜 fetch로 대체) */

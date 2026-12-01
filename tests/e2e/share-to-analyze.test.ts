@@ -183,6 +183,7 @@ for (const c of SHARE_CASES) {
     assert.equal(typeof r.body.caption, "string");
     assert.deepEqual(Object.keys(r.body.result).sort(), ["address", "category", "mood", "place_name", "recommended_menu"]);
     assert.ok(Array.isArray(r.body.result.recommended_menu));
+    assert.ok("thumbnailUrl" in r.body);
     assert.ok(Array.isArray(r.body.places));
     assert.equal(r.body.places.length, 1);
     assert.deepEqual(Object.keys(r.body.places[0]).sort(), ["address", "category", "kakao_map_url", "lat", "lng", "mood", "naver_map_url", "place_name", "recommended_menu"]);
@@ -665,4 +666,18 @@ test("extractFirstUrl 결과는 항상 백엔드가 http(s)로 파싱 가능", (
     assert.doesNotThrow(() => new URL(u), s);
     assert.match(u, /^https?:\/\//i);
   }
+});
+
+test("썸네일: YouTube snippet / Instagram thumbnail_url 이 응답 thumbnailUrl 로", async () => {
+  const yt = await shareToAnalyze(`https://youtube.com/shorts/${YT_ID}`, {
+    youtube: () =>
+      json({ items: [{ snippet: { title: "성수 파스타", thumbnails: { high: { url: `https://i.ytimg.com/vi/${YT_ID}/hqdefault.jpg` } } } }] }),
+  });
+  assert.equal(yt.body.thumbnailUrl, `https://i.ytimg.com/vi/${YT_ID}/hqdefault.jpg`);
+  const ig = await shareToAnalyze("https://www.instagram.com/reel/C9xYz_1AbC/", {
+    hikerapi: () => json({ caption_text: "성수 파스타", thumbnail_url: "https://scontent.cdninstagram.com/v/t51/abc.jpg?oh=1" }),
+  });
+  assert.equal(ig.body.thumbnailUrl, "https://scontent.cdninstagram.com/v/t51/abc.jpg?oh=1");
+  const none = await shareToAnalyze("https://vt.tiktok.com/ZSkR8aBcD/");
+  assert.equal(none.body.thumbnailUrl, null);
 });

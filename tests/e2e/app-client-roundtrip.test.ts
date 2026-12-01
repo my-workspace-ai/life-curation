@@ -56,6 +56,7 @@ test("요청 형식: POST {SUPABASE_URL}/functions/v1/analyze + Content-Type·Au
     assert.equal(typeof out.caption, "string");
     assert.equal(out.places.length, 1);
     assert.equal(out.places[0].place_name, "성수 파스타집");
+    assert.equal(out.thumbnailUrl, null); // 기본 가짜 YouTube 응답에는 썸네일 없음
     // 서버가 만든 지도 링크가 앱 검증(허용 호스트)을 통과
     assert.match(out.places[0].naver_map_url ?? "", /^https:\/\/map\.naver\.com\/p\/search\//);
     assert.match(out.places[0].kakao_map_url ?? "", /^https:\/\/map\.kakao\.com\/link\/search\//);
@@ -208,7 +209,10 @@ test("구버전 서버 응답(result만, places 없음)도 앱에서 places 1개
     })) as typeof fetch;
   const out = await client.analyze("https://vt.tiktok.com/ZSkR8aBcD/");
   assert.equal(out.ok, true);
-  if (out.ok) assert.deepEqual(out.places.map((p) => p.place_name), ["A"]);
+  if (out.ok) {
+    assert.deepEqual(out.places.map((p) => p.place_name), ["A"]);
+    assert.equal(out.thumbnailUrl, null); // 구버전 서버: thumbnailUrl 없음 → null
+  }
 });
 
 test("여러 장소 응답이 앱까지 순서대로", async () => {

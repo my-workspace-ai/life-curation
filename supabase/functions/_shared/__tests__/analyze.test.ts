@@ -58,6 +58,7 @@ test("TikTok 성공: 계약 형식 + 로그 형식", async () => {
     platform: "tiktok",
     sourceUrl: "https://www.tiktok.com/@foodie/video/7300000000000000000",
     caption: "성수 숨은 파스타집 🍝 #성수맛집 #데이트코스",
+    thumbnailUrl: null,
     places: [
       {
         place_name: "성수 파스타집",

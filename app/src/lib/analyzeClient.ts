@@ -40,6 +40,17 @@ const MAP_HOSTS: Record<'naver_map_url' | 'kakao_map_url', string> = {
   kakao_map_url: 'map.kakao.com',
 };
 
+/** https URL 이면 그대로, 아니면 null (썸네일용. CDN 호스트가 다양해 호스트는 검사하지 않음) */
+export function safeHttpsUrl(v: unknown): string | null {
+  if (typeof v !== 'string') return null;
+  try {
+    const u = new URL(v);
+    return u.protocol === 'https:' && !u.username && !u.password ? v : null;
+  } catch {
+    return null;
+  }
+}
+
 /** https 이고 지정 호스트일 때만 그대로, 아니면 null */
 export function safeMapUrl(v: unknown, host: string): string | null {
   if (typeof v !== 'string') return null;
@@ -56,6 +67,8 @@ export interface AnalyzeSuccess {
   platform: Platform;
   sourceUrl: string;
   caption: string;
+  /** 게시물 썸네일 (https 만, 없거나 구버전 서버면 null). CDN 주소라 만료될 수 있어 로드 실패를 처리해야 한다 */
+  thumbnailUrl: string | null;
   /** 캡션에서 찾은 장소들 (0개 이상). 구버전 서버 응답(result만)도 analyze()가 채워 준다 */
   places: Place[];
   /** @deprecated 서버 호환용 (places[0]). 화면은 places 를 쓴다 */
@@ -182,7 +195,7 @@ export async function analyze(url: string): Promise<AnalyzeOutcome> {
       // JSON 이 아님 (게이트웨이 HTML 등) → 아래에서 처리
     }
     if (isAnalyzeResponse(json)) {
-      return json.ok ? { ...json, places: placesOf(json) } : json;
+      return json.ok ? { ...json, thumbnailUrl: safeHttpsUrl(json.thumbnailUrl), places: placesOf(json) } : json;
     }
 
     if (res.status === 401 || res.status === 403) {

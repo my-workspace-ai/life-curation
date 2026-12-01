@@ -1,7 +1,7 @@
 // YouTube Data API v3 videos.list(snippet) → 제목·설명·태그를 하나의 캡션으로.
 // API 키는 쿼리스트링이 아닌 X-Goog-Api-Key 헤더로 보낸다 (예외 메시지·로그에 URL이 찍혀도 키가 나가지 않게).
-import { AnalyzeError, DEFAULT_TIMEOUT_MS, errorName, redact, safeDetail } from "../types.ts";
-import type { FetchLike } from "../types.ts";
+import { AnalyzeError, DEFAULT_TIMEOUT_MS, errorName, httpsUrlOrNull, redact, safeDetail } from "../types.ts";
+import type { CollectedPost, FetchLike } from "../types.ts";
 
 export interface YoutubeDeps {
   apiKey: string | undefined;
@@ -13,6 +13,22 @@ interface YoutubeSnippet {
   title?: string;
   description?: string;
   tags?: string[];
+  thumbnails?: Record<string, { url?: unknown } | undefined>;
+}
+
+/** 썸네일 크기 우선순위 (큰 것부터). maxres·standard는 영상에 따라 없음 */
+const THUMBNAIL_SIZES = ["maxres", "standard", "high", "medium", "default"];
+
+/** videos.list 응답 → 가장 큰 snippet 썸네일 URL (https만). 없으면 null */
+export function pickYoutubeThumbnail(body: unknown): string | null {
+  const items = (body as { items?: Array<{ snippet?: YoutubeSnippet }> })?.items;
+  const thumbs = Array.isArray(items) ? items[0]?.snippet?.thumbnails : undefined;
+  if (!thumbs || typeof thumbs !== "object") return null;
+  for (const size of THUMBNAIL_SIZES) {
+    const url = httpsUrlOrNull(thumbs[size]?.url);
+    if (url) return url;
+  }
+  return null;
 }
 
 /** videos.list 응답 JSON → 캡션 문자열. 영상이 없거나 텍스트가 비면 throw */
@@ -36,7 +52,7 @@ export function buildYoutubeCaption(body: unknown): string {
   return caption;
 }
 
-export async function fetchYoutubeCaption(videoId: string, deps: YoutubeDeps): Promise<string> {
+export async function fetchYoutubePost(videoId: string, deps: YoutubeDeps): Promise<CollectedPost> {
   if (!deps.apiKey) {
     throw new AnalyzeError("CAPTION_FETCH_FAILED", "YOUTUBE_API_KEY가 설정되지 않음");
   }
@@ -62,5 +78,5 @@ export async function fetchYoutubeCaption(videoId: string, deps: YoutubeDeps): P
   } catch (e) {
     throw new AnalyzeError("CAPTION_FETCH_FAILED", "YouTube API 응답 JSON 파싱 실패", safeDetail(e, secrets));
   }
-  return buildYoutubeCaption(body);
+  return { caption: buildYoutubeCaption(body), location: null, thumbnailUrl: pickYoutubeThumbnail(body) };
 }

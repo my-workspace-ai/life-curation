@@ -2,7 +2,7 @@
 // 키는 x-access-key 헤더로만 보낸다. 약관 회색지대(CLAUDE.md 미결정 사항)라 정식 출시 전 재판단.
 import { detectPlatform } from "../platform.ts";
 import type { PlatformInfo } from "../platform.ts";
-import { AnalyzeError, errorName, redact, safeDetail } from "../types.ts";
+import { AnalyzeError, errorName, httpsUrlOrNull, redact, safeDetail } from "../types.ts";
 import type { CollectedPost, FetchLike, TaggedLocation } from "../types.ts";
 
 export interface InstagramDeps {
@@ -47,6 +47,15 @@ export function parseTaggedLocation(location: unknown): TaggedLocation | null {
     lng = null;
   }
   return { name, address: text(loc.address) || null, city: text(loc.city) || null, lat, lng };
+}
+
+/** HikerAPI Media JSON → 썸네일. thumbnail_url, 없으면(캐러셀 등) resources[0].thumbnail_url. https만 */
+export function pickInstagramThumbnail(media: unknown): string | null {
+  const m = (media ?? {}) as { thumbnail_url?: unknown; resources?: unknown };
+  const direct = httpsUrlOrNull(m.thumbnail_url);
+  if (direct) return direct;
+  const first = Array.isArray(m.resources) ? (m.resources[0] as { thumbnail_url?: unknown } | undefined) : undefined;
+  return httpsUrlOrNull(first?.thumbnail_url);
 }
 
 /** HikerAPI Media JSON → 캡션. caption_text 뒤에 위치 태그 한 줄을 붙인다. 둘 다 비면 throw */
@@ -152,5 +161,9 @@ export async function fetchInstagramPost(info: PlatformInfo, deps: InstagramDeps
     throw new AnalyzeError("CAPTION_FETCH_FAILED", "Instagram 수집 API 응답 JSON 파싱 실패", safeDetail(e, secrets));
   }
   const caption = buildInstagramCaption(media);
-  return { caption, location: parseTaggedLocation((media as { location?: unknown } | null)?.location) };
+  return {
+    caption,
+    location: parseTaggedLocation((media as { location?: unknown } | null)?.location),
+    thumbnailUrl: pickInstagramThumbnail(media),
+  };
 }

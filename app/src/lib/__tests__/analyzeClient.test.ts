@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { describeFailure, isRetryable, placesOf, safeMapUrl, TIMEOUT_MS, type FailureCode } from '../analyzeClient.ts';
+import { describeFailure, isRetryable, placesOf, safeHttpsUrl, safeMapUrl, TIMEOUT_MS, type FailureCode } from '../analyzeClient.ts';
 
 test('타임아웃은 45초 (백엔드 Claude 20초 + 캡션 수집 10초 + 여유)', () => {
   assert.equal(TIMEOUT_MS, 45_000);
@@ -81,5 +81,12 @@ test('safeMapUrl: 스킴·호스트·계정정보·포트 검사', () => {
     null,
   ]) {
     assert.equal(safeMapUrl(bad, host), null, String(bad));
+  }
+});
+
+test('safeHttpsUrl: https 만 (썸네일)', () => {
+  assert.equal(safeHttpsUrl('https://i.ytimg.com/vi/x/hq.jpg'), 'https://i.ytimg.com/vi/x/hq.jpg');
+  for (const bad of ['http://i.ytimg.com/x.jpg', 'data:image/png;base64,AA', 'file:///etc/passwd', 'https://u:p@x.com/a.jpg', '', null, 1]) {
+    assert.equal(safeHttpsUrl(bad), null, String(bad));
   }
 });
