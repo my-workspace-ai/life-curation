@@ -7,7 +7,9 @@
 
 헤더
 - `Content-Type: application/json`
-- `Authorization: Bearer {SUPABASE_ANON_KEY}` (POC는 인증 없음, anon key만)
+- `Authorization: Bearer {토큰}`
+  - 로그인 상태(카카오 로그인, Supabase Auth): **사용자 access token** → 분석 결과를 자동 저장한다 (아래 "저장").
+  - 비로그인: `SUPABASE_ANON_KEY` → 분석만 하고 저장하지 않는다 (`saved: null`). 구버전 앱도 이 경로.
 - `apikey: {SUPABASE_ANON_KEY}` — 새 Supabase 프로젝트의 `sb_publishable_...` 키는 JWT가 아니라서 함께 보낸다. 함수는 `verify_jwt = false`로 배포한다.
 
 ## Request
@@ -24,6 +26,7 @@
   "sourceUrl": "정규화된 URL",
   "caption": "수집한 캡션 원문",
   "thumbnailUrl": "string | null",
+  "saved": { "postId": "uuid", "existing": false },
   "places": [
     {
       "place_name": "string",
@@ -46,6 +49,8 @@
   - TikTok: oEmbed `thumbnail_url`
   - 플랫폼 CDN 주소라 **만료될 수 있다** (Instagram·TikTok은 서명 URL). 앱은 로드 실패 시 숨긴다. 저장(My Page) 단계에서 보관 방식을 정한다.
   - 앱은 `https`가 아니거나 필드가 없으면(구버전 서버) `null`로 본다.
+- `saved`: 저장 결과. 비로그인 호출이거나 저장에 실패하면 `null` (분석 결과는 그대로 `ok: true`, 실패 원인은 백엔드 로그에만).
+  - `existing: false`: 이번에 새로 저장함. `existing: true`: 이 사용자가 같은 `sourceUrl`을 이미 저장해 둠 → **외부 호출(캡션 수집·Claude) 없이** 저장된 게시물(`caption`, `thumbnailUrl`, `places`)을 그대로 돌려준다.
 - `places`: 캡션에서 찾은 장소들, 캡션 등장 순, **0개 이상 최대 10개**. 문자열 필드의 깨진 문자(짝 없는 서로게이트)는 U+FFFD로 바꾼다. 장소가 하나면 1개, 없으면 `[]` (`ok: true` 그대로. 실패 처리는 별도 마일스톤).
   - `place_name`은 항상 문자열 (이름을 특정할 수 없는 장소는 넣지 않는다). 이름이 같은 장소(공백·대소문자·문장부호 무시)는 하나만.
   - `lat`/`lng`: 게시물 **위치 태그**(현재 Instagram만)의 이름이 `place_name`과 맞는 장소 하나에만 채운다. 그 밖에는 둘 다 `null` (둘 중 하나만 채우지 않음).
@@ -60,13 +65,22 @@
 - `result` (**deprecated**, 2026-12-01 places 도입): 구버전 앱 호환용. `places[0]`의 `place_name·address·category·recommended_menu·mood`(좌표 없음), 장소가 없으면 모든 필드 `null`·메뉴 `[]`. 설치된 앱이 모두 `places`를 읽는 버전으로 바뀌면 제거한다.
 - 앱은 `places`가 없고 `result`만 있는 응답(구버전 서버)도 `result`를 1개짜리 `places`로 바꿔 처리한다.
 
+## 저장 (로그인 사용자, 2026-12-01 추가)
+- 테이블: `posts`(게시물 1건 = 1행, `unique(user_id, source_url)`) + `places`(게시물의 장소들, `position` 순). 마이그레이션 `supabase/migrations/20261201000000_posts_places.sql`. RLS로 본인 행만.
+- 백엔드는 **사용자 토큰으로** PostgREST·Storage를 호출해 RLS를 그대로 받는다 (service_role 키 미사용).
+- 순서: 토큰 확인 → 같은 `sourceUrl` 저장분 조회(있으면 그대로 응답) → 분석 → 썸네일 복사 → `rpc/save_analysis`(게시물+장소 한 트랜잭션).
+- 토큰 판별: Bearer 토큰의 JWT payload가 `role: "authenticated"`이고 `sub`가 있으면 사용자 토큰으로 보고 `GET /auth/v1/user`로 검증한다. 그 밖(anon 키, `sb_publishable_...`, 토큰 없음)은 비로그인.
+- 썸네일 복사: `thumbnailUrl` 호스트가 허용 목록(`i.ytimg.com`, `*.cdninstagram.com`, `*.fbcdn.net`, `*.tiktokcdn.com`, `*.tiktokcdn-us.com`)일 때만 받는다 (리다이렉트 불허, 5초, `image/jpeg|png|webp`, 2MB 이하). Storage `thumbnails` 버킷(공개 읽기) `{user_id}/{uuid}.{ext}`에 올리고, 응답 `thumbnailUrl`은 `{SUPABASE_URL}/storage/v1/object/public/thumbnails/{path}`. 복사에 실패하면 원본 CDN URL을 그대로 쓰고 `thumbnail_path`는 `null`.
+- 앱(My Page)은 supabase-js로 `posts`·`places`를 직접 읽고 지운다 (RLS). 게시물을 지우면 장소도 같이 지워진다(cascade). 썸네일 파일은 앱이 `thumbnails` 버킷에서 함께 지운다.
+
 ## Response 4xx/5xx — 실패
 ```json
-{ "ok": false, "platform": "tiktok | null", "error": { "code": "UNSUPPORTED_URL | CAPTION_FETCH_FAILED | LLM_FAILED | BAD_REQUEST", "message": "사람이 읽을 설명" } }
+{ "ok": false, "platform": "tiktok | null", "error": { "code": "UNSUPPORTED_URL | CAPTION_FETCH_FAILED | LLM_FAILED | BAD_REQUEST | AUTH_INVALID", "message": "사람이 읽을 설명" } }
 ```
 | code | HTTP | 의미 |
 |------|------|------|
 | BAD_REQUEST | 400 | body 없음 / url 없음 |
+| AUTH_INVALID | 401 | 사용자 토큰으로 보이지만 검증 실패(만료·위조). 앱은 세션을 새로 고쳐 한 번 재시도하고, 그래도 실패하면 로그아웃 후 비로그인으로 재시도 |
 | UNSUPPORTED_URL | 422 | YouTube·TikTok·Instagram 이외 |
 | CAPTION_FETCH_FAILED | 502 | 캡션 수집 실패 |
 | LLM_FAILED | 502 | Claude 호출·JSON 파싱 실패 |
@@ -93,7 +107,10 @@
 [analyze] platform=tiktok url=<정규화 URL>
 [analyze] platform=null url="<사용자 입력 url, JSON 문자열, 앞 300자>"   ← 지원하지 않는 URL
 [analyze] caption="<앞 300자, JSON 문자열>" length=<전체 글자 수>
+[analyze] user=<uuid> | user=anon
 [analyze] places=[...]
+[analyze] saved post=<uuid> existing=<true|false> thumbnail=<path|null>
+[analyze] save_error=<단계> message=... detail="..."              ← 저장 실패 (응답은 ok:true, saved:null)
 [analyze] error=CAPTION_FETCH_FAILED message=... detail="<외부 응답 본문 등, URL·키 제거, 300자>"
 ```
 `detail`은 있을 때만 붙는다.
