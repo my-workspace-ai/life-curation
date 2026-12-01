@@ -18,7 +18,9 @@ app/
 ├── src/lib/
 │   ├── extractUrl.ts        # 공유 텍스트에서 첫 http(s) URL 추출 (순수 함수)
 │   └── analyzeClient.ts     # POST /functions/v1/analyze, 타임아웃 30초
-└── src/theme/tokens.ts      # 색·간격·radius·폰트 토큰 (브랜드 컬러 확정 시 accent만 교체)
+└── src/theme/
+    ├── tokens.ts            # 색(라이트·다크 두 벌, 시그니처 Coral)·간격·radius·폰트 토큰
+    └── useTheme.ts          # 시스템 다크모드에 맞는 색 / useThemedStyles(makeStyles)
 ```
 
 ## Mac에서 실행 순서
@@ -43,6 +45,8 @@ EXPO_PUBLIC_SUPABASE_ANON_KEY=<anon key>
 `.env`를 바꾸면 Metro를 재시작하세요 (`npx expo start --dev-client --clear`).
 
 > **Expo Go로는 안 됩니다.** 공유 수신은 Share Extension·intent filter 같은 네이티브 설정이 필요해서 개발 빌드(`expo run:*`)로만 동작합니다.
+
+> 다크모드: 시스템 설정을 따릅니다(`userInterfaceStyle: automatic`). Android에서 이 설정은 `expo-system-ui`가 있어야 동작해서 의존성에 넣어 두었습니다. iOS 시뮬레이터는 ⌘⇧A, Android는 빠른 설정의 다크 테마로 전환해 확인하세요.
 
 > `app.json`의 `expo-sharing` 설정을 바꾸면 `npx expo prebuild --clean` 후 다시 빌드해야 반영됩니다.
 

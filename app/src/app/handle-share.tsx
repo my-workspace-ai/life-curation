@@ -11,7 +11,8 @@ import {
   type AnalyzeSuccess,
 } from '@/lib/analyzeClient';
 import { extractUrlFromPayloads } from '@/lib/extractUrl';
-import { colors, fontSize, fontWeight, lineHeight, radius, spacing } from '@/theme/tokens';
+import { fontSize, fontWeight, lineHeight, radius, spacing, type Colors } from '@/theme/tokens';
+import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
 /**
  * 공유 수신 화면.
@@ -19,6 +20,8 @@ import { colors, fontSize, fontWeight, lineHeight, radius, spacing } from '@/the
  * - 홈의 테스트 입력 → ?url= 파라미터로 진입
  */
 export default function HandleShare() {
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
   const params = useLocalSearchParams<{ url?: string }>();
   const { sharedPayloads, clearSharedPayloads, refreshSharePayloads } = useIncomingShare();
 
@@ -119,6 +122,7 @@ export default function HandleShare() {
 }
 
 function ResultCard({ data }: { data: AnalyzeSuccess }) {
+  const styles = useThemedStyles(makeStyles);
   const { result, platform, caption } = data;
 
   if (result.place_name === null) {
@@ -159,6 +163,7 @@ function ResultCard({ data }: { data: AnalyzeSuccess }) {
 }
 
 function Field({ label, value }: { label: string; value: string | null }) {
+  const styles = useThemedStyles(makeStyles);
   return (
     <View style={styles.field}>
       <Text style={styles.fieldLabel}>{label}</Text>
@@ -168,6 +173,7 @@ function Field({ label, value }: { label: string; value: string | null }) {
 }
 
 function Caption({ text }: { text: string }) {
+  const styles = useThemedStyles(makeStyles);
   const [expanded, setExpanded] = useState(false);
   if (!text) return null;
   return (
@@ -192,6 +198,7 @@ function Message({
   meta?: string;
   tone?: 'neutral' | 'error';
 }) {
+  const styles = useThemedStyles(makeStyles);
   return (
     <View style={[styles.card, tone === 'error' && styles.errorCard]}>
       <Text style={[styles.messageTitle, tone === 'error' && styles.errorText]}>{title}</Text>
@@ -201,52 +208,53 @@ function Message({
   );
 }
 
-const styles = StyleSheet.create({
-  flex: { flex: 1, backgroundColor: colors.background },
-  container: { padding: spacing.xl, gap: spacing.lg },
-  center: { alignItems: 'center', gap: spacing.md, paddingVertical: spacing.xxl },
-  sourceUrl: { fontSize: fontSize.caption, color: colors.textTertiary },
-  muted: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: colors.textSecondary },
-  meta: { fontSize: fontSize.caption, color: colors.textTertiary },
-  card: {
-    backgroundColor: colors.surface,
-    borderRadius: radius.lg,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-    padding: spacing.xl,
-    gap: spacing.lg,
-  },
-  errorCard: { backgroundColor: colors.dangerMuted, borderColor: colors.dangerMuted },
-  errorText: { color: colors.danger },
-  messageTitle: { fontSize: fontSize.bodyLarge, fontWeight: fontWeight.semibold, color: colors.textPrimary },
-  badge: {
-    alignSelf: 'flex-start',
-    backgroundColor: colors.accentMuted,
-    borderRadius: radius.pill,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.xs,
-  },
-  badgeText: { fontSize: fontSize.caption, fontWeight: fontWeight.medium, color: colors.accentOnMuted },
-  placeName: { fontSize: fontSize.display, fontWeight: fontWeight.bold, color: colors.textPrimary },
-  field: { gap: spacing.xs },
-  fieldLabel: { fontSize: fontSize.caption, fontWeight: fontWeight.semibold, color: colors.textTertiary },
-  fieldValue: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: colors.textPrimary },
-  fieldEmpty: { fontSize: fontSize.body, color: colors.textTertiary },
-  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
-  chip: {
-    backgroundColor: colors.surfaceMuted,
-    borderRadius: radius.pill,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.xs,
-  },
-  chipText: { fontSize: fontSize.body, color: colors.textPrimary },
-  captionBox: {
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: colors.border,
-    paddingTop: spacing.md,
-  },
-  captionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  toggle: { fontSize: fontSize.caption, color: colors.accentText, fontWeight: fontWeight.medium },
-  captionText: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: colors.textSecondary },
-  actions: { gap: spacing.sm },
-});
+const makeStyles = (c: Colors) =>
+  StyleSheet.create({
+    flex: { flex: 1, backgroundColor: c.background },
+    container: { padding: spacing.xl, gap: spacing.lg },
+    center: { alignItems: 'center', gap: spacing.md, paddingVertical: spacing.xxl },
+    sourceUrl: { fontSize: fontSize.caption, color: c.textTertiary },
+    muted: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textSecondary },
+    meta: { fontSize: fontSize.caption, color: c.textTertiary },
+    card: {
+      backgroundColor: c.surface,
+      borderRadius: radius.lg,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: c.border,
+      padding: spacing.xl,
+      gap: spacing.lg,
+    },
+    errorCard: { backgroundColor: c.dangerMuted, borderColor: c.dangerMuted },
+    errorText: { color: c.danger },
+    messageTitle: { fontSize: fontSize.bodyLarge, fontWeight: fontWeight.semibold, color: c.textPrimary },
+    badge: {
+      alignSelf: 'flex-start',
+      backgroundColor: c.accentMuted,
+      borderRadius: radius.pill,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.xs,
+    },
+    badgeText: { fontSize: fontSize.caption, fontWeight: fontWeight.medium, color: c.accentOnMuted },
+    placeName: { fontSize: fontSize.display, fontWeight: fontWeight.bold, color: c.textPrimary },
+    field: { gap: spacing.xs },
+    fieldLabel: { fontSize: fontSize.caption, fontWeight: fontWeight.semibold, color: c.textTertiary },
+    fieldValue: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textPrimary },
+    fieldEmpty: { fontSize: fontSize.body, color: c.textTertiary },
+    chips: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
+    chip: {
+      backgroundColor: c.accentMuted,
+      borderRadius: radius.pill,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.xs,
+    },
+    chipText: { fontSize: fontSize.body, color: c.accentOnMuted },
+    captionBox: {
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: c.border,
+      paddingTop: spacing.md,
+    },
+    captionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+    toggle: { fontSize: fontSize.caption, color: c.accentText, fontWeight: fontWeight.medium },
+    captionText: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textSecondary },
+    actions: { gap: spacing.sm },
+  });
