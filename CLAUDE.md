@@ -30,6 +30,10 @@
     - 앱: 결과 화면 저장 안내, My Page(`/my`: 목록·지도·삭제·로그아웃), `AUTH_INVALID` 시 세션 갱신 후 재시도.
     - 오케스트레이터 QA 반영: auth 401·403은 GoTrue 토큰 오류 코드일 때만 AUTH_INVALID(게이트웨이 키 오류로 전원 로그아웃 방지), 앱 signOut은 `scope: 'local'`, 요청 전체 마감 40초(`_shared/deadline.ts`, 썸네일보다 RPC 우선), 원본 썸네일 URL 보존(`thumbnail_source_url`), `X-Analyze-Cache: saved`.
     - 사용자 할 일: 카카오 개발자 앱·Supabase Kakao 공급자·Redirect URL 등록, 배포 순서 secrets(`ANALYZE_IP_SALT`) → `supabase db push` → 함수 배포 (`docs/setup.md` 6-1). 테스트 345개 통과(todo 1: Instagram /share/ 캐시 키, 다른 세션 범위).
+  - ④ QA 반영(2026-12-01): 저장 중복 키 = 캐시 키(`posts.post_key`, `unique(user_id, post_key)`), 저장은 `save_analysis` security definer RPC로만(입력 상한 검증, 직접 INSERT 정책 없음), 요청 마감 40초(`_shared/deadline.ts`, 썸네일보다 RPC 우선), `AUTH_INVALID`는 GoTrue 토큰 오류 코드일 때만, 로그아웃은 `local` scope.
+  - **analyze 보호(캐시·호출 제한)** ✅: 성공 결과 30일 캐시(키 = 플랫폼+게시물 ID, `X-Analyze-Cache: hit|miss|off|saved`), IP당 시간 10·하루 30·전체 하루 150(캐시 미스만, 429 `RATE_LIMITED`), IP는 HMAC(`ANALYZE_IP_SALT`) 해시만 저장. DB 장애 시 fail-open. 마이그레이션 `20261201090000_analyze_cache_rate_limit.sql`.
+  - 처리 순서: 토큰 확인 → 저장분 조회 → 캐시 조회 → 호출 한도 → 분석 → 캐시 저장(백그라운드) → 자동 저장 → 응답. 테스트 347개 통과(todo 2).
+  - **운영 반영 대기**: `ANALYZE_IP_SALT` secret → `supabase db push`(두 마이그레이션) → 함수 배포(CI 자동). 카카오·Supabase Auth 설정, 실기기 검증 미완.
   - 백엔드 미배포 상태면 실기기 앱은 구버전 서버(`result`만)도 1개짜리 `places`로 처리한다.
 
 ### POC 실기기 검증 결과 (2026-12-01)
@@ -133,9 +137,10 @@ places (
 │       └── theme/                ← tokens.ts (라이트·다크), useTheme.ts
 ├── supabase/
 │   ├── config.toml               ← [functions.analyze] verify_jwt = false
+│   ├── migrations/               ← 캐시·호출 제한(090000), posts·places·thumbnails(100000)
 │   └── functions/
 │       ├── analyze/              ← index.ts(진입점), handler.ts, README.md
-│       └── _shared/              ← platform, claude, places, maps, save·auth·posts·thumbnail·supabase(저장), types, collectors/{youtube,tiktok,instagram} (+ __tests__)
+│       └── _shared/              ← platform, claude, places, maps, save·auth·posts·thumbnail·supabase·deadline(저장), guard·store(캐시·호출 제한), types, collectors/{youtube,tiktok,instagram} (+ __tests__)
 └── tests/e2e/                    ← 공유 문구 → extractUrl → handleAnalyze 통합 테스트
 ```
 
@@ -143,13 +148,14 @@ places (
 - 공유 수신은 네이티브 코드 → **Expo Go 불가**, 개발 빌드(`npx expo run:*`) 필요. `expo-sharing`의 공유 수신은 문서상 실험적 기능 (대안: `expo-share-intent`).
 - iOS는 공유 시 메인 앱이 열리는 방식. Share Extension의 App Group 때문에 iOS 실기기는 Apple 개발자 계정이 필요할 가능성이 높다.
 - 로컬 백엔드(`127.0.0.1:54321`)는 폰·Android 에뮬레이터에서 안 보인다 → LAN IP 또는 `10.0.2.2`.
-- `analyze`는 비로그인 호출도 받는다 (구버전 앱 호환·미리보기). 베타 전에 로그인 필수 또는 호출 제한 필요.
+- `analyze`는 비로그인 호출도 받는다 (구버전 앱 호환·미리보기). IP 호출 제한은 있음. 베타 전에 로그인 필수·사용자 단위 한도(`rateLimitSubject`) 검토.
 - secret / service_role 키는 앱에 넣지 않는다.
 
 ## 미결정 사항
 - 가격 정책 확정 (ADR-021 가안)
 - 기존 main 처리와 병합 시점, 카카오 로그인·포트원 결제·어드민 재사용 여부 (ADR-022)
-- 베타 때 iOS 포함 여부, 베타 전 `analyze` 호출 제한·로그인 방식
+- 베타 때 iOS 포함 여부
+- 베타 전 사용자당 저장 게시물 수 상한
 - 캡션 분석 실패 영상 처리 (ADR-013), 한국 스토어 구독 수수료, 도메인
 - Instagram 수집을 HikerAPI로 계속할지 (약관 회색지대, 정식 출시 전 재판단. 무료 100회 이후 비용)
 - 응답의 deprecated `result` 제거 시점 (설치된 앱이 모두 `places`를 읽게 된 뒤)
