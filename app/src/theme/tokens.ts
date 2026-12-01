@@ -6,6 +6,7 @@
  *   - 코랄은 흰 글자와 대비가 부족하므로, 코랄로 채운 버튼·배지의 글자는 같은 계열의 진한 색(textOnAccent)을 쓴다.
  *   - 코랄을 글자색으로 쓸 때(링크, 토글)는 대비를 맞춘 accentText를 쓴다.
  * 무드: 깔끔하고 미니멀 (ADR-016)
+ * 연한 회색(chrome, surfaceMuted): 메뉴바·헤더·칩 등 보조 영역 (ADR-018). 코랄은 브랜드 포인트(버튼·배지)에만.
  *
  * 화면에서는 `useTheme()` / `useThemedStyles(makeStyles)` (theme/useTheme.ts)로 현재 모드의 색을 받는다.
  */
@@ -14,10 +15,14 @@ export type ColorScheme = 'light' | 'dark';
 
 const light = {
   // 배경/표면
-  background: '#F7F7F8',
+  background: '#FFFFFF',
   surface: '#FFFFFF',
-  surfaceMuted: '#F0F0F2',
+  surfaceMuted: '#F2F2F5', // 연한 회색: 칩, 입력창, 보조 영역
   border: '#E4E4E7',
+
+  // 크롬(메뉴바·헤더·탭바) — 연한 회색 (ADR-018)
+  chrome: '#F2F2F5',
+  chromeBorder: '#E6E6EA',
 
   // 텍스트
   textPrimary: '#18181B',
@@ -41,6 +46,9 @@ const dark = {
   surface: '#17181C',
   surfaceMuted: '#222329',
   border: '#2C2D33',
+
+  chrome: '#1A1B1F',
+  chromeBorder: '#2C2D33',
 
   textPrimary: '#F2F2F3',
   textSecondary: '#A8A8B0',

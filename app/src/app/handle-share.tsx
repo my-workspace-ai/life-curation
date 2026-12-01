@@ -242,12 +242,12 @@ const makeStyles = (c: Colors) =>
     fieldEmpty: { fontSize: fontSize.body, color: c.textTertiary },
     chips: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
     chip: {
-      backgroundColor: c.accentMuted,
+      backgroundColor: c.surfaceMuted,
       borderRadius: radius.pill,
       paddingHorizontal: spacing.md,
       paddingVertical: spacing.xs,
     },
-    chipText: { fontSize: fontSize.body, color: c.accentOnMuted },
+    chipText: { fontSize: fontSize.body, color: c.textPrimary },
     captionBox: {
       borderTopWidth: StyleSheet.hairlineWidth,
       borderTopColor: c.border,

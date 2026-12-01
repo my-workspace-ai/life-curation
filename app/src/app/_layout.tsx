@@ -19,7 +19,7 @@ export default function RootLayout() {
       <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
       <Stack
         screenOptions={{
-          headerStyle: { backgroundColor: colors.background },
+          headerStyle: { backgroundColor: colors.chrome },
           headerTintColor: colors.textPrimary,
           headerTitleStyle: { fontWeight: fontWeight.semibold, color: colors.textPrimary },
           headerShadowVisible: false,
