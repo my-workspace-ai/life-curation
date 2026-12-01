@@ -26,14 +26,16 @@
 | 3 | `ANALYZE_IP_SALT` secret → `supabase db push --linked` → `functions deploy analyze --no-verify-jwt` | 완료 |
 | 4 | 카카오 개발자 앱 (REST API 키, Redirect URI, Client Secret, 동의항목 닉네임·프로필만) | 완료 |
 | 5 | Supabase Auth Kakao 공급자 + Redirect URL `lifecuration://auth-callback` | 완료 |
-| 6 | 앱 재빌드 (Mac) | **진행 중 — 막힘** |
-| 7 | 실기기 확인 | 대기 |
+| 6 | 앱 재빌드 (Mac) | 완료 (2026-12-01, Release 빌드·실기기 설치) |
+| 7 | 실기기 확인 | **진행 중** |
 | 8 | (선택) GitHub Secrets `SUPABASE_ACCESS_TOKEN`·`SUPABASE_PROJECT_REF` → 병합 시 자동 배포 | 대기 |
 
-## 지금 막힌 곳 (6번)
-- `xcrun devicectl list devices`에서 iPhone 15 Pro(iOS 27.2.1) State가 **`unavailable`** → `npx expo run:ios --device`에 기기가 안 나옴.
-- 사용자가 `devicectl`의 Identifier(`da910aba-...`)를 `--device`에 넣었다가 실패함 → 그 값은 UDID가 아니다. 기기 이름이나 `xcrun xctrace list devices`의 UDID(`00008130-...`)를 쓴다.
-- 진단 순서: 케이블 직결·잠금 해제·신뢰 → Xcode Devices and Simulators(준비 작업 대기) → 개발자 모드 확인 → 재연결·Xcode 재시작·iPhone 재시동.
+## 6번에서 겪은 문제와 해결 (다음 재빌드 때 참고)
+- iPhone이 `unavailable`이던 원인은 USB에 연결되지 않은 상태였다. 케이블로 직접 연결하니 `available (paired)`가 됐다. `--device`에는 `devicectl`의 Identifier가 아니라 `xcrun xctrace list devices`의 UDID(`00008130-...`)를 사용한다.
+- 로컬 Mac 셸에 `LANG`이 비어 있으면 `prebuild`의 `pod install`이 `Encoding::CompatibilityError`로 실패한다 → 명령 앞에 `LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8`을 지정한다.
+- `prebuild --clean`은 `DEVELOPMENT_TEAM`을 지운다. 두 타깃 모두 Personal Team으로 다시 지정한다(`ios/`는 git 비추적).
+- Swift 6 오류가 `JavaScriptObject.swift`의 `withEncodedValue`에서도 나서 패치에 추가했다 (`app/patches/README.md`).
+- 클라우드 세션은 개인 계정에서 만들어져, 회사 계정으로 로그인한 로컬 CLI의 `claude --teleport`로는 찾을 수 없었다. 맥락은 이 문서로 넘긴다.
 
 ## 6번 이후 절차
 ```bash

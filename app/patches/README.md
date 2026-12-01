@@ -9,15 +9,18 @@
 |---|---|
 | 증상 | iOS 빌드에서 `expo-modules-jsi`의 `JavaScriptObject.swift`가 Swift 6 동시성 검사(Sendable) 오류로 컴파일되지 않음 |
 | 환경 | macOS 15(Sequoia) + Xcode 26.3 (Swift 6.2.4). macOS 15에서 설치 가능한 최신 Xcode라 올릴 수 없음 |
-| 원인 | `public struct JavaScriptObject: JavaScriptType, Sendable, ~Copyable`가 Sendable이 아닌 C++ 타입 `facebook.jsi.Object`(`pointee`)를 저장 프로퍼티로 가짐 |
-| 변경 | `Sendable` → `@unchecked Sendable` (한 줄). 같은 패키지의 `JavaScriptExecutor` 등도 이미 `@unchecked Sendable`을 쓴다 |
-| 영향 | Android 빌드·JS 코드에는 영향 없음 (Swift 소스만 바뀜). 런타임 동작 변화 없음 — 컴파일러 검사만 끈다 |
+| 원인 1 | `public struct JavaScriptObject: JavaScriptType, Sendable, ~Copyable`가 Sendable이 아닌 C++ 타입 `facebook.jsi.Object`(`pointee`)를 저장 프로퍼티로 가짐 |
+| 변경 1 | `Sendable` → `@unchecked Sendable` (한 줄). 같은 패키지의 `JavaScriptExecutor` 등도 이미 `@unchecked Sendable`을 쓴다 |
+| 원인 2 | `withEncodedValue`에서 포인터 `slot`을 `JavaScriptActor.assumeIsolated` 클로저가 캡처해 "sending 'slot' risks causing data races" 오류가 남 (Release 빌드에서 확인, 2026-12-01) |
+| 변경 2 | 클로저 밖에서 주소를 `UInt(bitPattern:)`으로 넘기고 안에서 포인터로 되살린다. 원본 주석대로 클로저는 같은 스레드에서 동기 실행된다 |
+| 영향 | Android 빌드·JS 코드에는 영향 없음 (Swift 소스만 바뀜). 런타임 동작 변화 없음. 컴파일러 검사만 피한다 |
 
 ### 다시 만드는 법
 ```bash
 cd app
 # node_modules/expo-modules-jsi/... 파일을 고친 뒤
-npx patch-package expo-modules-jsi
+# iOS 빌드가 남긴 캐시(.DerivedData 등)가 패치에 섞이지 않게 제외한다
+npx patch-package expo-modules-jsi --exclude '^package\.json$|apple/(\.DerivedData|Products|\.generated)/'
 ```
 
 ### 제거 조건 (하나라도 맞으면 패치와 이 항목을 지운다)
