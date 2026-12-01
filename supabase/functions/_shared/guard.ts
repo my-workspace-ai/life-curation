@@ -1,5 +1,6 @@
 // analyze 보호: 결과 캐시 + 호출 제한. 순수 로직 + 주입된 저장소(AnalyzeStore)만 쓴다 (Deno/Node 공용).
 // 실제 저장소 구현은 store.ts (PostgREST + service_role), 테이블은 supabase/migrations/.
+import type { AnalyzeEventRow } from "./events.ts";
 import type { PlatformInfo } from "./platform.ts";
 import { CLAUDE_MODEL, MAX_PLACES } from "./claude.ts";
 import { httpsUrlOrNull, safeDetail } from "./types.ts";
@@ -75,6 +76,8 @@ export interface AnalyzeStore {
    * @returns 0 = 허용, n(1부터) = 한도에 걸린 requests[n-1]
    */
   consumeQuota(requests: QuotaRequest[]): Promise<number>;
+  /** 요청 기록 한 행 추가 (_shared/events.ts). 없으면 기록하지 않는다 */
+  insertEvent?(row: AnalyzeEventRow): Promise<void>;
 }
 
 // ---------------------------------------------------------------- 캐시

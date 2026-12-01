@@ -31,5 +31,6 @@ export function claudeResponse(text: string): Response {
     role: "assistant",
     content: [{ type: "text", text }],
     stop_reason: "end_turn",
+    usage: { input_tokens: 1000, output_tokens: 200 },
   });
 }

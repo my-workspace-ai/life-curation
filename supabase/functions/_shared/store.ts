@@ -1,7 +1,8 @@
 // AnalyzeStore 실제 구현: Supabase PostgREST(/rest/v1)를 fetch로 직접 호출한다 (라이브러리 의존 없음 → 가짜 fetch로 테스트).
 // service_role 키는 Edge Function 안에서만 쓴다 (Supabase가 자동으로 넣어 주는 SUPABASE_SERVICE_ROLE_KEY). 앱에는 넣지 않는다.
-// 테이블·함수: supabase/migrations/20261201090000_analyze_cache_rate_limit.sql
+// 테이블·함수: supabase/migrations/20261201090000_analyze_cache_rate_limit.sql, 20261202090000_admin.sql(analyze_events)
 import type { AnalyzeStore, CacheEntry, QuotaRequest } from "./guard.ts";
+import type { AnalyzeEventRow } from "./events.ts";
 import type { FetchLike } from "./types.ts";
 import { redact } from "./types.ts";
 
@@ -100,5 +101,13 @@ export class PostgrestStore implements AnalyzeStore {
       throw new StoreError(`analyze_consume_quota 응답 형식 오류: ${redact(JSON.stringify(n))}`);
     }
     return n;
+  }
+
+  async insertEvent(row: AnalyzeEventRow): Promise<void> {
+    await this.call(`/analyze_events`, {
+      method: "POST",
+      headers: { Prefer: "return=minimal" },
+      body: JSON.stringify(row),
+    });
   }
 }

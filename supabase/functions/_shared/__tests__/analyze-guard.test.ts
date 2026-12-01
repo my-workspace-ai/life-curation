@@ -171,7 +171,7 @@ test("캐시 쓰기는 응답을 막지 않는다 (쓰기가 끝나지 않아도
   const res = await handleAnalyze(post("https://youtu.be/ggggggggggg"), d);
   assert.equal(res.status, 200);
   assert.equal(res.headers.get("x-analyze-cache"), "miss");
-  assert.equal(pending.length, 1, "쓰기는 background로 넘어감");
+  assert.equal(pending.length, 2, "캐시 쓰기와 요청 기록(analyze_events)이 background로 넘어감");
   release();
   await Promise.all(pending);
 });

@@ -44,6 +44,26 @@ export interface ClaudeDeps {
   apiKey: string | undefined;
   fetch: FetchLike;
   timeoutMs?: number;
+  /** 응답을 받으면 토큰 사용량을 알린다 (관리자 비용 추정용). 파싱이 실패해도 과금되므로 파싱 전에 부른다 */
+  onUsage?: (usage: ClaudeUsage) => void;
+}
+
+/** Messages API 응답의 usage 중 비용 추정에 쓰는 값 */
+export interface ClaudeUsage {
+  inputTokens: number;
+  outputTokens: number;
+}
+
+const tokenCount = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.floor(v) : 0);
+
+/** 응답 body.usage → 토큰 수. 캐시 읽기·쓰기 토큰도 입력으로 센다 (이 프로젝트는 프롬프트 캐시를 쓰지 않아 보통 0) */
+export function readUsage(body: unknown): ClaudeUsage {
+  const u = (body as { usage?: Record<string, unknown> } | null)?.usage;
+  if (!u || typeof u !== "object") return { inputTokens: 0, outputTokens: 0 };
+  return {
+    inputTokens: tokenCount(u.input_tokens) + tokenCount(u.cache_creation_input_tokens) + tokenCount(u.cache_read_input_tokens),
+    outputTokens: tokenCount(u.output_tokens),
+  };
 }
 
 /** 캡션 안의 <caption> / </caption> 태그를 이스케이프해 감싸는 태그를 깨지 못하게 한다 */
@@ -278,5 +298,6 @@ export async function extractPlaces(caption: string, deps: ClaudeDeps): Promise<
   } catch (e) {
     throw new AnalyzeError("LLM_FAILED", "Claude API 응답 JSON 파싱 실패", safeDetail(e, secrets));
   }
+  deps.onUsage?.(readUsage(body));
   return normalizePlaces(parseJsonFromText(extractResponseText(body)));
 }

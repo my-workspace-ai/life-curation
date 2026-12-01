@@ -127,6 +127,26 @@ npx expo run:ios --device <UDID> --configuration Release
 - My Page에서 게시물 삭제 → 목록에서 사라지고, 대시보드 Storage `thumbnails`에서도 파일이 지워지는지
 - 로그아웃 후 공유 → 분석은 되고 "카카오로 로그인하면 자동으로 저장돼요"
 
+## 6-2. 관리자 화면 (최고 관리자 지정)
+앱 "내 장소" 화면의 **관리자** 링크와 `/admin` 화면은 `user_profiles.role = 'super_admin'`인 회원에게만 보인다. 데이터는 `admin_*` 함수가 매번 역할을 검사해서 내준다.
+
+1. 마이그레이션을 적용한다. 함수 배포보다 먼저 한다.
+   ```bash
+   supabase db push --linked        # 20261202090000_admin.sql
+   ```
+2. 관리자로 쓸 계정으로 앱에서 카카오 로그인을 한 번 한다.
+3. 대시보드 → SQL Editor에서 그 계정을 최고 관리자로 지정한다.
+   ```sql
+   -- 이메일 또는 카카오 닉네임으로 계정 찾기
+   select id, email, raw_user_meta_data ->> 'name' as name, created_at from auth.users order by created_at desc;
+   update public.user_profiles set role = 'super_admin' where user_id = '<위에서 찾은 id>';
+   ```
+4. 앱에서 "내 장소" 화면을 다시 연다. 로그아웃 옆에 **관리자**가 보이면 된다.
+
+- 해제: `update public.user_profiles set role = 'user' where user_id = '<id>';`
+- 사용 현황·비용은 `analyze_events` 기록으로 계산한다. 기록은 이 마이그레이션과 함수를 배포한 뒤부터 쌓인다. URL·캡션·IP는 저장하지 않고 180일 뒤 지운다.
+- 비용 단가(환율 ₩1,400, Haiku 5.5 입력 $0.10·출력 $0.50 / 100만 토큰, HikerAPI 무료 100회)는 `app/src/lib/adminCost.ts`의 `COST_RATES`에 있다. HikerAPI 호출당 단가를 정하면 `hikerapiUsdPerCall`에 넣고 앱을 다시 빌드한다. 정하기 전에는 비용이 "₩—"로 나온다.
+
 ## 7. (선택) `redesign/expo-supabase`에 병합되면 자동 배포
 GitHub 저장소 → Settings → Secrets and variables → Actions 에 추가:
 - `SUPABASE_ACCESS_TOKEN`: Supabase 대시보드 → Account → Access Tokens에서 발급

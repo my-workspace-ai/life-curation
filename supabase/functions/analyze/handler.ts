@@ -16,6 +16,7 @@ import { AnalyzeError, DEFAULT_TIMEOUT_MS, ERROR_STATUS, charLength, safeDetail,
 import type { CollectedPost, ErrorCode, FetchLike, Place, Platform, PlaceResult } from "../_shared/types.ts";
 import { autoSave, findExisting, resolveUser } from "../_shared/save.ts";
 import type { SaveResult } from "../_shared/posts.ts";
+import { EventRecorder, recordEvent } from "../_shared/events.ts";
 
 export interface AnalyzeDeps {
   fetch: FetchLike;
@@ -127,17 +128,31 @@ export async function collectPost(info: PlatformInfo, deps: AnalyzeDeps, timeout
 }
 
 export async function handleAnalyze(req: Request, deps: AnalyzeDeps): Promise<Response> {
-  const log = deps.log ?? ((line: string) => console.log(line));
-  const now = deps.now ?? (() => new Date());
-  // 요청 전체 마감 40초 (앱 45초 안). 외부 호출 타임아웃 = min(단계 기본값, 남은 시간)
-  const deadline = createDeadline(() => now().getTime());
-
   if (req.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: CORS_HEADERS });
   }
+  const log = deps.log ?? ((line: string) => console.log(line));
+  const now = deps.now ?? (() => new Date());
+  // 요청 기록(관리자 사용 현황·비용 추정): 처리하며 채우고 응답 뒤 백그라운드로 쓴다 (_shared/events.ts)
+  const ev = new EventRecorder(() => now().getTime());
+  const res = await runAnalyze(req, deps, log, now, ev);
+  recordEvent(deps.store ?? null, ev, deps.background ?? defaultBackground(log), log);
+  return res;
+}
+
+async function runAnalyze(
+  req: Request,
+  deps: AnalyzeDeps,
+  log: (line: string) => void,
+  now: () => Date,
+  ev: EventRecorder,
+): Promise<Response> {
+  // 요청 전체 마감 40초 (앱 45초 안). 외부 호출 타임아웃 = min(단계 기본값, 남은 시간)
+  const deadline = createDeadline(() => now().getTime());
 
   let platform: Platform | null = null;
   const fail = (code: ErrorCode, message: string, detail?: string, headers?: Record<string, string>): Response => {
+    ev.outcome = code;
     // detail(외부 응답 본문·예외 메시지)은 로그에만. 응답 error.message에는 싣지 않는다.
     const detailPart = detail ? ` detail=${JSON.stringify(detail)}` : "";
     log(`[analyze] error=${code} message=${oneLine(message)}${detailPart}`);
@@ -169,6 +184,7 @@ export async function handleAnalyze(req: Request, deps: AnalyzeDeps): Promise<Re
     return fail("UNSUPPORTED_URL", "YouTube·TikTok·Instagram 영상 URL만 지원합니다");
   }
   platform = info.platform;
+  ev.platform = info.platform;
   log(`[analyze] platform=${info.platform} url=${info.url}`);
 
   // 2-1. 로그인 사용자 판별 + 이미 저장한 게시물이면 외부 호출 없이 그대로 (_shared/save.ts)
@@ -182,10 +198,14 @@ export async function handleAnalyze(req: Request, deps: AnalyzeDeps): Promise<Re
   });
   if (user.status === "invalid") return fail("AUTH_INVALID", "로그인 세션이 만료되었거나 올바르지 않습니다", user.detail);
   const session = user.status === "user" ? user.session : null;
+  ev.userId = session?.userId ?? null;
   // 같은 게시물 판별 키: 캐시와 저장이 같은 키를 쓴다 (shorts/ID 와 youtu.be/ID 가 같은 게시물)
   const key = cacheKey(info);
   const existing = session ? await findExisting(session, key) : null;
   if (existing) {
+    ev.cache = "saved";
+    ev.outcome = "ok";
+    ev.placesCount = existing.places.length;
     return json(
       { ok: true, platform: info.platform, sourceUrl: info.url, ...existing, result: legacyResult(existing.places) },
       200,
@@ -197,12 +217,14 @@ export async function handleAnalyze(req: Request, deps: AnalyzeDeps): Promise<Re
   const store = deps.store ?? null;
   let outcome: Analysis | null = null;
   let cacheStatus: CacheStatus = store ? "miss" : "off";
+  ev.cache = cacheStatus;
   if (store) {
     const cached = await readCache(store, key, now(), log);
     if (cached) {
       try {
         outcome = { data: cached, places: withMapLinks(cached.places) };
         cacheStatus = "hit";
+        ev.cache = "hit";
         log(`[analyze] cache=hit key=${key} places=${cached.places.length}`);
       } catch (e) {
         // 캐시 행이 지도 링크 생성 중 예외를 내면 미스로 보고 새로 분석한다 (덮어써짐)
@@ -217,7 +239,7 @@ export async function handleAnalyze(req: Request, deps: AnalyzeDeps): Promise<Re
 
   // 3~6. 새로 분석 (캡션 수집 → Claude → 위치 태그 → 지도 링크). 7. 성공만 캐시 (장소 0개도 성공, 실패는 일시적일 수 있어 캐시 안 함)
   if (!outcome) {
-    const fresh = await analyzeFresh(info, deps, log, fail, deadline);
+    const fresh = await analyzeFresh(info, deps, log, fail, deadline, ev);
     if (fresh instanceof Response) return fresh;
     outcome = fresh;
     // 캐시 쓰기는 응답을 막지 않는다 (실패해도 로그만)
@@ -231,6 +253,8 @@ export async function handleAnalyze(req: Request, deps: AnalyzeDeps): Promise<Re
   });
 
   // 9. 응답
+  ev.outcome = "ok";
+  ev.placesCount = outcome.places.length;
   return success(info, outcome.data, cacheStatus, outcome.places, { saved, thumbnailUrl });
 }
 
@@ -247,11 +271,15 @@ async function analyzeFresh(
   log: (line: string) => void,
   fail: (code: ErrorCode, message: string, detail?: string) => Response,
   deadline: Deadline,
+  ev: EventRecorder,
 ): Promise<Analysis | Response> {
   // 3. 캡션 수집: Claude 몫 최소 CLAUDE_RESERVE_MS(8초)는 남긴다 → 타임아웃 = min(수집 기본값, 남은 시간 - 8초)
   const collectMs = deadline.budget(collectorTimeoutMs(info.platform), CLAUDE_RESERVE_MS);
   if (collectMs === null) return fail("CAPTION_FETCH_FAILED", "처리 시간이 부족해 캡션을 가져오지 못했습니다");
   let post: CollectedPost;
+  // 비용 근거: 키가 있으면 수집기가 외부 API를 한 번 부른다 (HikerAPI media/by/code 1회, YouTube videos.list 1 unit)
+  if (info.platform === "instagram" && deps.hikerapiKey) ev.hikerapiCalls += 1;
+  if (info.platform === "youtube" && deps.youtubeApiKey) ev.youtubeUnits += 1;
   try {
     post = await collectPost(info, deps, collectMs);
   } catch (e) {
@@ -266,7 +294,15 @@ async function analyzeFresh(
   try {
     const claudeMs = deadline.budget(CLAUDE_TIMEOUT_MS);
     if (claudeMs === null) return fail("LLM_FAILED", "처리 시간이 부족해 캡션을 분석하지 못했습니다");
-    extracted = await extractPlaces(caption, { apiKey: deps.anthropicApiKey, fetch: deps.fetch, timeoutMs: claudeMs });
+    extracted = await extractPlaces(caption, {
+      apiKey: deps.anthropicApiKey,
+      fetch: deps.fetch,
+      timeoutMs: claudeMs,
+      onUsage: (u) => {
+        ev.claudeInputTokens += u.inputTokens;
+        ev.claudeOutputTokens += u.outputTokens;
+      },
+    });
   } catch (e) {
     if (e instanceof AnalyzeError) return fail("LLM_FAILED", e.message, e.detail);
     return fail("LLM_FAILED", "Claude 처리 중 오류", safeDetail(e, [deps.anthropicApiKey]));

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { router } from 'expo-router';
 import { ActivityIndicator, Alert, FlatList, Linking, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
 
 import { Button } from '@/components/Button';
@@ -9,6 +10,7 @@ import { PlaceCard } from '@/components/PlaceCard';
 import { PlatformBadge } from '@/components/PlatformBadge';
 import { Thumbnail } from '@/components/Thumbnail';
 import { PLATFORM_LABEL } from '@/lib/analyzeClient';
+import { useIsSuperAdmin } from '@/lib/admin';
 import { displayNameOf, signInWithKakao, signOut, useSession } from '@/lib/auth';
 import { formatSavedDate, POSTS_SELECT, THUMBNAIL_BUCKET, toSavedPosts, type SavedPost } from '@/lib/myPosts';
 import { SUPABASE_URL, supabase } from '@/lib/supabase';
@@ -21,6 +23,8 @@ import { useTheme, useThemedStyles } from '@/theme/useTheme';
  */
 export default function MyPage() {
   const session = useSession();
+  // 최고 관리자에게만 "관리자" 링크를 보인다 (데이터 권한은 DB 함수가 따로 검사)
+  const isAdmin = useIsSuperAdmin(session);
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
 
@@ -42,7 +46,7 @@ export default function MyPage() {
       </View>
     );
   }
-  return session ? <SavedList userLabel={displayNameOf(session)} userId={session.user.id} /> : <LoginPanel />;
+  return session ? <SavedList userLabel={displayNameOf(session)} userId={session.user.id} isAdmin={isAdmin === true} /> : <LoginPanel />;
 }
 
 function LoginPanel() {
@@ -79,7 +83,7 @@ function LoginPanel() {
   );
 }
 
-function SavedList({ userLabel, userId }: { userLabel: string; userId: string }) {
+function SavedList({ userLabel, userId, isAdmin }: { userLabel: string; userId: string; isAdmin: boolean }) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const [posts, setPosts] = useState<SavedPost[] | null>(null);
@@ -153,9 +157,16 @@ function SavedList({ userLabel, userId }: { userLabel: string; userId: string })
           {userLabel}
         </Text>
       </View>
-      <Pressable accessibilityRole="button" accessibilityLabel="로그아웃" onPress={onSignOut} hitSlop={spacing.sm} style={styles.linkButton}>
-        <Text style={styles.link}>로그아웃</Text>
-      </Pressable>
+      <View style={styles.headerLinks}>
+        {isAdmin ? (
+          <Pressable accessibilityRole="button" accessibilityLabel="관리자 화면" onPress={() => router.push('/admin')} hitSlop={spacing.sm} style={styles.linkButton}>
+            <Text style={styles.link}>관리자</Text>
+          </Pressable>
+        ) : null}
+        <Pressable accessibilityRole="button" accessibilityLabel="로그아웃" onPress={onSignOut} hitSlop={spacing.sm} style={styles.linkButton}>
+          <Text style={styles.link}>로그아웃</Text>
+        </Pressable>
+      </View>
     </View>
   );
 
@@ -276,6 +287,7 @@ const makeStyles = (c: Colors) =>
     },
     metaLabel: { fontSize: fontSize.caption, color: c.textTertiary },
     userName: { fontSize: fontSize.bodyLarge, fontWeight: fontWeight.semibold, color: c.textPrimary },
+    headerLinks: { flexDirection: 'row', alignItems: 'center', gap: spacing.lg },
     linkButton: { paddingVertical: spacing.xs },
     link: { fontSize: fontSize.body, fontWeight: fontWeight.medium, color: c.accentText },
     sourceRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
