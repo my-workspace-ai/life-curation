@@ -231,3 +231,17 @@ test("여러 장소 응답이 앱까지 순서대로", async () => {
   assert.equal(out.ok, true);
   if (out.ok) assert.deepEqual(out.places.map((p) => p.place_name), ["A", "B"]);
 });
+
+test("성공 응답의 caption·platform 형식이 어긋나면: caption 은 빈 문자열, platform 은 INVALID_RESPONSE", async () => {
+  globalThis.fetch = (async () => json({ ok: true, platform: "tiktok", sourceUrl: 1, caption: { x: 1 }, places: [] })) as typeof fetch;
+  const out = await client.analyze("https://vt.tiktok.com/ZSkR8aBcD/");
+  assert.equal(out.ok, true);
+  if (out.ok) {
+    assert.equal(out.caption, "");
+    assert.equal(out.sourceUrl, "");
+  }
+  globalThis.fetch = (async () => json({ ok: true, platform: "naver", caption: "c", places: [] })) as typeof fetch;
+  const bad = await client.analyze("https://vt.tiktok.com/ZSkR8aBcD/");
+  assert.equal(bad.ok, false);
+  if (!bad.ok) assert.equal(bad.error.code, "INVALID_RESPONSE");
+});

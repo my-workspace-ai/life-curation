@@ -38,6 +38,10 @@ test("parseJsonFromText: 균형 잡힌 중괄호 스캔 (뒤 설명문의 중괄
   assert.deepEqual(parseJsonFromText('{"a":"}{ \\" }"} 뒤 }'), { a: '}{ " }' });
   assert.deepEqual(parseJsonFromText('예시 {틀린 것} 다음이 답: {"a":2}'), { a: 2 });
   assert.deepEqual(parseJsonFromText('[{"a":3}]'), [{ a: 3 }]);
+  // 잡담 속 객체 아닌 JSON("[1]")은 건너뛰고 뒤의 결과 객체를 쓴다. 그것뿐이면 그거라도
+  assert.deepEqual(parseJsonFromText('참고 [1] 기준.\n{"places":[]}'), { places: [] });
+  assert.deepEqual(parseJsonFromText('[1, 2]'), [1, 2]);
+  assert.deepEqual(parseJsonFromText('[]'), []);
   assert.deepEqual(parseJsonFromText('[참고] 결과: {"places":[{"a":4}]}'), { places: [{ a: 4 }] });
   assert.deepEqual(parseJsonFromText('{"places":[{"a":1},{"b":[2,{"c":3}]}]}'), { places: [{ a: 1 }, { b: [2, { c: 3 }] }] });
 });
@@ -70,6 +74,11 @@ test("normalizePlaceResult: 스키마 정규화", () => {
     assert.equal(normalizePlaceResult({ place_name: v }).place_name, null, v);
   }
   assert.equal(normalizePlaceResult({ place_name: "없음식당" }).place_name, "없음식당");
+  // 짝 없는 서로게이트 → U+FFFD (encodeURIComponent 가 던지지 않게)
+  const broken = normalizePlaceResult({ place_name: "\ud83d카페", address: "부산\udc00" });
+  assert.equal(broken.place_name, "\ufffd카페");
+  assert.equal(broken.address, "부산\ufffd");
+  assert.equal(normalizePlaceResult({ place_name: "🍝카페" }).place_name, "🍝카페");
   assert.throws(() => normalizePlaceResult([1]), isLlmFail);
   assert.throws(() => normalizePlaceResult(null), isLlmFail);
 });

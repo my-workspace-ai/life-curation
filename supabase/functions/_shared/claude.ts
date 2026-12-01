@@ -98,6 +98,12 @@ function balancedAt(t: string, start: number): string | null {
   return null;
 }
 
+/** 결과로 쓸 만한 JSON: 객체이거나, 객체 원소가 있는 배열이거나, 빈 배열 */
+function isResultShaped(v: unknown): boolean {
+  if (Array.isArray(v)) return v.length === 0 || v.some((x) => x !== null && typeof x === "object" && !Array.isArray(x));
+  return v !== null && typeof v === "object";
+}
+
 /** from 이후 첫 '{' 또는 '[' 위치. 없으면 -1 */
 function nextOpen(t: string, from: number): number {
   const a = t.indexOf("{", from);
@@ -114,17 +120,23 @@ export function parseJsonFromText(text: string): unknown {
     throw new AnalyzeError("LLM_FAILED", "Claude 응답에서 JSON을 찾지 못함", redact(text));
   }
   let lastError: unknown = null;
+  // 객체가 아닌 JSON(예: 잡담 속 "[1]")은 결과로 쓰지 않고 다음 후보를 찾는다. 끝까지 없으면 그것이라도 돌려준다
+  let fallback: { value: unknown } | null = null;
   while (start >= 0) {
     const candidate = balancedAt(text, start);
     if (candidate === null) break; // 닫히지 않음 (max_tokens로 잘림 등) → 안쪽 객체를 결과로 오인하지 않게 중단
+    let next = start + 1; // 실패한 후보(예: "[참고]", "{가게명}") 안쪽부터 다시 찾는다
     try {
-      return JSON.parse(candidate);
+      const value = JSON.parse(candidate);
+      if (isResultShaped(value)) return value;
+      fallback ??= { value };
+      next = start + candidate.length; // 파싱은 됐지만 결과 모양이 아님 → 그 뒤부터
     } catch (e) {
       lastError = e;
-      // 파싱 실패한 후보(예: "[참고]", "{가게명}") 안쪽부터 다시 찾는다 → 바깥 잡담 괄호 속 JSON도 찾음
-      start = nextOpen(text, start + 1);
     }
+    start = nextOpen(text, next);
   }
+  if (fallback) return fallback.value;
   throw new AnalyzeError(
     "LLM_FAILED",
     "Claude 응답 JSON 파싱 실패",
@@ -153,11 +165,16 @@ const NULLISH = new Set([
   "?",
 ]);
 
+/** 짝 없는 서로게이트(모델 출력 깨짐) → U+FFFD. encodeURIComponent·DB 저장이 실패하지 않게 */
+export function wellFormed(s: string): string {
+  return s.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD");
+}
+
 function toNullableString(v: unknown): string | null {
   if (v === null || v === undefined) return null;
   if (typeof v === "number" || typeof v === "boolean") return String(v);
   if (typeof v !== "string") return null;
-  const s = v.trim();
+  const s = wellFormed(v).trim();
   if (s === "" || NULLISH.has(s.replace(/\s+/g, "").toLowerCase())) return null;
   return s;
 }

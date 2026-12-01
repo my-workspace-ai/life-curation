@@ -13,7 +13,7 @@ import {
   type Place,
 } from '@/lib/analyzeClient';
 import { extractUrlFromPayloads } from '@/lib/extractUrl';
-import { fontSize, fontWeight, lineHeight, radius, spacing, type Colors } from '@/theme/tokens';
+import { fontSize, fontWeight, lineHeight, radius, size, spacing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
 /**
@@ -168,10 +168,6 @@ function ResultList({ data }: { data: AnalyzeSuccess }) {
     </View>
   );
 }
-
-/** 썸네일 크기: 쇼츠·릴스 비율(9:16)에 가까운 세로형 */
-const THUMB_WIDTH = 72;
-const THUMB_HEIGHT = 96;
 
 function SourceCard({ data }: { data: AnalyzeSuccess }) {
   const styles = useThemedStyles(makeStyles);
@@ -369,8 +365,8 @@ const makeStyles = (c: Colors) =>
     placeHeader: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
     placeName: { flexShrink: 1, fontSize: fontSize.title, lineHeight: lineHeight.title, fontWeight: fontWeight.bold, color: c.textPrimary },
     indexBadge: {
-      width: 24,
-      height: 24,
+      width: size.indexBadge,
+      height: size.indexBadge,
       borderRadius: radius.pill,
       backgroundColor: c.accentMuted,
       alignItems: 'center',
@@ -379,7 +375,7 @@ const makeStyles = (c: Colors) =>
     indexText: { fontSize: fontSize.caption, fontWeight: fontWeight.bold, color: c.accentOnMuted },
     sourceRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
     sourceInfo: { flex: 1, gap: spacing.sm },
-    thumb: { width: THUMB_WIDTH, height: THUMB_HEIGHT, borderRadius: radius.md, backgroundColor: c.surfaceMuted },
+    thumb: { width: size.thumbWidth, height: size.thumbHeight, borderRadius: radius.md, backgroundColor: c.surfaceMuted },
     field: { gap: spacing.xs },
     fieldLabel: { fontSize: fontSize.caption, fontWeight: fontWeight.semibold, color: c.textTertiary },
     fieldValue: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textPrimary },

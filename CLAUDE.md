@@ -22,7 +22,7 @@
 - **디벨롭 진행 중** (사용자 합의 순서): ① 여러 장소 추출 ✅ → ② 지도 연동 ✅ → ③ 결과 화면 개선(썸네일) ✅ → ④ 저장 + My Page(로그인 방식 결정 후).
   - ① `analyze` 응답에 `places[]`(0~10개, 좌표 `lat`/`lng` 포함). `result`는 구버전 앱 호환용 deprecated(`places[0]`). Instagram 위치 태그는 이름이 맞는 장소에만 주소·좌표 적용. 결과 화면은 장소별 카드.
   - ② 장소마다 `naver_map_url`·`kakao_map_url`(웹 링크, 백엔드 `_shared/maps.ts`에서 조립, 유료 API 없음). 좌표 있으면 카카오 핀·네이버 좌표 중심. 결과 카드에 "네이버 지도"·"카카오맵" 버튼.
-  - ③ 응답에 `thumbnailUrl`(YouTube snippet 최대 크기 / Instagram HikerAPI `thumbnail_url` / TikTok oEmbed). 결과 화면 = 게시물 요약 카드(썸네일·플랫폼·장소 수·캡션) + 번호 붙은 장소 카드. 썸네일 로드 실패 시 숨김. 테스트 174개 통과.
+  - ③ 응답에 `thumbnailUrl`(YouTube snippet 최대 크기 / Instagram HikerAPI `thumbnail_url` / TikTok oEmbed). 결과 화면 = 게시물 요약 카드(썸네일·플랫폼·장소 수·캡션) + 번호 붙은 장소 카드. 썸네일 로드 실패 시 숨김. 테스트 174개 통과. QA 지적(서로게이트, 동네 태그 매칭, 잡담 속 배열 등) 반영 후 195개.
   - 썸네일은 플랫폼 CDN 주소라 만료될 수 있다 (Instagram·TikTok 서명 URL) → ④ 저장 때 Supabase Storage 복사 여부 결정 필요.
   - 백엔드 미배포 상태면 실기기 앱은 구버전 서버(`result`만)도 1개짜리 `places`로 처리한다.
 

@@ -82,6 +82,15 @@ export const spacing = {
   xxl: 32,
 } as const;
 
+/** 고정 크기 (화면 요소) */
+export const size = {
+  /** 결과 화면 게시물 썸네일: 쇼츠·릴스 비율(9:16)에 가까운 세로형 */
+  thumbWidth: 72,
+  thumbHeight: 96,
+  /** 장소 번호 배지 지름 */
+  indexBadge: 24,
+} as const;
+
 export const radius = {
   sm: 6,
   md: 10,
@@ -109,5 +118,5 @@ export const lineHeight = {
   title: 30,
 } as const;
 
-export const tokens = { palettes, getColors, spacing, radius, fontSize, fontWeight, lineHeight };
+export const tokens = { palettes, getColors, spacing, size, radius, fontSize, fontWeight, lineHeight };
 export default tokens;

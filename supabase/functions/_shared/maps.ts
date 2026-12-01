@@ -14,7 +14,12 @@ const NAVER_ZOOM = 17;
  */
 export function regionOf(address: string | null, placeName: string): string {
   if (!address) return "";
-  const tokens = address.trim().split(/\s+/).filter(Boolean).slice(0, 2);
+  const tokens = address
+    .trim()
+    .split(/\s+/)
+    .map((t) => t.replace(/^[,.]+|[,.]+$/g, "")) // "Seongdong-gu," → "Seongdong-gu"
+    .filter((t) => t !== "" && !/^\d{5}$/.test(t)) // 우편번호(5자리) 제외
+    .slice(0, 2);
   return tokens.filter((t) => !placeName.includes(t)).join(" ");
 }
 

@@ -9,6 +9,8 @@ test("regionOf: 주소 앞 두 덩어리, 장소명에 이미 있는 덩어리�
   assert.equal(regionOf("부산 기장", "기장 카페"), "부산");
   assert.equal(regionOf("  서울  ", "A"), "서울");
   assert.equal(regionOf(null, "A"), "");
+  assert.equal(regionOf("04779 서울 성동구", "A"), "서울 성동구");
+  assert.equal(regionOf("Seongsu-dong, Seongdong-gu, Seoul", "A"), "Seongsu-dong Seongdong-gu");
 });
 
 test("mapQuery: 장소명 + 지역", () => {

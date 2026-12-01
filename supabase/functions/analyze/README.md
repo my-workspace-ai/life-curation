@@ -100,7 +100,10 @@ curl -i -X POST "$SUPABASE_URL/functions/v1/analyze" \
 ## 5. 테스트 (Deno 없이 Node 22로)
 
 ```bash
-node --experimental-strip-types --no-warnings --test tests/e2e/*.test.ts 'supabase/functions/_shared/__tests__/*.test.ts'
+node --experimental-strip-types --no-warnings --test \
+  'supabase/functions/_shared/__tests__/*.test.ts' \
+  'app/src/lib/__tests__/*.test.ts' \
+  'tests/e2e/*.test.ts'
 ```
 
 ## 참고

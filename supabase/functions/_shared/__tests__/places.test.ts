@@ -19,6 +19,9 @@ test("nameMatchScore: 동일 2 / 포함 1 / 한 글자 포함·불일치 0", () 
   assert.equal(nameMatchScore("집", "해운대 암소갈비집"), 0);
   assert.equal(nameMatchScore("기장 카페", "해운대 암소갈비집"), 0);
   assert.equal(nameMatchScore("!!", "??"), 0);
+  // 장소명이 태그를 포함하는 방향(동네·도시 태그)은 불일치
+  assert.equal(nameMatchScore("성수동 감자탕", "성수동"), 0);
+  assert.equal(nameMatchScore("서울숲 카페", "서울"), 0);
 });
 
 test("attachLocation: 위치 태그 없음 → 모든 장소 lat/lng null, 나머지 그대로", () => {

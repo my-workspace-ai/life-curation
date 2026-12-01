@@ -141,7 +141,13 @@ export async function handleAnalyze(req: Request, deps: AnalyzeDeps): Promise<Re
     return fail("LLM_FAILED", "Claude 처리 중 오류", safeDetail(e, [deps.anthropicApiKey]));
   }
   // 5. 위치 태그(Instagram) → 이름이 맞는 장소에 주소·좌표, 6. 장소마다 지도 링크
-  const places = withMapLinks(attachLocation(extracted, post.location));
+  let places: Place[];
+  try {
+    places = withMapLinks(attachLocation(extracted, post.location));
+  } catch (e) {
+    // 정규화 단계에서 막지만, 예상 못 한 예외도 계약 밖 500 대신 LLM_FAILED 로
+    return fail("LLM_FAILED", "장소 정리 중 오류", safeDetail(e));
+  }
   log(`[analyze] places=${JSON.stringify(places)}`);
 
   return json(

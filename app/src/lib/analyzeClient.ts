@@ -153,6 +153,25 @@ function toPlace(raw: unknown): Place | null {
   };
 }
 
+function isPlatform(v: unknown): v is Platform {
+  return v === 'youtube' || v === 'tiktok' || v === 'instagram';
+}
+
+/** 성공 응답의 각 필드를 화면이 믿고 쓸 수 있게 정규화 (형식이 어긋난 값은 빈 값으로) */
+function normalizeSuccess(json: AnalyzeSuccess): AnalyzeSuccess | ClientFailure {
+  const raw = json as unknown as Record<string, unknown>;
+  if (!isPlatform(raw.platform)) {
+    return clientFailure('INVALID_RESPONSE', '예상하지 못한 응답 형식이에요 (platform).');
+  }
+  return {
+    ...json,
+    sourceUrl: typeof raw.sourceUrl === 'string' ? raw.sourceUrl : '',
+    caption: typeof raw.caption === 'string' ? raw.caption : '',
+    thumbnailUrl: safeHttpsUrl(raw.thumbnailUrl),
+    places: placesOf(raw),
+  };
+}
+
 /**
  * 성공 응답의 장소 목록. places 가 있으면 그것을, 없으면(구버전 서버) result 를 1개짜리 목록으로.
  * 이름 없는 항목은 뺀다 → 화면은 places.length === 0 이면 "장소 없음".
@@ -195,7 +214,7 @@ export async function analyze(url: string): Promise<AnalyzeOutcome> {
       // JSON 이 아님 (게이트웨이 HTML 등) → 아래에서 처리
     }
     if (isAnalyzeResponse(json)) {
-      return json.ok ? { ...json, thumbnailUrl: safeHttpsUrl(json.thumbnailUrl), places: placesOf(json) } : json;
+      return json.ok ? normalizeSuccess(json) : json;
     }
 
     if (res.status === 401 || res.status === 403) {

@@ -5,14 +5,17 @@ import type { LocatedPlace, PlaceResult, TaggedLocation } from "./types.ts";
 /** 이름이 "맞다"고 볼 최소 길이 (한 글자 포함 관계로 엉뚱한 장소에 붙지 않게) */
 const MIN_CONTAIN_LEN = 2;
 
-/** 0: 불일치, 2: 정규화 이름 동일, 1: 한쪽이 다른 쪽을 포함 (짧은 쪽이 2자 이상) */
-export function nameMatchScore(a: string, b: string): number {
-  const ka = nameKey(a);
-  const kb = nameKey(b);
-  if (!ka || !kb) return 0;
-  if (ka === kb) return 2;
-  const [short, long] = ka.length <= kb.length ? [ka, kb] : [kb, ka];
-  return short.length >= MIN_CONTAIN_LEN && long.includes(short) ? 1 : 0;
+/**
+ * 장소명(placeName)과 위치 태그 이름(tagName)의 일치 점수.
+ * 2: 정규화 이름 동일 / 1: 태그 이름이 장소명을 포함 ("해운대 암소갈비집 본점" ⊇ "암소갈비집", 장소명 2자 이상) / 0: 불일치.
+ * 반대 방향(장소명이 태그 이름을 포함: "성수동 감자탕" ⊇ 태그 "성수동")은 태그가 동네·도시 단위인 경우가 많아 불일치로 본다.
+ */
+export function nameMatchScore(placeName: string, tagName: string): number {
+  const kp = nameKey(placeName);
+  const kt = nameKey(tagName);
+  if (!kp || !kt) return 0;
+  if (kp === kt) return 2;
+  return kp.length >= MIN_CONTAIN_LEN && kt.includes(kp) ? 1 : 0;
 }
 
 /** 위치 태그의 주소 문자열: address 우선, 없으면 city. 둘 다 없으면 null */
