@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { router, useFocusEffect } from 'expo-router';
-import { ActivityIndicator, Alert, FlatList, Linking, Pressable, RefreshControl, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, Linking, Pressable, RefreshControl, StyleSheet, Text, TextInput, View } from 'react-native';
+import Animated from 'react-native-reanimated';
 
 import { Button } from '@/components/Button';
 import { Caption } from '@/components/Caption';
 import { FilterChips } from '@/components/FilterChips';
 import { KakaoLoginButton } from '@/components/KakaoLoginButton';
 import { Message } from '@/components/Message';
+import { AnimatedCard, cardLayout } from '@/components/Motion';
 import { PlaceCard } from '@/components/PlaceCard';
 import { PlatformBadge } from '@/components/PlatformBadge';
 import { Thumbnail } from '@/components/Thumbnail';
@@ -158,10 +160,13 @@ function SavedList({ userLabel, userId, isAdmin }: { userLabel: string; userId: 
         style: 'destructive',
         onPress: async () => {
           if (!supabase) return;
+          // 목록에서 먼저 빼서 카드가 바로 사라지게 한다. 실패하면 서버 상태로 되돌린다
+          setPosts((prev) => (prev ? prev.filter((p) => p.id !== post.id) : prev));
           const { error: e } = await supabase.from('posts').delete().eq('id', post.id);
           if (e) {
             console.log(`[my] delete error=${e.message}`);
             Alert.alert('삭제하지 못했어요', e.message);
+            await load();
             return;
           }
           if (post.thumbnailPath) {
@@ -169,7 +174,6 @@ function SavedList({ userLabel, userId, isAdmin }: { userLabel: string; userId: 
             const { error: se } = await supabase.storage.from(THUMBNAIL_BUCKET).remove([post.thumbnailPath]);
             if (se) console.log(`[my] thumbnail remove error=${se.message}`);
           }
-          setPosts((prev) => (prev ? prev.filter((p) => p.id !== post.id) : prev));
         },
       },
     ]);
@@ -234,15 +238,19 @@ function SavedList({ userLabel, userId, isAdmin }: { userLabel: string; userId: 
   );
 
   return (
-    <FlatList
+    <Animated.FlatList
       style={styles.flex}
+      // 삭제·필터로 카드가 빠지면 남은 카드가 스프링으로 자리를 메운다
+      itemLayoutAnimation={cardLayout}
       contentContainerStyle={styles.listContent}
       data={visible}
       keyExtractor={(p) => p.id}
       keyboardShouldPersistTaps="handled"
       keyboardDismissMode="on-drag"
       renderItem={({ item }) => (
-        <PostCard post={item} onOpen={() => openPost(item)} onAddPlace={() => openPost(item, true)} onDelete={() => onDelete(item)} />
+        <AnimatedCard>
+          <PostCard post={item} onOpen={() => openPost(item)} onAddPlace={() => openPost(item, true)} onDelete={() => onDelete(item)} />
+        </AnimatedCard>
       )}
       ListHeaderComponent={
         <View style={styles.listHeader}>

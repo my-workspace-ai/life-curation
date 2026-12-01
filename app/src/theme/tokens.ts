@@ -115,6 +115,8 @@ export const size = {
   skeletonLine: 12,
   /** 분석 대기 단계 표시 점 지름 */
   stepDot: 8,
+  /** 수정 직후 카드 강조 테두리 두께 */
+  highlightBorder: 2,
 } as const;
 
 export const radius = {
@@ -144,6 +146,25 @@ export const timing = {
   analyzeStepMs: 2500,
 } as const;
 
+/**
+ * 카드 추가·삭제·수정 애니메이션 (components/Motion.tsx).
+ * iOS '동작 줄이기' 설정을 사용하면 Reanimated 가 애니메이션을 건너뛴다.
+ */
+export const motion = {
+  /** 카드가 나타날 때 (ms) */
+  enterMs: 260,
+  /** 카드가 사라질 때 (ms). 짧게 사라지고 남은 카드가 스프링으로 메운다 */
+  exitMs: 180,
+  /** 나타날 때 아래에서 올라오는 거리 (pt) */
+  enterOffset: 12,
+  /** 사라질 때 줄어드는 비율 */
+  exitScale: 0.94,
+  /** 수정 직후 카드 강조가 사라지는 시간 (ms) */
+  highlightMs: 900,
+  /** 남은 카드가 자리를 옮길 때의 스프링 (살짝 감속, 튕김 없음) */
+  spring: { damping: 22, stiffness: 220, mass: 1 },
+} as const;
+
 export const fontWeight = {
   regular: '400',
   medium: '500',
@@ -157,5 +178,5 @@ export const lineHeight = {
   display: 36,
 } as const;
 
-export const tokens = { palettes, getColors, spacing, size, radius, fontSize, fontWeight, lineHeight, skeletonWidth, timing };
+export const tokens = { palettes, getColors, spacing, size, radius, fontSize, fontWeight, lineHeight, skeletonWidth, timing, motion };
 export default tokens;

@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { ActivityIndicator, Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { LayoutAnimationConfig } from 'react-native-reanimated';
 
 import { Button } from '@/components/Button';
 import { Message } from '@/components/Message';
+import { AnimatedCard, AnimatedLayout, HighlightFrame } from '@/components/Motion';
 import { PlaceCard } from '@/components/PlaceCard';
 import { PlaceEditorSheet, type SubmitError } from '@/components/PlaceEditorSheet';
 import { PlatformBadge } from '@/components/PlatformBadge';
@@ -39,6 +41,8 @@ export default function PostScreen() {
   const [editor, setEditor] = useState<Editor | null>(null);
   const [editorKey, setEditorKey] = useState(0);
   const [autoAddDone, setAutoAddDone] = useState(params.add !== '1');
+  // 방금 수정한 장소: 카드 테두리를 잠깐 강조한다 (key 가 바뀔 때마다 다시 강조)
+  const [highlight, setHighlight] = useState<{ id: string; key: number } | null>(null);
 
   const load = useCallback(async () => {
     if (!supabase || !postId) return;
@@ -143,6 +147,10 @@ export default function PostScreen() {
     }
     setEditor(null);
     await load();
+    if (target.mode === 'edit' && target.place.id) {
+      const id = target.place.id;
+      setHighlight((h) => ({ id, key: (h?.key ?? 0) + 1 }));
+    }
     return null;
   };
 
@@ -156,11 +164,12 @@ export default function PostScreen() {
         style: 'destructive',
         onPress: async () => {
           if (!supabase) return;
+          // 목록에서 먼저 빼서 카드가 바로 사라지게 한다. 실패하면 서버 상태로 되돌린다
+          setPost((prev) => (prev ? { ...prev, places: prev.places.filter((x) => x.id !== placeId) } : prev));
           const { error: e } = await supabase.from('places').delete().eq('id', placeId);
           if (e) {
             console.log(`[post] place delete error=${e.message}`);
             Alert.alert('삭제하지 못했어요', e.message);
-            return;
           }
           await load();
         },
@@ -194,48 +203,59 @@ export default function PostScreen() {
           ) : null}
         </View>
 
-        {post.places.length === 0 ? (
-          <Message title="이 게시물에서 장소를 찾지 못했어요" body="가게 이름으로 검색해서 직접 추가해 보세요." />
-        ) : null}
+        {/* 처음 그릴 때는 등장 애니메이션 없이, 이후 추가·삭제·수정만 움직인다 */}
+        <LayoutAnimationConfig skipEntering>
+          {post.places.length === 0 ? (
+            <AnimatedCard>
+              <Message title="이 게시물에서 장소를 찾지 못했어요" body="가게 이름으로 검색해서 직접 추가해 보세요." />
+            </AnimatedCard>
+          ) : null}
 
-        {post.places.map((p, i) => (
-          <View key={p.id ?? `${i}-${p.place_name}`} style={styles.placeBlock}>
-            <PlaceCard place={p} index={post.places.length > 1 ? i + 1 : null} />
-            {p.id ? (
-              <View style={styles.placeActions}>
-                {p.origin === 'user' ? <Text style={styles.meta}>직접 고친 장소</Text> : <View />}
-                <View style={styles.actionButtons}>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={`${p.place_name} 수정`}
-                    onPress={() => openEditor({ mode: 'edit', place: p })}
-                    hitSlop={spacing.sm}
-                    style={styles.textButton}
-                  >
-                    <Text style={styles.link}>수정</Text>
-                  </Pressable>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={`${p.place_name} 삭제`}
-                    onPress={() => onDeletePlace(p)}
-                    hitSlop={spacing.sm}
-                    style={styles.textButton}
-                  >
-                    <Text style={styles.deleteText}>삭제</Text>
-                  </Pressable>
+          {post.places.map((p, i) => (
+            <AnimatedCard key={p.id ?? `${i}-${p.place_name}`} style={styles.placeBlock}>
+              <HighlightFrame highlightKey={highlight && highlight.id === p.id ? highlight.key : 0}>
+                <PlaceCard place={p} index={post.places.length > 1 ? i + 1 : null} />
+              </HighlightFrame>
+              {p.id ? (
+                <View style={styles.placeActions}>
+                  {p.origin === 'user' ? <Text style={styles.meta}>직접 고친 장소</Text> : <View />}
+                  <View style={styles.actionButtons}>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`${p.place_name} 수정`}
+                      onPress={() => openEditor({ mode: 'edit', place: p })}
+                      hitSlop={spacing.sm}
+                      style={styles.textButton}
+                    >
+                      <Text style={styles.link}>수정</Text>
+                    </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`${p.place_name} 삭제`}
+                      onPress={() => onDeletePlace(p)}
+                      hitSlop={spacing.sm}
+                      style={styles.textButton}
+                    >
+                      <Text style={styles.deleteText}>삭제</Text>
+                    </Pressable>
+                  </View>
                 </View>
-              </View>
-            ) : null}
-          </View>
-        ))}
+              ) : null}
+            </AnimatedCard>
+          ))}
+        </LayoutAnimationConfig>
 
-        <Button
-          label="장소 추가"
-          onPress={() => openEditor({ mode: 'add' })}
-          disabled={full}
-          accessibilityHint={full ? `게시물 하나에는 장소를 ${LIMITS.placesPerPost}곳까지 저장할 수 있어요` : '가게 이름으로 검색해서 추가해요'}
-        />
-        {full ? <Text style={styles.meta}>게시물 하나에는 장소를 {LIMITS.placesPerPost}곳까지 저장할 수 있어요.</Text> : null}
+        <AnimatedLayout style={styles.placeBlock}>
+          <Button
+            label="장소 추가"
+            onPress={() => openEditor({ mode: 'add' })}
+            disabled={full}
+            accessibilityHint={
+              full ? `게시물 하나에는 장소를 ${LIMITS.placesPerPost}곳까지 저장할 수 있어요` : '가게 이름으로 검색해서 추가해요'
+            }
+          />
+          {full ? <Text style={styles.meta}>게시물 하나에는 장소를 {LIMITS.placesPerPost}곳까지 저장할 수 있어요.</Text> : null}
+        </AnimatedLayout>
       </ScrollView>
 
       {editor ? (
