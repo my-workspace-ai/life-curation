@@ -304,3 +304,53 @@ test("[중요] 마감이 가까우면 썸네일 복사를 건너뛰고 저장(RP
   assert.equal(e2.rpcCalls.length, 0);
   assert.ok(e2.logs.some((l) => l.startsWith("[analyze] save_error=rpc message=시간 부족")), e2.logs.join("\n"));
 });
+
+// ---------------------------------------------------------------- 재검증 (a558bd3)
+
+test("재검증: Instagram /reel/CODE 와 /p/CODE 도 같은 post_key → 두 번째는 저장분(saved) 응답, 외부 호출 없음", async () => {
+  const e = env({ upstreams: {} });
+  const a = await e.run("https://www.instagram.com/reel/C9xYz_1AbC/?igsh=qa", `Bearer ${USER_TOKEN}`);
+  assert.equal(a.status, 200);
+  assert.equal(a.body.saved.existing, false);
+  const b = await e.run("https://www.instagram.com/p/C9xYz_1AbC/", `Bearer ${USER_TOKEN}`);
+  assert.equal(b.headers.get("x-analyze-cache"), "saved");
+  assert.equal(b.body.saved.existing, true);
+  assert.ok(!b.hosts.includes("api.hikerapi.com") && !b.hosts.includes("api.anthropic.com"));
+  assert.equal(e.posts.size, 1);
+  assert.equal(e.rpcCalls[0].p_post_key, "instagram:C9xYz_1AbC");
+});
+
+test("재검증: AUTH_INVALID 판별 — GoTrue 토큰 오류 코드만 invalid, 코드 없는 401·403 은 unavailable(비로그인)", async () => {
+  const cases: Array<[number, unknown, string]> = [
+    [403, { code: 403, error_code: "bad_jwt", msg: "invalid JWT: token is expired" }, "invalid"],
+    [403, { code: 403, error_code: "session_not_found", msg: "Session from session_id claim in JWT does not exist" }, "invalid"],
+    [401, { code: "session_expired", message: "x" }, "invalid"],
+    [403, { code: 403, error_code: "user_not_found" }, "invalid"],
+    [401, { message: "Invalid API key" }, "unavailable"],
+    [403, { message: "Forbidden" }, "unavailable"],
+    // 구형 GoTrue 형식(error_code 없음)은 이제 비로그인 처리 — 호스티드 GoTrue는 error_code 를 준다 (실서버 확인 항목)
+    [401, { code: 401, msg: "Invalid JWT" }, "unavailable"],
+    [401, "not json", "unavailable"],
+  ];
+  for (const [status, body, want] of cases) {
+    const v = await verifyUser(
+      { token: USER_TOKEN, sub: UID },
+      { supabaseUrl: SUPABASE_URL, anonKey: SUPABASE_ANON, fetch: async () => (typeof body === "string" ? new Response(body, { status }) : json(body, status)) },
+    );
+    assert.equal(v.status, want, JSON.stringify(body));
+  }
+  // id 불일치는 여전히 invalid
+  const mismatch = await verifyUser({ token: USER_TOKEN, sub: UID }, { supabaseUrl: SUPABASE_URL, anonKey: SUPABASE_ANON, fetch: async () => json({ id: "00000000-0000-4000-8000-000000000000" }) });
+  assert.equal(mismatch.status, "invalid");
+});
+
+test.todo("[경미] 장소 이름이 길면(한글 약 210자 이상) 지도 URL이 DB 상한 2048자를 넘어 save_analysis 전체가 실패한다 → RPC 본문의 지도 URL도 잘린 이름으로 만들거나 상한 안이어야 한다", async () => {
+  const { withMapLinks } = await import("../../supabase/functions/_shared/maps.ts");
+  const { saveAnalysisBody, SAVE_LIMITS } = await import("../../supabase/functions/_shared/posts.ts");
+  const places = withMapLinks([{ place_name: "가".repeat(250), address: "서울 성동구 성수동", category: null, recommended_menu: [], mood: null, lat: 37.5, lng: 127.0 }]);
+  const body = saveAnalysisBody({ postKey: "youtube:x", sourceUrl: "https://x", platform: "youtube", caption: "c", thumbnailPath: null, thumbnailSourceUrl: null, places }) as any;
+  for (const p of body.p_places) {
+    assert.ok(p.naver_map_url.length <= SAVE_LIMITS.url, `naver ${p.naver_map_url.length}`);
+    assert.ok(p.kakao_map_url.length <= SAVE_LIMITS.url, `kakao ${p.kakao_map_url.length}`);
+  }
+});
