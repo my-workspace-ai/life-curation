@@ -4,11 +4,15 @@
     "slug": "life-curation",
     "scheme": "lifecuration",
     "version": "0.1.0",
+    "icon": "./assets/icon.png",
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
     "ios": {
       "bundleIdentifier": "ai.myworkspace.lifecuration",
-      "supportsTablet": false
+      "supportsTablet": false,
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
+      }
     },
     "android": {
       "package": "ai.myworkspace.lifecuration"
@@ -27,12 +31,42 @@
           },
           "android": {
             "enabled": true,
-            "singleShareMimeTypes": ["text/plain"],
+            "singleShareMimeTypes": [
+              "text/plain"
+            ],
             "multipleShareMimeTypes": []
           }
         }
       ],
       "expo-web-browser"
-    ]
+    ],
+    "extra": {
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
+      },
+      "eas": {
+        "build": {
+          "experimental": {
+            "ios": {
+              "appExtensions": [
+                {
+                  "targetName": "expo-sharing-extension",
+                  "bundleIdentifier": "ai.myworkspace.lifecuration.expo-sharing-extension",
+                  "entitlements": {
+                    "com.apple.security.application-groups": [
+                      "group.ai.myworkspace.lifecuration"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "projectId": "c07770af-8026-431b-b521-46b51736cbd1"
+      }
+    },
+    "owner": "seonghun127s-team"
   }
 }
