@@ -109,6 +109,8 @@ export const size = {
   minTouch: 44,
   /** 홈 링크 입력창 최소 높이 */
   inputMinHeight: 72,
+  /** My Page 필터 칩 높이 */
+  chipHeight: 36,
 } as const;
 
 export const radius = {

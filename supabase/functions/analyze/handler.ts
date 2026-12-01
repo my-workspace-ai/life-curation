@@ -6,14 +6,15 @@ import { fetchYoutubePost } from "../_shared/collectors/youtube.ts";
 import { fetchTiktokPost } from "../_shared/collectors/tiktok.ts";
 import { INSTAGRAM_TIMEOUT_MS, fetchInstagramPost } from "../_shared/collectors/instagram.ts";
 import { CLAUDE_TIMEOUT_MS, extractPlaces } from "../_shared/claude.ts";
-import { createDeadline } from "../_shared/deadline.ts";
+import { RPC_RESERVE_MS, createDeadline } from "../_shared/deadline.ts";
 import type { Deadline } from "../_shared/deadline.ts";
 import { attachLocation } from "../_shared/places.ts";
 import { withMapLinks } from "../_shared/maps.ts";
+import { GEOCODE_TIMEOUT_MS, geocodePlaces } from "../_shared/kakao.ts";
 import { DEFAULT_RATE_LIMITS, cacheKey, consumeQuota, defaultBackground, rateLimitSubject, readCache, writeCache } from "../_shared/guard.ts";
 import type { AnalyzeStore, Background, CachedAnalysis, RateLimits } from "../_shared/guard.ts";
 import { AnalyzeError, DEFAULT_TIMEOUT_MS, ERROR_STATUS, charLength, safeDetail, truncate } from "../_shared/types.ts";
-import type { CollectedPost, ErrorCode, FetchLike, Place, Platform, PlaceResult } from "../_shared/types.ts";
+import type { CollectedPost, ErrorCode, FetchLike, LocatedPlace, Place, Platform, PlaceResult } from "../_shared/types.ts";
 import { autoSave, findExisting, resolveUser } from "../_shared/save.ts";
 import type { SaveResult } from "../_shared/posts.ts";
 import { EventRecorder, recordEvent } from "../_shared/events.ts";
@@ -23,6 +24,8 @@ export interface AnalyzeDeps {
   anthropicApiKey: string | undefined;
   youtubeApiKey: string | undefined;
   hikerapiKey: string | undefined;
+  /** 좌표 보강용 카카오 REST API 키 (KAKAO_REST_API_KEY). 없으면 보강을 건너뛴다 */
+  kakaoRestApiKey?: string | undefined;
   /** SUPABASE_URL / SUPABASE_ANON_KEY (Edge Functions 자동 주입). 둘 중 하나라도 없으면 저장 기능만 끈다 */
   supabaseUrl?: string | undefined;
   supabaseAnonKey?: string | undefined;
@@ -40,6 +43,8 @@ export interface AnalyzeDeps {
 
 /** 로그에 남기는 사용자 입력 url·캡션 최대 길이 */
 export const LOG_TEXT_MAX = 300;
+/** 저장분 응답(X-Analyze-Cache: saved)의 places 최대 개수 = 게시물당 장소 상한 (add_place). 새 분석은 MAX_PLACES(10) */
+export const SAVED_PLACES_MAX = 20;
 
 /** 로그 한 줄에 줄바꿈이 섞이지 않게 */
 function oneLine(s: string): string {
@@ -203,11 +208,13 @@ async function runAnalyze(
   const key = cacheKey(info);
   const existing = session ? await findExisting(session, key) : null;
   if (existing) {
+    // 편집으로 게시물당 최대 20곳까지 늘 수 있다 (add_place 상한). 응답·이벤트(places_count 0~20)도 20개로 자른다
+    const savedPlaces = existing.places.slice(0, SAVED_PLACES_MAX);
     ev.cache = "saved";
     ev.outcome = "ok";
-    ev.placesCount = existing.places.length;
+    ev.placesCount = savedPlaces.length;
     return json(
-      { ok: true, platform: info.platform, sourceUrl: info.url, ...existing, result: legacyResult(existing.places) },
+      { ok: true, platform: info.platform, sourceUrl: info.url, ...existing, places: savedPlaces, result: legacyResult(savedPlaces) },
       200,
       { "X-Analyze-Cache": "saved" },
     );
@@ -307,16 +314,50 @@ async function analyzeFresh(
     if (e instanceof AnalyzeError) return fail("LLM_FAILED", e.message, e.detail);
     return fail("LLM_FAILED", "Claude 처리 중 오류", safeDetail(e, [deps.anthropicApiKey]));
   }
-  // 5. 위치 태그(Instagram) → 이름이 맞는 장소에 주소·좌표, 6. 장소마다 지도 링크
-  let data: CachedAnalysis;
-  let places: Place[];
+  // 5. 위치 태그(Instagram) → 이름이 맞는 장소에 주소·좌표
+  let located: LocatedPlace[];
   try {
-    data = { caption, thumbnailUrl: post.thumbnailUrl, places: attachLocation(extracted, post.location) };
-    places = withMapLinks(data.places);
+    located = attachLocation(extracted, post.location);
   } catch (e) {
     // 정규화 단계에서 막지만, 예상 못 한 예외도 계약 밖 500 대신 LLM_FAILED 로
     return fail("LLM_FAILED", "장소 정리 중 오류", safeDetail(e));
   }
+  // 5-1. 좌표 없는 장소는 카카오 키워드 검색으로 보강 (실패해도 그대로 진행, 예외 없음)
+  located = await enrichCoordinates(located, deps, log, deadline);
+  // 6. 장소마다 지도 링크 (보강한 좌표로)
+  let data: CachedAnalysis;
+  let places: Place[];
+  try {
+    data = { caption, thumbnailUrl: post.thumbnailUrl, places: located };
+    places = withMapLinks(data.places);
+  } catch (e) {
+    return fail("LLM_FAILED", "장소 정리 중 오류", safeDetail(e));
+  }
   log(`[analyze] places=${JSON.stringify(places)}`);
   return { data, places };
+}
+
+/**
+ * 좌표 보강 (계약 "좌표 보강"). 시간 = min(2초, 남은 마감 - RPC 몫 3초) — 보강 때문에 자동 저장이 밀리지 않게.
+ * 키 없음·좌표 없는 장소 없음이면 호출·로그 없이 그대로. 시간이 모자라면 건너뛰고 로그만.
+ */
+async function enrichCoordinates(
+  located: LocatedPlace[],
+  deps: AnalyzeDeps,
+  log: (line: string) => void,
+  deadline: Deadline,
+): Promise<LocatedPlace[]> {
+  const targets = located.filter((p) => p.place_name && (p.lat === null || p.lng === null)).length;
+  if (!deps.kakaoRestApiKey || targets === 0) return located;
+  const ms = deadline.budget(GEOCODE_TIMEOUT_MS, RPC_RESERVE_MS);
+  if (ms === null) {
+    log(`[analyze] geocode=0/${targets} skip=deadline`);
+    return located;
+  }
+  const g = await geocodePlaces(located, { apiKey: deps.kakaoRestApiKey, fetch: deps.fetch, timeoutMs: ms });
+  const errorPart = g.failures > 0 || g.timedOut
+    ? ` failures=${g.failures}${g.timedOut ? " timeout=true" : ""}${g.detail ? ` detail=${JSON.stringify(g.detail)}` : ""}`
+    : "";
+  log(`[analyze] geocode=${g.filled}/${g.targets}${errorPart}`);
+  return g.places;
 }

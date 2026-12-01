@@ -1,6 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { formatSavedDate, POSTS_SELECT, thumbnailPublicUrl, toSavedPost, toSavedPosts } from '../myPosts.ts';
+import {
+  formatSavedDate,
+  isMissingColumnError,
+  POSTS_SELECT,
+  POSTS_SELECT_LEGACY,
+  selectPostsWithFallback,
+  thumbnailPublicUrl,
+  toSavedPost,
+  toSavedPosts,
+} from '../myPosts.ts';
 
 const BASE = 'https://abc.supabase.co/';
 
@@ -132,4 +141,63 @@ test('toSavedPost: Storage 복사본이 없으면 원본 썸네일 URL(https)로
   // 복사본이 있으면 그쪽 우선
   const r = toSavedPost(row({ thumbnail_source_url: 'https://i.ytimg.com/vi/x/hq.jpg' }), BASE)!;
   assert.match(r.thumbnailUrl ?? '', /\/storage\/v1\/object\/public\/thumbnails\//);
+});
+
+test('select 문: 새 문은 places 의 id·origin·updated_at 포함, 대체 문은 origin·updated_at 없이 id 포함', () => {
+  for (const col of ['origin', 'updated_at']) {
+    assert.ok(POSTS_SELECT.includes(col), col);
+    assert.ok(!POSTS_SELECT_LEGACY.includes(col), col);
+  }
+  assert.match(POSTS_SELECT, /places\(id, /);
+  assert.match(POSTS_SELECT_LEGACY, /places\(id, /);
+});
+
+test('toSavedPost: 장소 id·origin·updatedAt (없거나 이상하면 null)', () => {
+  const p = toSavedPost(
+    row({
+      places: [
+        place(0, 'A', { id: 'pl-1', origin: 'user', updated_at: '2026-12-02T00:00:00Z' }),
+        place(1, 'B', { origin: 'robot' }),
+      ],
+    }),
+    BASE,
+  )!;
+  assert.equal(p.places[0].id, 'pl-1');
+  assert.equal(p.places[0].origin, 'user');
+  assert.equal(p.places[0].updatedAt, '2026-12-02T00:00:00Z');
+  assert.equal(p.places[1].id, null);
+  assert.equal(p.places[1].origin, null);
+  assert.equal(p.places[1].updatedAt, null);
+});
+
+test('isMissingColumnError: 42703 이나 origin·updated_at 없음 메시지만', () => {
+  assert.equal(isMissingColumnError({ code: '42703', message: 'column places_1.origin does not exist' }), true);
+  assert.equal(isMissingColumnError({ message: 'column places_1.updated_at does not exist' }), true);
+  assert.equal(isMissingColumnError({ code: '42501', message: 'permission denied for table posts' }), false);
+  assert.equal(isMissingColumnError({ message: 'Failed to fetch' }), false);
+  assert.equal(isMissingColumnError(null), false);
+});
+
+test('selectPostsWithFallback: 컬럼이 없을 때만 기존 컬럼으로 다시 조회', async () => {
+  const used: string[] = [];
+  const r = await selectPostsWithFallback(async (select) => {
+    used.push(select);
+    return select === POSTS_SELECT
+      ? { data: null, error: { code: '42703', message: 'column places_1.origin does not exist' } }
+      : { data: [], error: null };
+  });
+  assert.deepEqual(used, [POSTS_SELECT, POSTS_SELECT_LEGACY]);
+  assert.equal(r.error, null);
+
+  const used2: string[] = [];
+  const r2 = await selectPostsWithFallback(async (select) => {
+    used2.push(select);
+    return { data: null, error: { code: '42501', message: 'permission denied' } };
+  });
+  assert.deepEqual(used2, [POSTS_SELECT]);
+  assert.equal(r2.error?.code, '42501');
+
+  const used3: string[] = [];
+  await selectPostsWithFallback(async (select) => (used3.push(select), { data: [], error: null }));
+  assert.deepEqual(used3, [POSTS_SELECT]);
 });

@@ -1,0 +1,460 @@
+// places 핸들러 본체 (장소 검색·추가·수정). Deno 의존 없음 → Node에서 테스트 가능.
+// 계약: docs/api-contract.md "장소 편집 — places 함수". 마이그레이션: supabase/migrations/20261202110000_place_editing.sql
+// 사용자 확인은 GET /auth/v1/user(_shared/auth.ts), RPC는 사용자 토큰으로 호출한다 (service_role 미사용).
+// 검색 호출 한도만 analyze와 같은 카운터 저장소(_shared/store.ts, service_role)를 키 접두사를 달리해 쓴다.
+import { AUTH_TIMEOUT_MS, INVALID_TOKEN_CODES, isUuid, userTokenCandidate, verifyUser } from "../_shared/auth.ts";
+import { kstWindows } from "../_shared/guard.ts";
+import type { AnalyzeStore } from "../_shared/guard.ts";
+import { KAKAO_SEARCH_TIMEOUT_MS, KakaoError, SEARCH_RESULTS_MAX, searchKeyword, toSearchResult } from "../_shared/kakao.ts";
+import type { SearchResult } from "../_shared/kakao.ts";
+import { buildMapLinks } from "../_shared/maps.ts";
+import type { MapLinks } from "../_shared/maps.ts";
+import { RPC_TIMEOUT_MS, SAVE_LIMITS } from "../_shared/posts.ts";
+import { authHeaders, normalizeSupabaseUrl } from "../_shared/supabase.ts";
+import type { SupabaseCtx } from "../_shared/supabase.ts";
+import { charLength, errorName, redact, safeDetail, truncate } from "../_shared/types.ts";
+import type { FetchLike } from "../_shared/types.ts";
+
+export type PlacesErrorCode =
+  | "BAD_REQUEST"
+  | "AUTH_REQUIRED"
+  | "NOT_FOUND"
+  | "LIMIT_EXCEEDED"
+  | "RATE_LIMITED"
+  | "SEARCH_FAILED"
+  | "CONFIG_MISSING"
+  /** 계약 표에 없음(추가 제안): auth 서버·DB 일시 장애 */
+  | "SERVICE_UNAVAILABLE";
+
+export const PLACES_ERROR_STATUS: Record<PlacesErrorCode, number> = {
+  BAD_REQUEST: 400,
+  AUTH_REQUIRED: 401,
+  NOT_FOUND: 404,
+  LIMIT_EXCEEDED: 409,
+  RATE_LIMITED: 429,
+  SEARCH_FAILED: 502,
+  CONFIG_MISSING: 500,
+  SERVICE_UNAVAILABLE: 503,
+};
+
+/** 사용자당 search 한도 (KST 고정 창). 0 이하 = 제한 없음 */
+export interface SearchLimits {
+  perHour: number;
+  perDay: number;
+}
+
+export const DEFAULT_SEARCH_LIMITS: SearchLimits = { perHour: 60, perDay: 300 };
+
+/** 카운터 키 접두사 (analyze의 ip:·global: 과 겹치지 않게) */
+export const SEARCH_QUOTA_PREFIX = "places-search:user:";
+
+export const QUERY_MAX = 100;
+const LOG_TEXT_MAX = 300;
+
+export interface PlacesDeps {
+  fetch: FetchLike;
+  /** SUPABASE_URL / SUPABASE_ANON_KEY (Edge Functions 자동 주입). 없으면 CONFIG_MISSING */
+  supabaseUrl?: string | undefined;
+  supabaseAnonKey?: string | undefined;
+  /** KAKAO_REST_API_KEY. 없으면 search만 CONFIG_MISSING */
+  kakaoRestApiKey?: string | undefined;
+  /** 검색 호출 한도 저장소 (_shared/store.ts). 없으면 한도 없음 */
+  store?: AnalyzeStore | null;
+  searchLimits?: SearchLimits;
+  now?: () => Date;
+  log?: (line: string) => void;
+}
+
+export const CORS_HEADERS: Record<string, string> = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+  "Access-Control-Expose-Headers": "retry-after",
+};
+
+/** 계약 SavedPlace (My Page가 places에서 읽는 행과 같은 필드) */
+export interface SavedPlace {
+  id: string;
+  post_id: string;
+  position: number;
+  place_name: string;
+  address: string | null;
+  category: string | null;
+  recommended_menu: string[];
+  mood: string | null;
+  lat: number | null;
+  lng: number | null;
+  naver_map_url: string;
+  kakao_map_url: string;
+  origin: "ai" | "user";
+  created_at: string;
+  updated_at: string;
+}
+
+/** 검증·정리한 PlaceInput (rpc p_place로 보낸다) */
+export interface PlaceInput {
+  place_name: string;
+  address: string | null;
+  category: string | null;
+  recommended_menu: string[];
+  mood: string | null;
+  lat: number | null;
+  lng: number | null;
+}
+
+type Body = { ok: true; results: SearchResult[] } | { ok: true; place: SavedPlace } | { ok: false; error: { code: PlacesErrorCode; message: string } };
+
+function json(body: Body, status: number, extraHeaders: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...CORS_HEADERS, "Content-Type": "application/json; charset=utf-8", ...extraHeaders },
+  });
+}
+
+function oneLine(s: string): string {
+  return s.replace(/[\r\n]+/g, " ");
+}
+
+/** 처리 중 실패: 응답 코드 + 사용자 메시지, 진단 정보는 로그 detail에만 */
+class PlacesFailure extends Error {
+  code: PlacesErrorCode;
+  detail: string | undefined;
+  headers: Record<string, string>;
+  constructor(code: PlacesErrorCode, message: string, detail?: string, headers: Record<string, string> = {}) {
+    super(message);
+    this.name = "PlacesFailure";
+    this.code = code;
+    this.detail = detail;
+    this.headers = headers;
+  }
+}
+
+// ---------------------------------------------------------------- 입력 검증
+
+function isObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/** 선택 문자열: 없음·null·공백뿐 → null, 문자열이 아니거나 max자 초과 → 오류 */
+function optionalText(raw: Record<string, unknown>, field: string, max: number): string | null {
+  const v = raw[field];
+  if (v === undefined || v === null) return null;
+  if (typeof v !== "string") throw new PlacesFailure("BAD_REQUEST", `place.${field}는 문자열이어야 합니다`);
+  const t = v.trim();
+  if (t === "") return null;
+  if (charLength(t) > max) throw new PlacesFailure("BAD_REQUEST", `place.${field}는 ${max}자 이하여야 합니다`);
+  return t;
+}
+
+function optionalCoord(raw: Record<string, unknown>, field: "lat" | "lng", limit: number): number | null {
+  const v = raw[field];
+  if (v === undefined || v === null) return null;
+  if (typeof v !== "number" || !Number.isFinite(v) || Math.abs(v) > limit) {
+    throw new PlacesFailure("BAD_REQUEST", `place.${field}는 ${-limit}~${limit} 사이 숫자여야 합니다`);
+  }
+  return v;
+}
+
+/** 계약 PlaceInput 검증 + 정리 (앞뒤 공백 제거, 빈 값 → null·빈 배열). 형식·길이가 맞지 않으면 BAD_REQUEST */
+export function parsePlaceInput(raw: unknown): PlaceInput {
+  if (!isObject(raw)) throw new PlacesFailure("BAD_REQUEST", "place 객체가 필요합니다");
+  const name = raw.place_name;
+  if (typeof name !== "string" || name.trim() === "") throw new PlacesFailure("BAD_REQUEST", "place.place_name이 필요합니다");
+  const placeName = name.trim();
+  if (charLength(placeName) > SAVE_LIMITS.placeName) {
+    throw new PlacesFailure("BAD_REQUEST", `place.place_name은 ${SAVE_LIMITS.placeName}자 이하여야 합니다`);
+  }
+  const lat = optionalCoord(raw, "lat", 90);
+  const lng = optionalCoord(raw, "lng", 180);
+  if ((lat === null) !== (lng === null)) throw new PlacesFailure("BAD_REQUEST", "place.lat·lng는 둘 다 있거나 둘 다 없어야 합니다");
+
+  let menu: string[] = [];
+  const rawMenu = raw.recommended_menu;
+  if (rawMenu !== undefined && rawMenu !== null) {
+    if (!Array.isArray(rawMenu) || rawMenu.some((m) => typeof m !== "string")) {
+      throw new PlacesFailure("BAD_REQUEST", "place.recommended_menu는 문자열 배열이어야 합니다");
+    }
+    menu = (rawMenu as string[]).map((m) => m.trim()).filter((m) => m !== "");
+    if (menu.length > SAVE_LIMITS.menuItems || menu.some((m) => charLength(m) > SAVE_LIMITS.menuItem)) {
+      throw new PlacesFailure("BAD_REQUEST", `place.recommended_menu는 ${SAVE_LIMITS.menuItems}개×${SAVE_LIMITS.menuItem}자 이하여야 합니다`);
+    }
+  }
+  return {
+    place_name: placeName,
+    address: optionalText(raw, "address", SAVE_LIMITS.address),
+    category: optionalText(raw, "category", SAVE_LIMITS.category),
+    recommended_menu: menu,
+    mood: optionalText(raw, "mood", SAVE_LIMITS.mood),
+    lat,
+    lng,
+  };
+}
+
+/** 지도 링크 (save와 같은 규칙: URL 상한을 넘으면 주소 없이 이름만으로) */
+export function placeMapLinks(p: PlaceInput): MapLinks {
+  const links = buildMapLinks(p.place_name, p.address, p.lat, p.lng);
+  if (links.naver_map_url.length > SAVE_LIMITS.url || links.kakao_map_url.length > SAVE_LIMITS.url) {
+    return buildMapLinks(p.place_name, null, p.lat, p.lng);
+  }
+  return links;
+}
+
+// ---------------------------------------------------------------- RPC 응답
+
+const strOrNull = (v: unknown): string | null => (typeof v === "string" ? v : null);
+const numOrNull = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+
+/** rpc 응답(places 행, 단일 객체 또는 1행 배열) → SavedPlace. 모양이 다르면 null */
+export function rowToSavedPlace(body: unknown): SavedPlace | null {
+  const row = Array.isArray(body) ? body[0] : body;
+  if (!isObject(row)) return null;
+  const r = row;
+  if (typeof r.id !== "string" || typeof r.post_id !== "string" || typeof r.place_name !== "string") return null;
+  if (typeof r.position !== "number" || typeof r.naver_map_url !== "string" || typeof r.kakao_map_url !== "string") return null;
+  let lat = numOrNull(r.lat);
+  let lng = numOrNull(r.lng);
+  if (lat === null || lng === null) lat = lng = null;
+  return {
+    id: r.id,
+    post_id: r.post_id,
+    position: r.position,
+    place_name: r.place_name,
+    address: strOrNull(r.address),
+    category: strOrNull(r.category),
+    recommended_menu: Array.isArray(r.recommended_menu) ? r.recommended_menu.filter((m): m is string => typeof m === "string") : [],
+    mood: strOrNull(r.mood),
+    lat,
+    lng,
+    naver_map_url: r.naver_map_url,
+    kakao_map_url: r.kakao_map_url,
+    origin: r.origin === "ai" ? "ai" : "user",
+    created_at: strOrNull(r.created_at) ?? "",
+    updated_at: strOrNull(r.updated_at) ?? "",
+  };
+}
+
+/**
+ * 사용자 토큰이 잘못됐다는 오류 코드: GoTrue 코드(INVALID_TOKEN_CODES) + PostgREST JWT 오류
+ * (PGRST301 JWT 형식·서명 오류, PGRST302 Bearer 없음, PGRST303 만료 등 클레임 검증 실패).
+ */
+const USER_TOKEN_ERROR_CODES: ReadonlySet<string> = new Set([...INVALID_TOKEN_CODES, "PGRST301", "PGRST302", "PGRST303"]);
+
+/**
+ * PostgREST 오류 → 계약 코드. 마이그레이션의 예외: 없음·남의 것 = errcode P0002 / message NOT_FOUND,
+ * 20개 초과 = message LIMIT_EXCEEDED, 입력 형식 = 22023 (핸들러가 먼저 막으므로 여기 오면 버그).
+ */
+export function rpcErrorCode(status: number, bodyText: string): PlacesErrorCode {
+  let code: unknown;
+  let errorCode: unknown;
+  let message: unknown;
+  try {
+    const b = JSON.parse(bodyText) as { code?: unknown; error_code?: unknown; message?: unknown };
+    code = b?.code;
+    errorCode = b?.error_code;
+    message = b?.message;
+  } catch {
+    // 본문이 JSON이 아님 → 상태로만 판단
+  }
+  if (message === "LIMIT_EXCEEDED") return "LIMIT_EXCEEDED";
+  if (code === "P0002" || message === "NOT_FOUND") return "NOT_FOUND";
+  // 사용자 토큰 문제일 때만 AUTH_REQUIRED. 그 밖의 401·403(게이트웨이 "Invalid API key" = 서버 anon 키 문제)은 503
+  if ((status === 401 || status === 403) && [code, errorCode].some((c) => typeof c === "string" && USER_TOKEN_ERROR_CODES.has(c))) {
+    return "AUTH_REQUIRED";
+  }
+  if (code === "22023" || code === "22P02" || code === "22003") return "BAD_REQUEST";
+  return "SERVICE_UNAVAILABLE";
+}
+
+const RPC_MESSAGES: Record<PlacesErrorCode, string> = {
+  BAD_REQUEST: "장소 정보 형식이 올바르지 않습니다",
+  AUTH_REQUIRED: "로그인이 필요합니다",
+  NOT_FOUND: "게시물이나 장소를 찾을 수 없습니다",
+  LIMIT_EXCEEDED: "게시물 하나에 장소는 20개까지 저장할 수 있어요",
+  RATE_LIMITED: "",
+  SEARCH_FAILED: "",
+  CONFIG_MISSING: "",
+  SERVICE_UNAVAILABLE: "잠시 후 다시 시도해 주세요",
+};
+
+async function callPlaceRpc(ctx: SupabaseCtx, fn: "add_place" | "update_place", body: Record<string, unknown>): Promise<SavedPlace> {
+  const secrets = [ctx.token, ctx.anonKey];
+  let res: Response;
+  try {
+    res = await ctx.fetch(`${ctx.url}/rest/v1/rpc/${fn}`, {
+      method: "POST",
+      headers: authHeaders(ctx, { "Content-Type": "application/json", Accept: "application/json" }),
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(RPC_TIMEOUT_MS),
+    });
+  } catch (e) {
+    throw new PlacesFailure("SERVICE_UNAVAILABLE", RPC_MESSAGES.SERVICE_UNAVAILABLE, `${fn} 호출 실패 (${errorName(e)}): ${safeDetail(e, secrets)}`);
+  }
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    const code = rpcErrorCode(res.status, text);
+    throw new PlacesFailure(code, RPC_MESSAGES[code], `${fn} HTTP ${res.status}: ${redact(text, secrets)}`);
+  }
+  let parsed: unknown;
+  try {
+    parsed = await res.json();
+  } catch (e) {
+    throw new PlacesFailure("SERVICE_UNAVAILABLE", RPC_MESSAGES.SERVICE_UNAVAILABLE, `${fn} 응답 JSON 파싱 실패: ${safeDetail(e, secrets)}`);
+  }
+  const place = rowToSavedPlace(parsed);
+  if (!place) throw new PlacesFailure("SERVICE_UNAVAILABLE", RPC_MESSAGES.SERVICE_UNAVAILABLE, `${fn} 응답 모양이 다름`);
+  return place;
+}
+
+// ---------------------------------------------------------------- 검색 한도
+
+export interface SearchQuotaItem {
+  kind: "hour" | "day";
+  key: string;
+  limit: number;
+  ttlSeconds: number;
+  retryAfterSeconds: number;
+}
+
+/** 사용자 검색 카운터 (KST 고정 창, 하루 → 시간 순). 한도 0 이하는 뺀다 */
+export function searchQuotaPlan(userId: string, limits: SearchLimits, now: Date): SearchQuotaItem[] {
+  const w = kstWindows(now);
+  const subject = `${SEARCH_QUOTA_PREFIX}${userId}`;
+  const plan: SearchQuotaItem[] = [
+    { kind: "day", key: `${subject}:d:${w.dayId}`, limit: limits.perDay, ttlSeconds: 2 * 86400, retryAfterSeconds: w.untilNextDay },
+    { kind: "hour", key: `${subject}:h:${w.hourId}`, limit: limits.perHour, ttlSeconds: 2 * 3600, retryAfterSeconds: w.untilNextHour },
+  ];
+  return plan.filter((p) => p.limit > 0);
+}
+
+export function searchLimitMessage(kind: "hour" | "day", retryAfterSeconds: number): string {
+  return kind === "hour"
+    ? `검색이 너무 많아요. ${Math.max(1, Math.ceil(retryAfterSeconds / 60))}분 뒤에 다시 시도해 주세요`
+    : "오늘 검색 한도를 다 썼어요. 내일 다시 시도해 주세요";
+}
+
+/** 한도 1 사용. 저장소 오류면 허용(fail-open, 로그만) — analyze와 같은 정책 */
+async function consumeSearchQuota(store: AnalyzeStore, userId: string, limits: SearchLimits, now: Date, log: (l: string) => void): Promise<void> {
+  const plan = searchQuotaPlan(userId, limits, now);
+  if (plan.length === 0) return;
+  let hit: number;
+  try {
+    hit = await store.consumeQuota(plan.map(({ key, limit, ttlSeconds }) => ({ key, limit, ttlSeconds })));
+  } catch (e) {
+    log(`[places] quota=error detail=${JSON.stringify(safeDetail(e))}`);
+    return;
+  }
+  const item = hit > 0 ? plan[hit - 1] : undefined;
+  if (!item) return;
+  log(`[places] quota=exceeded limit=${item.kind}`);
+  throw new PlacesFailure("RATE_LIMITED", searchLimitMessage(item.kind, item.retryAfterSeconds), undefined, {
+    "Retry-After": String(item.retryAfterSeconds),
+  });
+}
+
+// ---------------------------------------------------------------- 핸들러
+
+export async function handlePlaces(req: Request, deps: PlacesDeps): Promise<Response> {
+  if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS_HEADERS });
+  const log = deps.log ?? ((line: string) => console.log(line));
+  const secrets = [deps.supabaseAnonKey, deps.kakaoRestApiKey];
+  try {
+    return await runPlaces(req, deps, log, secrets);
+  } catch (e) {
+    const f = e instanceof PlacesFailure
+      ? e
+      : new PlacesFailure("SERVICE_UNAVAILABLE", RPC_MESSAGES.SERVICE_UNAVAILABLE, safeDetail(e, secrets));
+    const detailPart = f.detail ? ` detail=${JSON.stringify(redact(f.detail, secrets))}` : "";
+    log(`[places] error=${f.code} message=${oneLine(f.message)}${detailPart}`);
+    return json({ ok: false, error: { code: f.code, message: f.message } }, PLACES_ERROR_STATUS[f.code], f.headers);
+  }
+}
+
+async function runPlaces(req: Request, deps: PlacesDeps, log: (l: string) => void, secrets: Array<string | undefined>): Promise<Response> {
+  if (req.method !== "POST") throw new PlacesFailure("BAD_REQUEST", `POST만 지원합니다 (받은 메서드: ${req.method})`);
+
+  // 1. 사용자 확인 (사용자 토큰이 아니면 AUTH_REQUIRED)
+  const supabaseUrl = normalizeSupabaseUrl(deps.supabaseUrl);
+  const anonKey = deps.supabaseAnonKey;
+  if (!supabaseUrl || !anonKey) throw new PlacesFailure("CONFIG_MISSING", "서버 설정이 없습니다", "SUPABASE_URL 또는 SUPABASE_ANON_KEY 없음");
+  const candidate = userTokenCandidate(req.headers.get("authorization"));
+  if (!candidate) throw new PlacesFailure("AUTH_REQUIRED", "로그인이 필요합니다");
+  secrets.push(candidate.token);
+  const v = await verifyUser(candidate, { supabaseUrl, anonKey, fetch: deps.fetch, timeoutMs: AUTH_TIMEOUT_MS });
+  if (v.status === "invalid") throw new PlacesFailure("AUTH_REQUIRED", "로그인 세션이 만료되었거나 올바르지 않습니다", v.detail ? `${v.message}: ${v.detail}` : v.message);
+  if (v.status === "unavailable") {
+    // 서버 설정·auth 장애를 사용자 탓(401)으로 돌리지 않는다 (analyze의 AUTH_INVALID 규칙과 같은 이유)
+    throw new PlacesFailure("SERVICE_UNAVAILABLE", RPC_MESSAGES.SERVICE_UNAVAILABLE, v.detail ? `${v.message}: ${v.detail}` : v.message);
+  }
+  const userId = v.userId;
+  const ctx: SupabaseCtx = { url: supabaseUrl, anonKey, token: candidate.token, fetch: deps.fetch };
+
+  // 2. 요청 본문
+  let body: unknown;
+  try {
+    const text = await req.text();
+    body = JSON.parse(text);
+  } catch {
+    throw new PlacesFailure("BAD_REQUEST", "요청 body가 올바른 JSON이 아닙니다");
+  }
+  if (!isObject(body)) throw new PlacesFailure("BAD_REQUEST", "요청 body는 객체여야 합니다");
+  const action = body.action;
+  log(`[places] action=${typeof action === "string" ? JSON.stringify(truncate(action, 20)) : "null"} user=${userId}`);
+
+  switch (action) {
+    case "search":
+      return await search(body, deps, log, userId);
+    case "add": {
+      if (!isUuid(body.postId)) throw new PlacesFailure("BAD_REQUEST", "postId(uuid)가 필요합니다");
+      const place = parsePlaceInput(body.place);
+      const links = placeMapLinks(place);
+      const saved = await callPlaceRpc(ctx, "add_place", {
+        p_post_id: body.postId,
+        p_place: place,
+        p_naver_map_url: links.naver_map_url,
+        p_kakao_map_url: links.kakao_map_url,
+      });
+      log(`[places] added place=${saved.id} post=${saved.post_id} position=${saved.position}`);
+      return json({ ok: true, place: saved }, 200);
+    }
+    case "update": {
+      if (!isUuid(body.placeId)) throw new PlacesFailure("BAD_REQUEST", "placeId(uuid)가 필요합니다");
+      const place = parsePlaceInput(body.place);
+      const links = placeMapLinks(place);
+      const saved = await callPlaceRpc(ctx, "update_place", {
+        p_place_id: body.placeId,
+        p_place: place,
+        p_naver_map_url: links.naver_map_url,
+        p_kakao_map_url: links.kakao_map_url,
+      });
+      log(`[places] updated place=${saved.id}`);
+      return json({ ok: true, place: saved }, 200);
+    }
+    default:
+      throw new PlacesFailure("BAD_REQUEST", "action은 search·add·update 중 하나여야 합니다");
+  }
+}
+
+async function search(body: Record<string, unknown>, deps: PlacesDeps, log: (l: string) => void, userId: string): Promise<Response> {
+  const raw = body.query;
+  const query = typeof raw === "string" ? raw.trim() : "";
+  if (query === "" || charLength(query) > QUERY_MAX) throw new PlacesFailure("BAD_REQUEST", `query는 1~${QUERY_MAX}자여야 합니다`);
+  log(`[places] query=${JSON.stringify(truncate(query, LOG_TEXT_MAX))}`);
+  const apiKey = deps.kakaoRestApiKey;
+  if (!apiKey) throw new PlacesFailure("CONFIG_MISSING", "서버 설정이 없습니다", "KAKAO_REST_API_KEY 없음");
+
+  if (deps.store) {
+    const now = (deps.now ?? (() => new Date()))();
+    await consumeSearchQuota(deps.store, userId, deps.searchLimits ?? DEFAULT_SEARCH_LIMITS, now, log);
+  }
+
+  let docs: unknown[];
+  try {
+    docs = await searchKeyword(query, { apiKey, fetch: deps.fetch, size: SEARCH_RESULTS_MAX, timeoutMs: KAKAO_SEARCH_TIMEOUT_MS });
+  } catch (e) {
+    const detail = e instanceof KakaoError ? `${e.message}${e.detail ? `: ${e.detail}` : ""}` : safeDetail(e, [apiKey]);
+    throw new PlacesFailure("SEARCH_FAILED", "장소 검색에 실패했어요. 잠시 후 다시 시도해 주세요", detail);
+  }
+  const results = docs.map(toSearchResult).filter((r): r is SearchResult => r !== null).slice(0, SEARCH_RESULTS_MAX);
+  log(`[places] results=${results.length}`);
+  return json({ ok: true, results }, 200);
+}

@@ -14,6 +14,7 @@ const store = createPostgrestStore({
 });
 if (!store) console.log("[analyze] store=off (SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY 없음) → 캐시·호출 제한 꺼짐");
 const limits = rateLimitsFromEnv((name) => Deno.env.get(name));
+if (!Deno.env.get("KAKAO_REST_API_KEY")) console.log("[analyze] warn=KAKAO_REST_API_KEY 없음 → 좌표 보강 꺼짐");
 const ipSalt = Deno.env.get("ANALYZE_IP_SALT") || undefined;
 if (store && !ipSalt) {
   console.log("[analyze] warn=ANALYZE_IP_SALT 없음 → IP를 HMAC 없이 SHA-256으로 해시 (supabase secrets set ANALYZE_IP_SALT=$(openssl rand -hex 32))");
@@ -25,6 +26,7 @@ Deno.serve((req: Request) =>
     anthropicApiKey: Deno.env.get("ANTHROPIC_API_KEY"),
     youtubeApiKey: Deno.env.get("YOUTUBE_API_KEY"),
     hikerapiKey: Deno.env.get("HIKERAPI_KEY"),
+    kakaoRestApiKey: Deno.env.get("KAKAO_REST_API_KEY") || undefined,
     store,
     limits,
     ipSalt,

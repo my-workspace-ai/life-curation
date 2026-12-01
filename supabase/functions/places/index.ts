@@ -1,0 +1,25 @@
+// Supabase Edge Function 진입점 (Deno). 로직은 handler.ts에 있고, 여기선 환경변수만 읽어 주입한다.
+import { handlePlaces } from "./handler.ts";
+import { createPostgrestStore } from "../_shared/store.ts";
+
+const fetchFn = (input: string, init?: RequestInit) => fetch(input, init);
+
+// 검색 호출 한도 카운터만 service_role로 쓴다 (analyze와 같은 저장소, 키 접두사 places-search:). 장소 추가·수정 RPC는 사용자 토큰.
+const store = createPostgrestStore({
+  supabaseUrl: Deno.env.get("SUPABASE_URL"),
+  serviceRoleKey: Deno.env.get("SUPABASE_SERVICE_ROLE_KEY"),
+  fetch: fetchFn,
+});
+if (!store) console.log("[places] store=off (SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY 없음) → 검색 호출 한도 꺼짐");
+const kakaoRestApiKey = Deno.env.get("KAKAO_REST_API_KEY") || undefined;
+if (!kakaoRestApiKey) console.log("[places] warn=KAKAO_REST_API_KEY 없음 → search는 CONFIG_MISSING");
+
+Deno.serve((req: Request) =>
+  handlePlaces(req, {
+    fetch: fetchFn,
+    supabaseUrl: Deno.env.get("SUPABASE_URL"),
+    supabaseAnonKey: Deno.env.get("SUPABASE_ANON_KEY"),
+    kakaoRestApiKey,
+    store,
+  })
+);

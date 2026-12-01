@@ -52,7 +52,7 @@
 - `saved`: 저장 결과. 비로그인 호출이거나 저장에 실패하면 `null` (분석 결과는 그대로 `ok: true`, 실패 원인은 백엔드 로그에만).
   - 조회와 저장 사이에 같은 게시물이 먼저 저장된 경우(동시 요청): 이번 분석 결과에 `saved.existing: true`를 붙여 돌려주고, 방금 올린 썸네일 파일은 지운다.
   - `existing: false`: 이번에 새로 저장함. `existing: true`: 이 사용자가 **같은 게시물**(아래 `post_key`)을 이미 저장해 둠 → **외부 호출(캡션 수집·Claude) 없이** 저장된 게시물(`caption`, `thumbnailUrl`, `places`)을 그대로 돌려준다. 응답 헤더 `X-Analyze-Cache: saved`.
-- `places`: 캡션에서 찾은 장소들, 캡션 등장 순, **0개 이상 최대 10개**. 문자열 필드의 깨진 문자(짝 없는 서로게이트)는 U+FFFD로 바꾼다. 장소가 하나면 1개, 없으면 `[]` (`ok: true` 그대로. 실패 처리는 별도 마일스톤).
+- `places`: 캡션에서 찾은 장소들, 캡션 등장 순. **새 분석은 0개 이상 최대 10개, 저장분 응답(`X-Analyze-Cache: saved`)은 최대 20개**(편집으로 게시물당 20곳까지 늘 수 있다. 저장 순서 `position` 순). 문자열 필드의 깨진 문자(짝 없는 서로게이트)는 U+FFFD로 바꾼다. 장소가 하나면 1개, 없으면 `[]` (`ok: true` 그대로. 실패 처리는 별도 마일스톤).
   - `place_name`은 항상 문자열 (이름을 특정할 수 없는 장소는 넣지 않는다). 이름이 같은 장소(공백·대소문자·문장부호 무시)는 하나만.
   - `lat`/`lng`: 게시물 **위치 태그**(현재 Instagram만)의 이름이 `place_name`과 맞는 장소 하나에만 채운다. 그 밖에는 둘 다 `null` (둘 중 하나만 채우지 않음).
   - 이름 맞춤: 공백·대소문자·문장부호를 무시하고 같으면 최우선, 아니면 **태그 이름이 장소명을 포함**할 때(장소명 2자 이상, 예: 태그 "해운대 암소갈비집 본점" ⊇ "암소갈비집"). 반대로 장소명이 태그 이름을 포함하면(태그 "성수동" ⊂ "성수동 감자탕") 동네·도시 태그일 가능성이 커서 붙이지 않는다. 동점이면 먼저 나온 장소. 맞는 장소가 없으면 장소가 하나뿐이어도 붙이지 않는다.
@@ -154,6 +154,51 @@
 [analyze] error=CAPTION_FETCH_FAILED message=... detail="<외부 응답 본문 등, URL·키 제거, 300자>"
 ```
 `detail`은 있을 때만 붙는다.
+
+## 좌표 보강 (analyze, 2026-12-02 추가, 응답 형식 변경 없음)
+- Claude 추출 뒤 `lat`·`lng`가 없는 장소마다 카카오 로컬 키워드 검색(`GET https://dapi.kakao.com/v2/local/search/keyword.json`, 헤더 `Authorization: KakaoAK {KAKAO_REST_API_KEY}`)을 호출한다. 검색어는 `mapQuery(place_name, address)`(`_shared/maps.ts`).
+- 결과 중 **이름이 일치하는 첫 항목**만 사용한다. 이름은 공백·특수문자를 빼고 소문자로 바꿔 비교한다.
+  - `address`에서 시·도나 시·군·구를 읽을 수 있으면 결과 주소의 시·도·시군구가 같아야 하고, 이름은 같거나 한쪽이 다른 쪽을 포함해야 한다(포함일 때 짧은 쪽 3자 이상).
+  - `address`가 없거나 "성수동"처럼 지역을 읽을 수 없으면 이름이 정확히 같을 때만 일치로 본다("스타벅스"는 "스타벅스 강남R점"과, "카페"는 "카페 어니언 성수"와 일치하지 않는다).
+  - 일치하는 결과가 없으면 그 장소는 그대로 둔다.
+- 보강 시간은 `min(2초, 남은 마감 시간 - RPC 몫 3초)`라 자동 저장을 밀어내지 않는다.
+- 채우는 값: `lat`·`lng`(카카오 `y`·`x`), `address`가 비어 있을 때만 도로명 주소(없으면 지번 주소). 이름·카테고리·메뉴는 바꾸지 않는다. 지도 링크는 채운 좌표로 다시 만든다.
+- 시간: 장소들을 병렬로 검색하고 전체 2초(남은 마감 시간이 더 짧으면 그만큼)로 끊는다. `KAKAO_REST_API_KEY`가 없거나 실패하면 보강을 건너뛰고 분석은 성공으로 응답한다. 로그 `[analyze] geocode=<채운 수>/<대상 수>`.
+- 보강한 결과를 캐시·저장한다. 캐시 버전을 `v2`로 올려 보강 전에 캐시된 결과는 읽지 않는다.
+
+## 장소 편집 — `places` 함수 (로그인 사용자, 2026-12-02 추가)
+`POST {SUPABASE_URL}/functions/v1/places`, 헤더는 analyze와 같다(`Authorization: Bearer <사용자 access token>`, `apikey`). 게이트웨이 JWT 검증은 끄고(`verify_jwt = false`) 함수가 `GET /auth/v1/user`로 사용자를 확인한다. 사용자 토큰이 아니면 401 `AUTH_REQUIRED`.
+
+| action | 요청 본문 | 성공 응답 (200) |
+|---|---|---|
+| `search` | `{ "action": "search", "query": "가게 이름 (1~100자)" }` | `{ "ok": true, "results": [SearchResult] }` (최대 10개) |
+| `add` | `{ "action": "add", "postId": "<uuid>", "place": PlaceInput }` | `{ "ok": true, "place": SavedPlace }` |
+| `update` | `{ "action": "update", "placeId": "<uuid>", "place": PlaceInput }` | `{ "ok": true, "place": SavedPlace }` |
+
+- `SearchResult` = `{ "place_name", "address" (도로명, 없으면 지번), "category" (카카오 category_name의 마지막 단계, 없으면 null), "lat", "lng" }`.
+- `PlaceInput` = `{ "place_name" (필수), "address"?, "category"?, "lat"?, "lng"?, "recommended_menu"? (문자열 배열), "mood"? }`. `lat`·`lng`는 둘 다 있거나 둘 다 없다. 길이 상한은 저장과 같고 앞뒤 공백을 뺀 문자 수(코드 포인트)로 잰다(`place_name` 1~200자, `address` 300, `category` 50, `mood` 100, 메뉴 20개×100자).
+- `update`는 보낸 필드로 장소를 **통째로 바꾼다**(빠진 선택 필드는 null·빈 배열). 이름이나 주소가 바뀌면 앱은 검색 결과를 고르게 해 좌표도 같이 보낸다. 좌표 없이 이름만 고친 경우 서버는 좌표를 지운다.
+- `SavedPlace` = My Page가 `places`에서 읽는 행과 같은 필드: `id`, `post_id`, `position`, `place_name`, `address`, `category`, `recommended_menu`, `mood`, `lat`, `lng`, `naver_map_url`, `kakao_map_url`, `origin`, `created_at`, `updated_at`.
+- 지도 링크는 서버가 `buildMapLinks`로 만든다(앱이 보내지 않는다).
+- 삭제는 함수를 거치지 않고 앱이 supabase-js로 `places` 행을 직접 지운다(RLS 본인 행 삭제).
+
+실패 응답은 `{ "ok": false, "error": { "code", "message" } }`.
+
+| code | HTTP | 언제 |
+|---|---|---|
+| `BAD_REQUEST` | 400 | JSON이 아니거나 action·필드 형식·길이가 맞지 않음 |
+| `AUTH_REQUIRED` | 401 | 사용자 토큰이 없거나 검증 실패. RPC 401·403은 토큰 오류 코드(GoTrue `bad_jwt`·`session_not_found`·`session_expired`·`user_not_found`, PostgREST `PGRST301`~`PGRST303`)일 때만 |
+| `NOT_FOUND` | 404 | 게시물·장소가 없거나 본인 것이 아님 |
+| `LIMIT_EXCEEDED` | 409 | 게시물당 장소 20개 초과 |
+| `RATE_LIMITED` | 429 | 사용자당 `search` 시간 60회·하루 300회 초과 (`Retry-After` 헤더) |
+| `SEARCH_FAILED` | 502 | 카카오 검색 실패·시간 초과(3초) |
+| `CONFIG_MISSING` | 500 | `KAKAO_REST_API_KEY` 등 서버 설정 없음 |
+| `SERVICE_UNAVAILABLE` | 503 | auth 서버·PostgREST 장애, 게이트웨이 키 오류(`Invalid API key`), RPC 5xx·네트워크 오류. 서버 설정 문제로 앱이 로그아웃하지 않도록 401과 구분한다 |
+
+### DB (마이그레이션 `20261202110000_place_editing.sql`)
+- `places`에 `origin text not null default 'ai' check (origin in ('ai', 'user'))`, `updated_at timestamptz not null default now()` 추가. 함수로 추가·수정한 장소는 `origin = 'user'`.
+- `rpc/add_place(p_post_id, p_place jsonb, p_naver_map_url, p_kakao_map_url)`, `rpc/update_place(p_place_id, p_place jsonb, p_naver_map_url, p_kakao_map_url)`: security definer, `set search_path = ''`. 게시물·장소 소유자가 `auth.uid()`가 아니면 `NOT_FOUND`로 처리할 수 있게 예외를 낸다. 입력 상한과 지도 링크 접두사는 `save_analysis`와 같이 검증한다. `add_place`의 `position`은 그 게시물의 최댓값 + 1이고, 장소가 20개면 거부한다. `authenticated`에게만 실행 권한을 준다.
+- 함수는 사용자 토큰으로 RPC를 호출한다(service_role 미사용).
 
 ## 알려진 한계 (2026-12-01)
 - 사용자 토큰처럼 보이는 위조 JWT를 보내면 요청마다 `GET /auth/v1/user`를 한 번 부른다. 이 호출 자체에는 호출 제한이 없다 (IP 한도는 분석 단계에서만 쓴다).

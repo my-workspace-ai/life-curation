@@ -6,7 +6,7 @@ on:
     # main은 재설계 이전 구버전 (ADR-022 병합 미결정).
     branches: [main, redesign/expo-supabase]
   pull_request:
-  # Actions 탭에서 수동 실행 (redesign/expo-supabase 선택 시 analyze도 배포)
+  # Actions 탭에서 수동 실행 (redesign/expo-supabase 선택 시 analyze·places도 배포)
   workflow_dispatch:
 
 jobs:
@@ -46,7 +46,7 @@ jobs:
         run: npm run typecheck
 
   deploy-analyze:
-    # 작업 브랜치 redesign/expo-supabase에 병합(push)되고 테스트가 통과하면 analyze 함수를 자동 배포한다.
+    # 작업 브랜치 redesign/expo-supabase에 병합(push)되고 테스트가 통과하면 analyze·places 함수를 자동 배포한다.
     # main은 재설계 이전 구버전이라 배포하지 않는다 (main에서 배포하면 구버전이 올라갈 위험).
     # 필요한 저장소 Secrets: SUPABASE_ACCESS_TOKEN, SUPABASE_PROJECT_REF (docs/setup.md 참고)
     needs: test
@@ -71,3 +71,6 @@ jobs:
       - name: Deploy analyze
         if: steps.check.outputs.skip != 'true'
         run: supabase functions deploy analyze --project-ref "$SUPABASE_PROJECT_REF" --no-verify-jwt
+      - name: Deploy places
+        if: steps.check.outputs.skip != 'true'
+        run: supabase functions deploy places --project-ref "$SUPABASE_PROJECT_REF" --no-verify-jwt

@@ -15,7 +15,8 @@ export const CACHE_TTL_SECONDS = 30 * 24 * 3600;
  * 캐시 버전. 모델·프롬프트·장소 형식이 바뀌면 올린다 → 이전 항목은 읽지 않는다 (다음 분석 때 덮어씀).
  * 지도 링크와 deprecated result는 캐시에 넣지 않고 응답 때 다시 만든다.
  */
-export const CACHE_VERSION = `v1:${CLAUDE_MODEL}`;
+// v2: 카카오 좌표 보강 추가 (2026-12-02). v1 항목은 보강 전 결과라 읽지 않는다
+export const CACHE_VERSION = `v2:${CLAUDE_MODEL}`;
 
 /** 호출 한도. 캐시 적중·잘못된 요청은 세지 않고, 외부 호출(캡션 수집 + Claude)을 하는 요청만 센다. 0 이하 = 제한 없음 */
 export interface RateLimits {
@@ -240,15 +241,31 @@ export async function rateLimitSubject(req: Request, salt?: string): Promise<Quo
   return { id: `ip:${await hashBucket(ipBucket(ip), salt)}`, source };
 }
 
-/** 이번 요청이 올릴 카운터 목록 (KST 고정 창). 한도 0 이하는 뺀다. ip_* 한도는 주체(subject)별 한도다 */
-export function quotaPlan(subjectId: string, limits: RateLimits, now: Date): QuotaPlanItem[] {
+/** KST 고정 창: 시간·날짜 id와 다음 창까지 남은 초. 다른 한도(places 검색 등)도 같은 창을 쓴다 */
+export interface KstWindows {
+  /** 2026-12-01T10 */
+  hourId: string;
+  /** 2026-12-01 */
+  dayId: string;
+  untilNextHour: number;
+  untilNextDay: number;
+}
+
+export function kstWindows(now: Date): KstWindows {
   const kst = new Date(now.getTime() + KST_OFFSET_MS);
   const iso = kst.toISOString();
-  const hourId = iso.slice(0, 13); // 2026-12-01T10
-  const dayId = iso.slice(0, 10); // 2026-12-01
   const secOfDay = kst.getUTCHours() * 3600 + kst.getUTCMinutes() * 60 + kst.getUTCSeconds();
-  const untilNextHour = 3600 - (secOfDay % 3600);
-  const untilNextDay = 86400 - secOfDay;
+  return {
+    hourId: iso.slice(0, 13),
+    dayId: iso.slice(0, 10),
+    untilNextHour: 3600 - (secOfDay % 3600),
+    untilNextDay: 86400 - secOfDay,
+  };
+}
+
+/** 이번 요청이 올릴 카운터 목록 (KST 고정 창). 한도 0 이하는 뺀다. ip_* 한도는 주체(subject)별 한도다 */
+export function quotaPlan(subjectId: string, limits: RateLimits, now: Date): QuotaPlanItem[] {
+  const { hourId, dayId, untilNextHour, untilNextDay } = kstWindows(now);
   const plan: QuotaPlanItem[] = [
     // 전체 한도를 먼저: 이미 다 썼으면 IP 카운터를 올리지 않는다 (어차피 트랜잭션으로 함께 롤백되지만 의미상 순서)
     { kind: "global_day", key: `global:d:${dayId}`, limit: limits.globalPerDay, ttlSeconds: 2 * 86400, retryAfterSeconds: untilNextDay },

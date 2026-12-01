@@ -121,3 +121,10 @@ test('describeFailure: RATE_LIMITED 는 Retry-After 1시간 이내면 재시도 
   assert.equal(f(40000).retryable, false);
   assert.equal(f(undefined).retryable, true);
 });
+
+test('placesOf: 편집으로 늘어난 저장분(최대 20곳)도 자르지 않는다', () => {
+  const twenty = Array.from({ length: 20 }, (_, i) => ({ ...R, place_name: `장소 ${i + 1}` }));
+  const places = placesOf({ places: twenty });
+  assert.equal(places.length, 20);
+  assert.equal(places[19].place_name, '장소 20');
+});
