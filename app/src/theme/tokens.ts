@@ -6,6 +6,8 @@
  *   - 코랄은 흰 글자와 대비가 부족하므로, 코랄로 채운 버튼·배지의 글자는 같은 계열의 진한 색(textOnAccent)을 쓴다.
  *   - 코랄을 글자색으로 쓸 때(링크, 토글)는 대비를 맞춘 accentText를 쓴다.
  * 무드: 깔끔하고 미니멀 (ADR-016)
+ *
+ * 화면에서는 `useTheme()` / `useThemedStyles(makeStyles)` (theme/useTheme.ts)로 현재 모드의 색을 받는다.
  */
 
 export type ColorScheme = 'light' | 'dark';
@@ -63,9 +65,6 @@ export function getColors(scheme: ColorScheme | null | undefined): Colors {
   return scheme === 'dark' ? palettes.dark : palettes.light;
 }
 
-/** 하위 호환: 다크모드 연결 전까지 정적 스타일이 참조하는 라이트 세트. */
-export const colors: Colors = palettes.light;
-
 export const spacing = {
   xs: 4,
   sm: 8,
@@ -102,5 +101,5 @@ export const lineHeight = {
   title: 30,
 } as const;
 
-export const tokens = { colors, palettes, getColors, spacing, radius, fontSize, fontWeight, lineHeight };
+export const tokens = { palettes, getColors, spacing, radius, fontSize, fontWeight, lineHeight };
 export default tokens;

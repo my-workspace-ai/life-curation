@@ -1,17 +1,27 @@
+import { useEffect } from 'react';
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
+import * as SystemUI from 'expo-system-ui';
 
-import { colors, fontWeight } from '@/theme/tokens';
+import { fontWeight } from '@/theme/tokens';
+import { useTheme } from '@/theme/useTheme';
 
 export default function RootLayout() {
+  const { scheme, colors } = useTheme();
+
+  // 루트 뷰 배경도 모드에 맞춰 화면 전환·키보드 뒤로 흰 배경이 비치지 않게 한다
+  useEffect(() => {
+    SystemUI.setBackgroundColorAsync(colors.background).catch(() => {});
+  }, [colors.background]);
+
   return (
     <>
-      <StatusBar style="dark" />
+      <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
       <Stack
         screenOptions={{
           headerStyle: { backgroundColor: colors.background },
           headerTintColor: colors.textPrimary,
-          headerTitleStyle: { fontWeight: fontWeight.semibold },
+          headerTitleStyle: { fontWeight: fontWeight.semibold, color: colors.textPrimary },
           headerShadowVisible: false,
           contentStyle: { backgroundColor: colors.background },
         }}

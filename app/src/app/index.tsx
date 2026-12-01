@@ -4,9 +4,12 @@ import { router } from 'expo-router';
 
 import { Button } from '@/components/Button';
 import { extractFirstUrl } from '@/lib/extractUrl';
-import { colors, fontSize, fontWeight, lineHeight, radius, spacing } from '@/theme/tokens';
+import { fontSize, fontWeight, lineHeight, radius, spacing, type Colors } from '@/theme/tokens';
+import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
 export default function Home() {
+  const { scheme, colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
   const [input, setInput] = useState('');
   const [inputError, setInputError] = useState<string | null>(null);
 
@@ -43,6 +46,8 @@ export default function Home() {
             }}
             placeholder="https://vt.tiktok.com/..."
             placeholderTextColor={colors.textTertiary}
+            selectionColor={colors.accent}
+            keyboardAppearance={scheme}
             autoCapitalize="none"
             autoCorrect={false}
             keyboardType="url"
@@ -57,39 +62,40 @@ export default function Home() {
   );
 }
 
-const styles = StyleSheet.create({
-  flex: { flex: 1, backgroundColor: colors.background },
-  container: { padding: spacing.xl, gap: spacing.lg },
-  title: {
-    fontSize: fontSize.title,
-    lineHeight: lineHeight.title,
-    fontWeight: fontWeight.bold,
-    color: colors.textPrimary,
-    marginBottom: spacing.sm,
-  },
-  card: {
-    backgroundColor: colors.surface,
-    borderRadius: radius.lg,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-    padding: spacing.lg,
-    gap: spacing.sm,
-  },
-  sectionLabel: {
-    fontSize: fontSize.caption,
-    fontWeight: fontWeight.semibold,
-    color: colors.textTertiary,
-    marginBottom: spacing.xs,
-  },
-  step: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: colors.textSecondary },
-  input: {
-    minHeight: 72,
-    borderRadius: radius.md,
-    backgroundColor: colors.surfaceMuted,
-    padding: spacing.md,
-    fontSize: fontSize.body,
-    color: colors.textPrimary,
-    textAlignVertical: 'top',
-  },
-  error: { fontSize: fontSize.caption, color: colors.danger },
-});
+const makeStyles = (c: Colors) =>
+  StyleSheet.create({
+    flex: { flex: 1, backgroundColor: c.background },
+    container: { padding: spacing.xl, gap: spacing.lg },
+    title: {
+      fontSize: fontSize.title,
+      lineHeight: lineHeight.title,
+      fontWeight: fontWeight.bold,
+      color: c.textPrimary,
+      marginBottom: spacing.sm,
+    },
+    card: {
+      backgroundColor: c.surface,
+      borderRadius: radius.lg,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: c.border,
+      padding: spacing.lg,
+      gap: spacing.sm,
+    },
+    sectionLabel: {
+      fontSize: fontSize.caption,
+      fontWeight: fontWeight.semibold,
+      color: c.textTertiary,
+      marginBottom: spacing.xs,
+    },
+    step: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textSecondary },
+    input: {
+      minHeight: 72,
+      borderRadius: radius.md,
+      backgroundColor: c.surfaceMuted,
+      padding: spacing.md,
+      fontSize: fontSize.body,
+      color: c.textPrimary,
+      textAlignVertical: 'top',
+    },
+    error: { fontSize: fontSize.caption, color: c.danger },
+  });

@@ -1,6 +1,7 @@
 import { Pressable, StyleSheet, Text } from 'react-native';
 
-import { colors, fontSize, fontWeight, radius, spacing } from '@/theme/tokens';
+import { fontSize, fontWeight, radius, spacing, type Colors } from '@/theme/tokens';
+import { useThemedStyles } from '@/theme/useTheme';
 
 type Props = {
   label: string;
@@ -10,10 +11,12 @@ type Props = {
 };
 
 export function Button({ label, onPress, variant = 'primary', disabled }: Props) {
+  const styles = useThemedStyles(makeStyles);
   const primary = variant === 'primary';
   return (
     <Pressable
       accessibilityRole="button"
+      accessibilityState={{ disabled: !!disabled }}
       onPress={onPress}
       disabled={disabled}
       style={({ pressed }) => [
@@ -27,21 +30,23 @@ export function Button({ label, onPress, variant = 'primary', disabled }: Props)
   );
 }
 
-const styles = StyleSheet.create({
-  base: {
-    paddingVertical: spacing.md,
-    paddingHorizontal: spacing.lg,
-    borderRadius: radius.md,
-    alignItems: 'center',
-  },
-  primary: { backgroundColor: colors.accent },
-  secondary: {
-    backgroundColor: colors.surface,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-  },
-  dimmed: { opacity: 0.6 },
-  label: { fontSize: fontSize.body, fontWeight: fontWeight.semibold },
-  labelPrimary: { color: colors.textOnAccent },
-  labelSecondary: { color: colors.textPrimary },
-});
+const makeStyles = (c: Colors) =>
+  StyleSheet.create({
+    base: {
+      paddingVertical: spacing.md,
+      paddingHorizontal: spacing.lg,
+      borderRadius: radius.md,
+      alignItems: 'center',
+    },
+    // 코랄 채움 → 글자는 textOnAccent
+    primary: { backgroundColor: c.accent },
+    secondary: {
+      backgroundColor: c.surface,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: c.border,
+    },
+    dimmed: { opacity: 0.6 },
+    label: { fontSize: fontSize.body, fontWeight: fontWeight.semibold },
+    labelPrimary: { color: c.textOnAccent },
+    labelSecondary: { color: c.textPrimary },
+  });
