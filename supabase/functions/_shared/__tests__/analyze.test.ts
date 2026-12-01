@@ -59,6 +59,7 @@ test("TikTok 성공: 계약 형식 + 로그 형식", async () => {
     sourceUrl: "https://www.tiktok.com/@foodie/video/7300000000000000000",
     caption: "성수 숨은 파스타집 🍝 #성수맛집 #데이트코스",
     thumbnailUrl: null,
+    saved: null,
     places: [
       {
         place_name: "성수 파스타집",
@@ -82,6 +83,7 @@ test("TikTok 성공: 계약 형식 + 로그 형식", async () => {
   });
   assert.deepEqual(lines, [
     "[analyze] platform=tiktok url=https://www.tiktok.com/@foodie/video/7300000000000000000",
+    "[analyze] user=anon",
     '[analyze] caption="성수 숨은 파스타집 🍝 #성수맛집 #데이트코스" length=25',
     `[analyze] places=${JSON.stringify(body.places)}`,
   ]);
@@ -163,7 +165,7 @@ test("LLM_FAILED 502", async () => {
   ]);
   const { d, lines } = deps(fetch);
   await expectError(post({ url: "https://www.tiktok.com/@a/video/1" }), d, 502, "LLM_FAILED", "tiktok");
-  assert.equal(lines[1], '[analyze] caption="캡션" length=2');
+  assert.equal(lines[2], '[analyze] caption="캡션" length=2');
   assert.match(lines.at(-1)!, /^\[analyze\] error=LLM_FAILED/);
 
   const { d: noKey } = deps(happyFetch().fetch, { anthropicApiKey: undefined });
@@ -179,7 +181,7 @@ test("로그: 캡션은 앞 300자 + 전체 길이, 외부 응답 본문은 응�
   const { d, lines } = deps(fetch);
   const res = await handleAnalyze(post({ url: "https://www.tiktok.com/@a/video/1" }), d);
   const raw = await res.text();
-  assert.equal(lines[1], `[analyze] caption=${JSON.stringify("🍝".repeat(300))} length=1000`);
+  assert.equal(lines[2], `[analyze] caption=${JSON.stringify("🍝".repeat(300))} length=1000`);
   assert.ok(!raw.includes("INTERNAL-BODY-123"), raw);
   assert.equal(JSON.parse(raw).error.message, "Claude API HTTP 500");
   assert.match(lines.at(-1)!, /^\[analyze\] error=LLM_FAILED message=Claude API HTTP 500 detail=".*INTERNAL-BODY-123/);

@@ -10,12 +10,17 @@ import { attachLocation } from "../_shared/places.ts";
 import { withMapLinks } from "../_shared/maps.ts";
 import { AnalyzeError, ERROR_STATUS, charLength, safeDetail, truncate } from "../_shared/types.ts";
 import type { CollectedPost, ErrorCode, FetchLike, Place, Platform, PlaceResult } from "../_shared/types.ts";
+import { autoSave, findExisting, resolveUser } from "../_shared/save.ts";
+import type { SaveResult } from "../_shared/posts.ts";
 
 export interface AnalyzeDeps {
   fetch: FetchLike;
   anthropicApiKey: string | undefined;
   youtubeApiKey: string | undefined;
   hikerapiKey: string | undefined;
+  /** SUPABASE_URL / SUPABASE_ANON_KEY (Edge Functions 자동 주입). 둘 중 하나라도 없으면 저장 기능만 끈다 */
+  supabaseUrl?: string | undefined;
+  supabaseAnonKey?: string | undefined;
   log?: (line: string) => void;
 }
 
@@ -40,6 +45,8 @@ export interface AnalyzeSuccess {
   caption: string;
   /** 게시물 썸네일 (https, 없으면 null). 플랫폼 CDN 주소라 만료될 수 있다 */
   thumbnailUrl: string | null;
+  /** 저장 결과 (계약 "저장"). 비로그인이거나 저장 실패면 null */
+  saved: SaveResult | null;
   /** 캡션에서 찾은 장소들 (0개 이상, 등장 순) */
   places: Place[];
   /** @deprecated places[0] 의 PlaceResult 필드 (없으면 모두 null). 구버전 앱 호환용, 앱 재배포 후 제거 */
@@ -121,6 +128,21 @@ export async function handleAnalyze(req: Request, deps: AnalyzeDeps): Promise<Re
   platform = info.platform;
   log(`[analyze] platform=${info.platform} url=${info.url}`);
 
+  // 2-1. 로그인 사용자 판별 + 이미 저장한 게시물이면 외부 호출 없이 그대로 (_shared/save.ts)
+  const user = await resolveUser(req.headers.get("authorization"), {
+    fetch: deps.fetch,
+    supabaseUrl: deps.supabaseUrl,
+    supabaseAnonKey: deps.supabaseAnonKey,
+    secrets: [deps.anthropicApiKey, deps.youtubeApiKey, deps.hikerapiKey],
+    log,
+  });
+  if (user.status === "invalid") return fail("AUTH_INVALID", "로그인 세션이 만료되었거나 올바르지 않습니다", user.detail);
+  const session = user.status === "user" ? user.session : null;
+  const existing = session ? await findExisting(session, info.url) : null;
+  if (existing) {
+    return json({ ok: true, platform: info.platform, sourceUrl: info.url, ...existing, result: legacyResult(existing.places) }, 200);
+  }
+
   // 3. 캡션 수집
   let post: CollectedPost;
   try {
@@ -150,8 +172,12 @@ export async function handleAnalyze(req: Request, deps: AnalyzeDeps): Promise<Re
   }
   log(`[analyze] places=${JSON.stringify(places)}`);
 
+  // 7. 자동 저장 (로그인 사용자만, 실패해도 ok:true). 성공 응답 직전에 둔다
+  const { saved, thumbnailUrl } = await autoSave(session, {
+    sourceUrl: info.url, platform: info.platform, caption, thumbnailUrl: post.thumbnailUrl, places,
+  });
   return json(
-    { ok: true, platform: info.platform, sourceUrl: info.url, caption, thumbnailUrl: post.thumbnailUrl, places, result: legacyResult(places) },
+    { ok: true, platform: info.platform, sourceUrl: info.url, caption, thumbnailUrl, saved, places, result: legacyResult(places) },
     200,
   );
 }

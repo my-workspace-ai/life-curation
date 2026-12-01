@@ -112,7 +112,7 @@ URL 폴리필(`react-native-url-polyfill`)은 넣지 않았습니다. Expo SDK 5
    - *Supabase 카카오 공급자는 기본으로 `account_email` 동의를 요청합니다. 이메일 동의 항목을 켤 수 없으면(비즈 앱 아님) Supabase 카카오 공급자 설정의 "이메일 없는 사용자 허용"(Allow users without an email) 옵션을 켜세요.
 2. **Supabase 대시보드**: Authentication → Sign In / Providers → **Kakao** 켜기, REST API 키·Client Secret 입력
 3. **Supabase 대시보드**: Authentication → URL Configuration → **Redirect URLs** 에 `lifecuration://auth-callback` 추가 (없으면 로그인 후 앱으로 돌아오지 않고 Site URL 로 감)
-4. 마이그레이션 `../supabase/migrations/20261201000000_posts_places.sql` 적용 (`posts`·`places` 테이블, `thumbnails` 버킷)
+4. 마이그레이션 `../supabase/migrations/20261201100000_posts_places.sql` 적용 (`posts`·`places` 테이블, `thumbnails` 버킷)
 
 ### 동작
 - 로그인: 홈 → **내 장소** → **카카오로 로그인** → 인앱 브라우저(iOS: ASWebAuthenticationSession, Android: Custom Tabs)에서 카카오 로그인 → `lifecuration://auth-callback?code=...` 로 돌아오면 code 를 세션으로 교환(PKCE). 오류(`error_description`)는 My Page 에 표시. 세션은 AsyncStorage 에 저장되고 앱이 포그라운드일 때 자동 갱신됩니다.

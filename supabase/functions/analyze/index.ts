@@ -7,5 +7,8 @@ Deno.serve((req: Request) =>
     anthropicApiKey: Deno.env.get("ANTHROPIC_API_KEY"),
     youtubeApiKey: Deno.env.get("YOUTUBE_API_KEY"),
     hikerapiKey: Deno.env.get("HIKERAPI_KEY"),
+    // Edge Functions에 자동 주입. 없으면 저장만 끄고 분석은 그대로
+    supabaseUrl: Deno.env.get("SUPABASE_URL"),
+    supabaseAnonKey: Deno.env.get("SUPABASE_ANON_KEY"),
   })
 );

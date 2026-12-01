@@ -80,7 +80,7 @@ Expo 계정(무료)을 만들고 `npm i -g eas-cli && eas login`.
 ### (1) DB 마이그레이션 적용
 ```bash
 # 저장소 루트, supabase link 가 된 상태에서
-supabase db push        # supabase/migrations/20261201000000_posts_places.sql → posts·places 테이블, save_analysis 함수, thumbnails 버킷
+supabase db push        # supabase/migrations/20261201100000_posts_places.sql → posts·places 테이블, save_analysis 함수, thumbnails 버킷
 ```
 대시보드 → Table Editor에 `posts`, `places`가 보이고, Storage에 `thumbnails`(Public) 버킷이 보이면 성공.
 

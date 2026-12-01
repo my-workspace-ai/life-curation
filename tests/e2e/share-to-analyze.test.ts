@@ -199,8 +199,10 @@ for (const c of SHARE_CASES) {
     for (const call of r.calls) assert.ok(call.init?.signal instanceof AbortSignal, `signal 없음: ${call.url}`);
     // 로그 형식 (계약의 로그 절)
     assert.equal(r.logs[0], `[analyze] platform=${c.platform} url=${c.sourceUrl}`);
-    assert.match(r.logs[1], /^\[analyze\] caption="/);
-    assert.match(r.logs[2], /^\[analyze\] places=\[/);
+    assert.equal(r.logs[1], "[analyze] user=anon"); // 비로그인 (publishable 키)
+    assert.match(r.logs[2], /^\[analyze\] caption="/);
+    assert.match(r.logs[3], /^\[analyze\] places=\[/);
+    assert.equal(r.body.saved, null);
   });
 }
 

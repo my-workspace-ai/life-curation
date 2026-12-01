@@ -1,6 +1,6 @@
 /**
  * My Page: Supabase `posts`(+ `places`) 행 → 화면 모델 — 순수 함수 (Node 테스트용)
- * 스키마: supabase/migrations/20261201000000_posts_places.sql
+ * 스키마: supabase/migrations/20261201100000_posts_places.sql
  */
 import { isPlatform, safeHttpsUrl, toPlace, type Place, type Platform } from './analyzeClient.ts';
 

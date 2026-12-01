@@ -50,6 +50,7 @@
   - 플랫폼 CDN 주소라 **만료될 수 있다** (Instagram·TikTok은 서명 URL). 앱은 로드 실패 시 숨긴다. 저장(My Page) 단계에서 보관 방식을 정한다.
   - 앱은 `https`가 아니거나 필드가 없으면(구버전 서버) `null`로 본다.
 - `saved`: 저장 결과. 비로그인 호출이거나 저장에 실패하면 `null` (분석 결과는 그대로 `ok: true`, 실패 원인은 백엔드 로그에만).
+  - 조회와 저장 사이에 같은 URL이 먼저 저장된 경우(동시 요청): 이번 분석 결과에 `saved.existing: true`를 붙여 돌려주고, 방금 올린 썸네일 파일은 지운다.
   - `existing: false`: 이번에 새로 저장함. `existing: true`: 이 사용자가 같은 `sourceUrl`을 이미 저장해 둠 → **외부 호출(캡션 수집·Claude) 없이** 저장된 게시물(`caption`, `thumbnailUrl`, `places`)을 그대로 돌려준다.
 - `places`: 캡션에서 찾은 장소들, 캡션 등장 순, **0개 이상 최대 10개**. 문자열 필드의 깨진 문자(짝 없는 서로게이트)는 U+FFFD로 바꾼다. 장소가 하나면 1개, 없으면 `[]` (`ok: true` 그대로. 실패 처리는 별도 마일스톤).
   - `place_name`은 항상 문자열 (이름을 특정할 수 없는 장소는 넣지 않는다). 이름이 같은 장소(공백·대소문자·문장부호 무시)는 하나만.
@@ -66,7 +67,7 @@
 - 앱은 `places`가 없고 `result`만 있는 응답(구버전 서버)도 `result`를 1개짜리 `places`로 바꿔 처리한다.
 
 ## 저장 (로그인 사용자, 2026-12-01 추가)
-- 테이블: `posts`(게시물 1건 = 1행, `unique(user_id, source_url)`) + `places`(게시물의 장소들, `position` 순). 마이그레이션 `supabase/migrations/20261201000000_posts_places.sql`. RLS로 본인 행만.
+- 테이블: `posts`(게시물 1건 = 1행, `unique(user_id, source_url)`) + `places`(게시물의 장소들, `position` 순). 마이그레이션 `supabase/migrations/20261201100000_posts_places.sql`. RLS로 본인 행만.
 - 백엔드는 **사용자 토큰으로** PostgREST·Storage를 호출해 RLS를 그대로 받는다 (service_role 키 미사용).
 - 순서: 토큰 확인 → 같은 `sourceUrl` 저장분 조회(있으면 그대로 응답) → 분석 → 썸네일 복사 → `rpc/save_analysis`(게시물+장소 한 트랜잭션).
 - 토큰 판별: Bearer 토큰의 JWT payload가 `role: "authenticated"`이고 `sub`가 있으면 사용자 토큰으로 보고 `GET /auth/v1/user`로 검증한다. 그 밖(anon 키, `sb_publishable_...`, 토큰 없음)은 비로그인.
@@ -105,12 +106,15 @@
 ## 로그 (백엔드, POC 확인용)
 ```
 [analyze] platform=tiktok url=<정규화 URL>
+[analyze] user=<uuid> | user=anon                                ← platform 다음, caption 앞
 [analyze] platform=null url="<사용자 입력 url, JSON 문자열, 앞 300자>"   ← 지원하지 않는 URL
 [analyze] caption="<앞 300자, JSON 문자열>" length=<전체 글자 수>
-[analyze] user=<uuid> | user=anon
 [analyze] places=[...]
 [analyze] saved post=<uuid> existing=<true|false> thumbnail=<path|null>
-[analyze] save_error=<단계> message=... detail="..."              ← 저장 실패 (응답은 ok:true, saved:null)
+[analyze] save_error=<단계> message=... detail="..."
+```
+`save_error` 단계: `config`(Supabase URL·키 없음 → 비로그인 처리), `auth`(auth 서버 오류 → 비로그인 처리), `lookup`(기존 저장분 조회 실패 → 일반 분석), `rpc`(저장 실패 → `saved: null`)는 저장이 안 된 경우다. `thumbnail`(복사 실패), `upload`, `cleanup`(업로드 파일 정리 실패)은 **저장은 되고** 썸네일만 원본 CDN URL로 남는 경우다.
+```
 [analyze] error=CAPTION_FETCH_FAILED message=... detail="<외부 응답 본문 등, URL·키 제거, 300자>"
 ```
 `detail`은 있을 때만 붙는다.

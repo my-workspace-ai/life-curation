@@ -2,5 +2,6 @@
 project_id = "life-curation"
 
 [functions.analyze]
-# POC는 인증 없음. 앱은 anon key만 Authorization 헤더로 보낸다.
+# 게이트웨이 JWT 검증은 끈다: 앱은 비로그인이면 anon/publishable 키(sb_publishable_... 는 JWT가 아님),
+# 로그인이면 사용자 access token을 보낸다. 사용자 토큰 검증은 함수가 GET /auth/v1/user 로 직접 한다 (_shared/auth.ts).
 verify_jwt = false
