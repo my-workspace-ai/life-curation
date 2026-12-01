@@ -39,7 +39,7 @@
 
 ### 로컬 빌드 주의 (iOS)
 - Mac이 macOS 15(Sequoia)라 Xcode 26.3이 최신. Expo SDK 58의 `expo-modules-jsi`(58.0.24)가 Swift 6.2.4 동시성 검사로 컴파일되지 않는다 → `app/patches/expo-modules-jsi+58.0.24.patch`(`JavaScriptObject`를 `@unchecked Sendable`로)를 `patch-package`가 `npm install`/`npm ci` 뒤 `postinstall`로 자동 적용한다. 손으로 고칠 필요 없다. 이유·제거 조건은 `app/patches/README.md` (macOS·Xcode를 올려 패치 없이 빌드되면 지운다). `expo-modules-jsi` 버전이 바뀌면 패치를 다시 만든다.
-- `app/package-lock.json`이 일부 peer 의존성을 담고 있지 않아 기본 `npm ci`는 실패한다. 당분간 `npm ci --legacy-peer-deps`(CI도 동일). lockfile 재생성은 미결정.
+- `app/.npmrc`에 `legacy-peer-deps=true`. Expo SDK 58의 react 19.3.0 고정과 react-dom 19.3.1 peer 범위가 충돌해 기본 설정으론 ERESOLVE로 설치가 실패한다. lockfile도 이 설정으로 만든다. SDK를 올려 충돌이 없어지면 지운다.
 - 실기기 테스트는 Release 빌드(`npx expo run:ios --device <UDID> --configuration Release`)로 한다. Debug 빌드는 같은 Wi‑Fi의 Metro 접속이 필요한데 회사 네트워크에서 막혔다.
 
 ## 작업 방식: 오케스트레이터 + maker 서브에이전트 (ADR-015)
@@ -111,7 +111,7 @@ places (
 ```
 ├── CLAUDE.md
 ├── .claude/agents/               ← app-maker, backend-maker, qa-maker
-├── .github/workflows/ci.yml      ← 테스트·앱 타입 체크(main·redesign/expo-supabase push, PR) + main 병합 시 analyze 자동 배포 (Secrets 필요)
+├── .github/workflows/ci.yml      ← 테스트·앱 타입 체크(main·redesign/expo-supabase push, PR) + redesign/expo-supabase 병합 시 analyze 자동 배포 (Secrets 필요, 수동 실행 가능)
 ├── docs/
 │   ├── api-contract.md           ← 앱↔백엔드 유일한 계약
 │   └── setup.md                  ← 사용자가 직접 할 계정·키·결제 단계

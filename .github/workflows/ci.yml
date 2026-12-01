@@ -6,6 +6,8 @@ on:
     # main은 재설계 이전 구버전 (ADR-022 병합 미결정).
     branches: [main, redesign/expo-supabase]
   pull_request:
+  # Actions 탭에서 수동 실행 (redesign/expo-supabase 선택 시 analyze도 배포)
+  workflow_dispatch:
 
 jobs:
   test:
@@ -37,19 +39,18 @@ jobs:
           cache: npm
           cache-dependency-path: app/package-lock.json
       - name: Install dependencies
-        # package-lock.json이 일부 peer 의존성(react-native-reanimated 등)을 담고 있지 않아
-        # 기본 `npm ci`는 실패한다. lockfile을 다시 만들기 전까지 --legacy-peer-deps로 설치한다.
+        # app/.npmrc의 legacy-peer-deps=true가 적용된다 (Expo SDK 58 peer 충돌 우회).
         # postinstall(patch-package)이 patches/를 적용하므로 패치 파일이 깨지면 여기서 실패한다.
-        run: npm ci --legacy-peer-deps --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
       - name: Typecheck
         run: npm run typecheck
 
   deploy-analyze:
-    # main에 병합되고 테스트가 통과하면 analyze 함수를 자동 배포한다.
+    # 작업 브랜치 redesign/expo-supabase에 병합(push)되고 테스트가 통과하면 analyze 함수를 자동 배포한다.
+    # main은 재설계 이전 구버전이라 배포하지 않는다 (main에서 배포하면 구버전이 올라갈 위험).
     # 필요한 저장소 Secrets: SUPABASE_ACCESS_TOKEN, SUPABASE_PROJECT_REF (docs/setup.md 참고)
-    # 트리거 브랜치를 redesign/expo-supabase로 옮길지는 미결정 (현재는 main 그대로).
     needs: test
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/redesign/expo-supabase'
     runs-on: ubuntu-latest
     env:
       SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
