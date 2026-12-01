@@ -210,8 +210,24 @@ export interface QuotaPlanItem extends QuotaRequest {
   retryAfterSeconds: number;
 }
 
-/** 이번 요청이 올릴 카운터 목록 (KST 고정 창). 한도 0 이하는 뺀다 */
-export function quotaPlan(ipHash: string, limits: RateLimits, now: Date): QuotaPlanItem[] {
+/**
+ * 호출 한도를 세는 주체. 지금은 IP(해시)뿐이고, 로그인이 붙으면 이 함수만 바꿔
+ * `user:<auth uid>`(로그인) / `ip:<해시>`(비로그인)로 나누면 된다. 카운터 키·SQL은 그대로.
+ */
+export interface QuotaSubject {
+  /** 카운터 키 접두사. 예: ip:<해시 32자> */
+  id: string;
+  /** 로그용: 어디서 얻었는지 (cf-connecting-ip / x-forwarded-for / none …) */
+  source: string;
+}
+
+export async function rateLimitSubject(req: Request): Promise<QuotaSubject> {
+  const { ip, source } = clientIp(req);
+  return { id: `ip:${await hashBucket(ipBucket(ip))}`, source };
+}
+
+/** 이번 요청이 올릴 카운터 목록 (KST 고정 창). 한도 0 이하는 뺀다. ip_* 한도는 주체(subject)별 한도다 */
+export function quotaPlan(subjectId: string, limits: RateLimits, now: Date): QuotaPlanItem[] {
   const kst = new Date(now.getTime() + KST_OFFSET_MS);
   const iso = kst.toISOString();
   const hourId = iso.slice(0, 13); // 2026-12-01T10
@@ -222,8 +238,8 @@ export function quotaPlan(ipHash: string, limits: RateLimits, now: Date): QuotaP
   const plan: QuotaPlanItem[] = [
     // 전체 한도를 먼저: 이미 다 썼으면 IP 카운터를 올리지 않는다 (어차피 트랜잭션으로 함께 롤백되지만 의미상 순서)
     { kind: "global_day", key: `global:d:${dayId}`, limit: limits.globalPerDay, ttlSeconds: 2 * 86400, retryAfterSeconds: untilNextDay },
-    { kind: "ip_day", key: `ip:${ipHash}:d:${dayId}`, limit: limits.ipPerDay, ttlSeconds: 2 * 86400, retryAfterSeconds: untilNextDay },
-    { kind: "ip_hour", key: `ip:${ipHash}:h:${hourId}`, limit: limits.ipPerHour, ttlSeconds: 2 * 3600, retryAfterSeconds: untilNextHour },
+    { kind: "ip_day", key: `${subjectId}:d:${dayId}`, limit: limits.ipPerDay, ttlSeconds: 2 * 86400, retryAfterSeconds: untilNextDay },
+    { kind: "ip_hour", key: `${subjectId}:h:${hourId}`, limit: limits.ipPerHour, ttlSeconds: 2 * 3600, retryAfterSeconds: untilNextHour },
   ];
   return plan.filter((p) => p.limit > 0);
 }
@@ -249,14 +265,14 @@ export function limitMessage(kind: LimitKind, retryAfterSeconds: number): string
  */
 export async function consumeQuota(
   store: AnalyzeStore,
-  req: Request,
+  subject: QuotaSubject,
   limits: RateLimits,
   now: Date,
   log: Log,
 ): Promise<QuotaResult> {
-  const { ip, source } = clientIp(req);
+  const { source } = subject;
   try {
-    const plan = quotaPlan(await hashBucket(ipBucket(ip)), limits, now);
+    const plan = quotaPlan(subject.id, limits, now);
     if (plan.length === 0) return { ok: true };
     const hit = await store.consumeQuota(plan.map(({ key, limit, ttlSeconds }) => ({ key, limit, ttlSeconds })));
     const item = hit > 0 ? plan[hit - 1] : undefined;

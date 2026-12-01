@@ -12,6 +12,7 @@ import {
   limitMessage,
   parseCachedAnalysis,
   quotaPlan,
+  rateLimitSubject,
   rateLimitsFromEnv,
   readCache,
   writeCache,
@@ -71,7 +72,7 @@ test("hashBucket: 결정적, 32자 hex, IP 원문 미포함", async () => {
 
 test("quotaPlan: KST 창 키와 다음 창까지 남은 초", () => {
   // 2026-12-01T14:59:30Z = KST 2026-12-01 23:59:30
-  const plan = quotaPlan("h", { ipPerHour: 10, ipPerDay: 30, globalPerDay: 150 }, new Date("2026-12-01T14:59:30Z"));
+  const plan = quotaPlan("ip:h", { ipPerHour: 10, ipPerDay: 30, globalPerDay: 150 }, new Date("2026-12-01T14:59:30Z"));
   assert.deepEqual(
     plan.map((p) => [p.kind, p.key, p.limit, p.retryAfterSeconds]),
     [
@@ -81,7 +82,7 @@ test("quotaPlan: KST 창 키와 다음 창까지 남은 초", () => {
     ],
   );
   // KST 자정 직후 → 다음 날 키
-  const next = quotaPlan("h", DEFAULT_RATE_LIMITS, new Date("2026-12-01T15:00:00Z"));
+  const next = quotaPlan("ip:h", DEFAULT_RATE_LIMITS, new Date("2026-12-01T15:00:00Z"));
   assert.equal(next[0].key, "global:d:2026-12-02");
   assert.equal(next[2].key, "ip:h:h:2026-12-02T00");
   assert.equal(next[2].retryAfterSeconds, 3600);
@@ -90,7 +91,7 @@ test("quotaPlan: KST 창 키와 다음 창까지 남은 초", () => {
 });
 
 test("quotaPlan: 한도 0 이하는 제한 없음으로 뺀다", () => {
-  const plan = quotaPlan("h", { ipPerHour: 0, ipPerDay: -1, globalPerDay: 5 }, new Date());
+  const plan = quotaPlan("ip:h", { ipPerHour: 0, ipPerDay: -1, globalPerDay: 5 }, new Date());
   assert.deepEqual(plan.map((p) => p.kind), ["global_day"]);
 });
 
@@ -167,13 +168,13 @@ test("consumeQuota: 한도까지 허용, 넘으면 종류·메시지·Retry-Afte
   const now = new Date("2026-12-01T01:10:00Z"); // KST 10:10
   const r = req({ "x-forwarded-for": "203.0.113.7" });
   const logs: string[] = [];
-  assert.deepEqual(await consumeQuota(s, r, limits, now, (l) => logs.push(l)), { ok: true });
-  assert.deepEqual(await consumeQuota(s, r, limits, now, (l) => logs.push(l)), { ok: true });
-  const third = await consumeQuota(s, r, limits, now, (l) => logs.push(l));
+  assert.deepEqual(await consumeQuota(s, await rateLimitSubject(r), limits, now, (l) => logs.push(l)), { ok: true });
+  assert.deepEqual(await consumeQuota(s, await rateLimitSubject(r), limits, now, (l) => logs.push(l)), { ok: true });
+  const third = await consumeQuota(s, await rateLimitSubject(r), limits, now, (l) => logs.push(l));
   assert.deepEqual(third, { ok: false, kind: "ip_hour", message: "요청이 너무 많아요. 50분 뒤에 다시 시도해 주세요", retryAfterSeconds: 3000 });
   assert.equal(logs.at(-1), "[analyze] quota=exceeded limit=ip_hour ip_source=x-forwarded-for");
   // 다른 IP는 영향 없음
-  assert.deepEqual(await consumeQuota(s, req({ "x-forwarded-for": "198.51.100.1" }), limits, now, () => {}), { ok: true });
+  assert.deepEqual(await consumeQuota(s, await rateLimitSubject(req({ "x-forwarded-for": "198.51.100.1" })), limits, now, () => {}), { ok: true });
   // 저장소에 IP 원문이 남지 않는다
   assert.ok([...s.counters.keys()].every((k) => !k.includes("203.0.113.7")));
 });
@@ -182,8 +183,8 @@ test("consumeQuota: 전체 일일 한도", async () => {
   const s = fakeStore();
   const limits = { ipPerHour: 100, ipPerDay: 100, globalPerDay: 2 };
   const now = new Date();
-  for (const ip of ["1.1.1.1", "2.2.2.2"]) assert.equal((await consumeQuota(s, req({ "x-forwarded-for": ip }), limits, now, () => {})).ok, true);
-  const res = await consumeQuota(s, req({ "x-forwarded-for": "3.3.3.3" }), limits, now, () => {});
+  for (const ip of ["1.1.1.1", "2.2.2.2"]) assert.equal((await consumeQuota(s, await rateLimitSubject(req({ "x-forwarded-for": ip })), limits, now, () => {})).ok, true);
+  const res = await consumeQuota(s, await rateLimitSubject(req({ "x-forwarded-for": "3.3.3.3" })), limits, now, () => {});
   assert.equal(res.ok, false);
   assert.equal(res.ok === false && res.kind, "global_day");
 });
@@ -192,6 +193,15 @@ test("consumeQuota: 저장소 오류면 허용(fail-open) + 로그", async () =>
   const s = fakeStore();
   s.failWith = new Error("timeout");
   const logs: string[] = [];
-  assert.deepEqual(await consumeQuota(s, req(), DEFAULT_RATE_LIMITS, new Date(), (l) => logs.push(l)), { ok: true });
+  assert.deepEqual(await consumeQuota(s, await rateLimitSubject(req()), DEFAULT_RATE_LIMITS, new Date(), (l) => logs.push(l)), { ok: true });
   assert.match(logs[0], /^\[analyze\] quota=error ip_source=none detail=/);
+});
+
+test("rateLimitSubject: ip:<해시> (IPv6는 /64가 같으면 같은 주체), 출처 헤더 보고", async () => {
+  const a = await rateLimitSubject(req({ "cf-connecting-ip": "2001:db8:1:2::5" }));
+  const b = await rateLimitSubject(req({ "cf-connecting-ip": "2001:db8:1:2:ffff::9" }));
+  assert.match(a.id, /^ip:[0-9a-f]{32}$/);
+  assert.equal(a.id, b.id);
+  assert.equal(a.source, "cf-connecting-ip");
+  assert.deepEqual(quotaPlan(a.id, DEFAULT_RATE_LIMITS, new Date()).map((p) => p.key.startsWith(`${a.id}:`) || p.kind === "global_day"), [true, true, true]);
 });

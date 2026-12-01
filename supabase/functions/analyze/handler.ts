@@ -8,7 +8,7 @@ import { fetchInstagramPost } from "../_shared/collectors/instagram.ts";
 import { extractPlaces } from "../_shared/claude.ts";
 import { attachLocation } from "../_shared/places.ts";
 import { withMapLinks } from "../_shared/maps.ts";
-import { DEFAULT_RATE_LIMITS, cacheKey, consumeQuota, readCache, writeCache } from "../_shared/guard.ts";
+import { DEFAULT_RATE_LIMITS, cacheKey, consumeQuota, rateLimitSubject, readCache, writeCache } from "../_shared/guard.ts";
 import type { AnalyzeStore, CachedAnalysis, RateLimits } from "../_shared/guard.ts";
 import { AnalyzeError, ERROR_STATUS, charLength, safeDetail, truncate } from "../_shared/types.ts";
 import type { CollectedPost, ErrorCode, FetchLike, Place, Platform, PlaceResult } from "../_shared/types.ts";
@@ -141,26 +141,55 @@ export async function handleAnalyze(req: Request, deps: AnalyzeDeps): Promise<Re
   platform = info.platform;
   log(`[analyze] platform=${info.platform} url=${info.url}`);
 
-  // 2-1. 캐시 적중이면 외부 호출 없이 응답 (호출 한도도 쓰지 않음). 2-2. 아니면 호출 한도 1 사용 (_shared/guard.ts)
+  // 2-1. 캐시 적중이면 외부 호출 없이 결과를 얻는다 (호출 한도도 쓰지 않음). 2-2. 아니면 호출 한도 1 사용 (_shared/guard.ts)
   const store = deps.store ?? null;
   const now = deps.now ?? (() => new Date());
   const key = cacheKey(info);
+  let outcome: Analysis | null = null;
+  let cacheStatus: CacheStatus = store ? "miss" : "off";
   if (store) {
     const cached = await readCache(store, key, now(), log);
     if (cached) {
       try {
-        const res = success(info, cached, "hit");
+        outcome = { data: cached, places: withMapLinks(cached.places) };
+        cacheStatus = "hit";
         log(`[analyze] cache=hit key=${key} places=${cached.places.length}`);
-        return res;
       } catch (e) {
         // 캐시 행이 지도 링크 생성 중 예외를 내면 미스로 보고 새로 분석한다 (덮어써짐)
         log(`[analyze] cache=invalid key=${key} detail=${JSON.stringify(safeDetail(e))}`);
       }
     }
-    const quota = await consumeQuota(store, req, deps.limits ?? DEFAULT_RATE_LIMITS, now(), log);
-    if (!quota.ok) return fail("RATE_LIMITED", quota.message, undefined, { "Retry-After": String(quota.retryAfterSeconds) });
+    if (!outcome) {
+      const quota = await consumeQuota(store, await rateLimitSubject(req), deps.limits ?? DEFAULT_RATE_LIMITS, now(), log);
+      if (!quota.ok) return fail("RATE_LIMITED", quota.message, undefined, { "Retry-After": String(quota.retryAfterSeconds) });
+    }
   }
 
+  // 3~6. 새로 분석 (캡션 수집 → Claude → 위치 태그 → 지도 링크). 7. 성공만 캐시 (장소 0개도 성공, 실패는 일시적일 수 있어 캐시 안 함)
+  if (!outcome) {
+    const fresh = await analyzeFresh(info, deps, log, fail);
+    if (fresh instanceof Response) return fresh;
+    outcome = fresh;
+    if (store) await writeCache(store, key, info.platform, outcome.data, now(), log);
+  }
+
+  // 8. 응답 — 캐시 적중·새 분석이 같은 경로를 탄다 (응답 직전 후처리는 여기에)
+  return success(info, outcome.data, cacheStatus, outcome.places);
+}
+
+/** 캐시에 넣는 결과(data) + 지도 링크까지 붙인 응답용 장소(places) */
+interface Analysis {
+  data: CachedAnalysis;
+  places: Place[];
+}
+
+/** 외부 호출을 하는 분석 본체. 실패하면 계약 형식의 에러 Response */
+async function analyzeFresh(
+  info: PlatformInfo,
+  deps: AnalyzeDeps,
+  log: (line: string) => void,
+  fail: (code: ErrorCode, message: string, detail?: string) => Response,
+): Promise<Analysis | Response> {
   // 3. 캡션 수집
   let post: CollectedPost;
   try {
@@ -191,8 +220,5 @@ export async function handleAnalyze(req: Request, deps: AnalyzeDeps): Promise<Re
     return fail("LLM_FAILED", "장소 정리 중 오류", safeDetail(e));
   }
   log(`[analyze] places=${JSON.stringify(places)}`);
-
-  // 7. 성공만 캐시 (장소 0개도 성공). 실패는 일시적일 수 있어 캐시하지 않는다
-  if (store) await writeCache(store, key, info.platform, data, now(), log);
-  return success(info, data, store ? "miss" : "off", places);
+  return { data, places };
 }
