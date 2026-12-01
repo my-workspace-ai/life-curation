@@ -38,7 +38,8 @@
 | 한계 | 여러 곳을 정리한 게시물은 첫 곳만 추출하거나 장소를 못 찾음. 가게명이 사진 속 글자에만 있으면 추출 불가 |
 
 ### 로컬 빌드 주의 (iOS)
-- Mac이 macOS 15(Sequoia)라 Xcode 26.3이 최신. Expo SDK 58의 `expo-modules-jsi`가 Swift 6.2.4에서 컴파일되지 않아 `node_modules/expo-modules-jsi/apple/Sources/ExpoModulesJSI/Runtime/Values/JavaScriptObject.swift`를 로컬에서 고쳐 빌드했다. `npm install` 하면 사라지므로 다시 고쳐야 한다. macOS·Xcode를 올리면 필요 없다.
+- Mac이 macOS 15(Sequoia)라 Xcode 26.3이 최신. Expo SDK 58의 `expo-modules-jsi`(58.0.24)가 Swift 6.2.4 동시성 검사로 컴파일되지 않는다 → `app/patches/expo-modules-jsi+58.0.24.patch`(`JavaScriptObject`를 `@unchecked Sendable`로)를 `patch-package`가 `npm install`/`npm ci` 뒤 `postinstall`로 자동 적용한다. 손으로 고칠 필요 없다. 이유·제거 조건은 `app/patches/README.md` (macOS·Xcode를 올려 패치 없이 빌드되면 지운다). `expo-modules-jsi` 버전이 바뀌면 패치를 다시 만든다.
+- `app/package-lock.json`이 일부 peer 의존성을 담고 있지 않아 기본 `npm ci`는 실패한다. 당분간 `npm ci --legacy-peer-deps`(CI도 동일). lockfile 재생성은 미결정.
 - 실기기 테스트는 Release 빌드(`npx expo run:ios --device <UDID> --configuration Release`)로 한다. Debug 빌드는 같은 Wi‑Fi의 Metro 접속이 필요한데 회사 네트워크에서 막혔다.
 
 ## 작업 방식: 오케스트레이터 + maker 서브에이전트 (ADR-015)
@@ -110,13 +111,14 @@ places (
 ```
 ├── CLAUDE.md
 ├── .claude/agents/               ← app-maker, backend-maker, qa-maker
-├── .github/workflows/ci.yml      ← 테스트 + main 병합 시 analyze 자동 배포 (Secrets 필요)
+├── .github/workflows/ci.yml      ← 테스트·앱 타입 체크(main·redesign/expo-supabase push, PR) + main 병합 시 analyze 자동 배포 (Secrets 필요)
 ├── docs/
 │   ├── api-contract.md           ← 앱↔백엔드 유일한 계약
 │   └── setup.md                  ← 사용자가 직접 할 계정·키·결제 단계
 ├── scripts/setup-backend.sh      ← 백엔드 원클릭 세팅
 ├── app/                          ← Expo SDK 58, Expo Router
 │   ├── app.json / eas.json
+│   ├── patches/                  ← patch-package 패치 (expo-modules-jsi Swift 6 우회, README에 제거 조건)
 │   └── src/
 │       ├── app/                  ← _layout, index, handle-share, +native-intent
 │       ├── components/Button.tsx

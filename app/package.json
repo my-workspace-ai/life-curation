@@ -9,7 +9,8 @@
     "android": "expo run:android",
     "prebuild": "expo prebuild",
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test src/lib/__tests__/*.test.ts"
+    "test": "node --experimental-strip-types --test src/lib/__tests__/*.test.ts",
+    "postinstall": "patch-package"
   },
   "dependencies": {
     "expo": "~58.1.0",
@@ -27,6 +28,7 @@
   "devDependencies": {
     "@types/node": "^22.13.0",
     "@types/react": "~19.3.0",
+    "patch-package": "^8.0.1",
     "typescript": "~6.0.3"
   }
 }
