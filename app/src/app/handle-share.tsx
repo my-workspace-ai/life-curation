@@ -226,7 +226,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.xs,
   },
-  badgeText: { fontSize: fontSize.caption, fontWeight: fontWeight.medium, color: colors.accent },
+  badgeText: { fontSize: fontSize.caption, fontWeight: fontWeight.medium, color: colors.accentOnMuted },
   placeName: { fontSize: fontSize.display, fontWeight: fontWeight.bold, color: colors.textPrimary },
   field: { gap: spacing.xs },
   fieldLabel: { fontSize: fontSize.caption, fontWeight: fontWeight.semibold, color: colors.textTertiary },
@@ -246,7 +246,7 @@ const styles = StyleSheet.create({
     paddingTop: spacing.md,
   },
   captionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  toggle: { fontSize: fontSize.caption, color: colors.accent, fontWeight: fontWeight.medium },
+  toggle: { fontSize: fontSize.caption, color: colors.accentText, fontWeight: fontWeight.medium },
   captionText: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: colors.textSecondary },
   actions: { gap: spacing.sm },
 });

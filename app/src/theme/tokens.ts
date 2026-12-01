@@ -1,11 +1,16 @@
 /**
  * 디자인 토큰 — 화면은 이 파일의 값만 참조한다 (색 하드코딩 금지).
  *
- * 브랜드 컬러는 아직 정하는 중. 지금은 중립 회색 + `accent` 자리표시 하나.
- * 방향: 깔끔하고 미니멀, 차분한 계열. 브랜드 컬러가 정해지면 `accent*` 만 바꾸면 된다.
+ * 시그니처 컬러: Coral (결정 로그 ADR-017, 2026-12-01 확정)
+ *   - 라이트 #FF6B57 / 다크 #FF8574 (다크는 한 단계 밝힌 짝꿍 색)
+ *   - 코랄은 흰 글자와 대비가 부족하므로, 코랄로 채운 버튼·배지의 글자는 같은 계열의 진한 색(textOnAccent)을 쓴다.
+ *   - 코랄을 글자색으로 쓸 때(링크, 토글)는 대비를 맞춘 accentText를 쓴다.
+ * 무드: 깔끔하고 미니멀 (ADR-016)
  */
 
-export const colors = {
+export type ColorScheme = 'light' | 'dark';
+
+const light = {
   // 배경/표면
   background: '#F7F7F8',
   surface: '#FFFFFF',
@@ -16,16 +21,50 @@ export const colors = {
   textPrimary: '#18181B',
   textSecondary: '#52525B',
   textTertiary: '#A1A1AA',
-  textOnAccent: '#FFFFFF',
 
-  // 브랜드 자리표시 (TODO: 브랜드 컬러 확정 후 교체)
-  accent: '#5B6670',
-  accentMuted: '#E9ECEF',
+  // 시그니처 (Coral)
+  accent: '#FF6B57', // 채움: 버튼, 상단 띠, 인디케이터
+  accentMuted: '#FFE7E3', // 연한 채움: 칩, 배지 배경
+  accentText: '#C2412E', // 흰 배경 위 코랄 글자 (대비 4.5:1 이상)
+  accentOnMuted: '#8C2414', // accentMuted 위 글자
+  textOnAccent: '#4A1209', // accent 채움 위 글자
 
   // 상태
   danger: '#B42318',
   dangerMuted: '#FDECEA',
 } as const;
+
+const dark = {
+  background: '#0F1012',
+  surface: '#17181C',
+  surfaceMuted: '#222329',
+  border: '#2C2D33',
+
+  textPrimary: '#F2F2F3',
+  textSecondary: '#A8A8B0',
+  textTertiary: '#6E6E78',
+
+  accent: '#FF8574',
+  accentMuted: 'rgba(255, 133, 116, 0.18)',
+  accentText: '#FFB0A5',
+  accentOnMuted: '#FFB0A5',
+  textOnAccent: '#3F0F07',
+
+  danger: '#FF8A80',
+  dangerMuted: 'rgba(255, 138, 128, 0.15)',
+} as const;
+
+export type Colors = { [K in keyof typeof light]: string };
+
+export const palettes: Record<ColorScheme, Colors> = { light, dark };
+
+/** 시스템 설정(라이트/다크)에 맞는 색 세트. null/undefined는 라이트로 처리. */
+export function getColors(scheme: ColorScheme | null | undefined): Colors {
+  return scheme === 'dark' ? palettes.dark : palettes.light;
+}
+
+/** 하위 호환: 다크모드 연결 전까지 정적 스타일이 참조하는 라이트 세트. */
+export const colors: Colors = palettes.light;
 
 export const spacing = {
   xs: 4,
@@ -63,5 +102,5 @@ export const lineHeight = {
   title: 30,
 } as const;
 
-export const tokens = { colors, spacing, radius, fontSize, fontWeight, lineHeight };
+export const tokens = { colors, palettes, getColors, spacing, radius, fontSize, fontWeight, lineHeight };
 export default tokens;
