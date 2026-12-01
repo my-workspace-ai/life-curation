@@ -1,0 +1,6 @@
+# Life Curation — Supabase 로컬/배포 최소 설정 (POC)
+project_id = "life-curation"
+
+[functions.analyze]
+# POC는 인증 없음. 앱은 anon key만 Authorization 헤더로 보낸다.
+verify_jwt = false
