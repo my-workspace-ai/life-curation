@@ -7,6 +7,7 @@ import type { FetchLike } from "../../supabase/functions/_shared/types.ts";
 
 export const ANTHROPIC_KEY = "sk-ant-SECRET-anthropic-key-0001";
 export const YOUTUBE_KEY = "AIzaSECRET-youtube-key-0002";
+export const HIKERAPI_KEY = "hkSECRET-hikerapi-key-0003";
 
 export const YT_ID = "AbCdEfGhIj1";
 export const PLACE_JSON =
@@ -17,6 +18,7 @@ export const ALLOWED_HOSTS = new Set([
   "www.googleapis.com",
   "www.tiktok.com",
   "www.instagram.com",
+  "api.hikerapi.com",
   "api.anthropic.com",
 ]);
 
@@ -30,7 +32,9 @@ export type Handler = (url: string, init?: RequestInit) => Response | Promise<Re
 export interface Upstreams {
   youtube?: Handler;
   tiktok?: Handler;
+  /** www.instagram.com: /share/ 리다이렉트용 (게시물 HTML은 요청하지 않음) */
   instagram?: Handler;
+  hikerapi?: Handler;
   claude?: Handler;
 }
 
@@ -46,11 +50,13 @@ export const defaultUpstreams: Required<Upstreams> = {
   youtube: () =>
     json({ items: [{ snippet: { title: "성수 파스타 맛집 #shorts", description: "성수동 트러플 파스타", tags: ["성수맛집"] } }] }),
   tiktok: () => json({ title: "성수 숨은 파스타집 🍝 #성수맛집 #데이트코스", author_name: "foodie" }),
-  instagram: () =>
-    new Response(
-      '<html><head><meta property="og:description" content="1,234 likes, 5 comments - foodie on March 3, 2025: &quot;성수 숨은 파스타집 🍝 #성수맛집&quot;"></head></html>',
-      { status: 200, headers: { "content-type": "text/html" } },
-    ),
+  instagram: () => new Response(null, { status: 302, headers: { location: "https://www.instagram.com/reel/C9xYz_1AbC/?igsh=e2e" } }),
+  hikerapi: () =>
+    json({
+      code: "C9xYz_1AbC",
+      caption_text: "성수 숨은 파스타집 🍝 #성수맛집",
+      location: { name: "성수 파스타집", address: "서울 성동구 연무장길 12", city: "Seoul", lat: 37.54, lng: 127.05 },
+    }),
   claude: () => claudeText(PLACE_JSON),
 };
 
@@ -64,6 +70,7 @@ export function upstreamFetch(over: Upstreams = {}): { fetch: FetchLike; calls: 
     if (host === "www.googleapis.com") return await u.youtube(url, init);
     if (host === "www.tiktok.com" && new URL(url).pathname === "/oembed") return await u.tiktok(url, init);
     if (host === "www.instagram.com") return await u.instagram(url, init);
+    if (host === "api.hikerapi.com") return await u.hikerapi(url, init);
     if (host === "api.anthropic.com") return await u.claude(url, init);
     throw new Error(`unexpected outbound fetch: ${url}`);
   };
@@ -105,6 +112,7 @@ export async function shareToAnalyze(
     fetch,
     anthropicApiKey: ANTHROPIC_KEY,
     youtubeApiKey: YOUTUBE_KEY,
+    hikerapiKey: HIKERAPI_KEY,
     log: (l) => logs.push(l),
     ...depsOver,
   });

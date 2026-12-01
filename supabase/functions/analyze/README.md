@@ -8,7 +8,7 @@
 analyze/index.ts         Deno.serve 진입점 (환경변수 읽어 주입만)
 analyze/handler.ts       handleAnalyze(req, deps) — 검증·CORS·응답·로그
 _shared/platform.ts      URL → youtube/tiktok/instagram + 정규화
-_shared/collectors/      youtube.ts(Data API) · tiktok.ts(oEmbed) · instagram.ts(og 메타 태그)
+_shared/collectors/      youtube.ts(Data API) · tiktok.ts(oEmbed) · instagram.ts(HikerAPI)
 _shared/claude.ts        Messages API 호출 + JSON 파싱·정규화 (모델 상수 CLAUDE_MODEL)
 _shared/__tests__/       node:test 단위 테스트 (가짜 fetch)
 ```
@@ -35,6 +35,9 @@ supabase link --project-ref <PROJECT_REF>
   3. API 및 서비스 → 사용자 인증 정보 → 사용자 인증 정보 만들기 → **API 키**
   4. (권장) 키 수정 → API 제한사항 → YouTube Data API v3만 허용
   - 키는 요청 헤더 `X-Goog-Api-Key`로만 보낸다 (URL·로그·응답에 남지 않음).
+- **HikerAPI** (Instagram 수집, 유료): https://hikerapi.com 에서 가입 → 크레딧 충전 → Access Key 발급
+  - 키는 요청 헤더 `x-access-key`로만 보낸다 (URL·로그·응답에 남지 않음).
+  - 키가 없으면 Instagram만 `CAPTION_FETCH_FAILED`("HIKERAPI_KEY가 설정되지 않음")로 실패하고 YouTube·TikTok은 그대로 동작한다.
 
 ### 앱이 쓰는 공개 키 (anon / publishable)
 - 배포 프로젝트: 대시보드 → Project Settings → **API Keys** → Publishable 키(`sb_publishable_...`) 또는 Legacy의 `anon` 키
@@ -47,6 +50,7 @@ supabase link --project-ref <PROJECT_REF>
 # supabase/.env.local (gitignore 대상)
 ANTHROPIC_API_KEY=sk-ant-...
 YOUTUBE_API_KEY=...
+HIKERAPI_KEY=...
 
 supabase start                      # 로컬 스택 (Docker 필요)
 supabase status                     # API URL, Publishable/anon 키 확인
@@ -56,7 +60,7 @@ supabase functions serve analyze --env-file supabase/.env.local --no-verify-jwt
 ## 2. 배포
 
 ```bash
-supabase secrets set ANTHROPIC_API_KEY=sk-ant-... YOUTUBE_API_KEY=...
+supabase secrets set ANTHROPIC_API_KEY=sk-ant-... YOUTUBE_API_KEY=... HIKERAPI_KEY=...
 supabase functions deploy analyze --no-verify-jwt
 ```
 `main`에 병합되면 `.github/workflows/ci.yml`이 테스트 후 자동 배포한다 (저장소 Secrets 설정 시, `docs/setup.md` 7단계).
@@ -102,7 +106,12 @@ node --experimental-strip-types --no-warnings --test tests/e2e/*.test.ts 'supaba
 - 모델: `claude-haiku-5-5` (`_shared/claude.ts`의 `CLAUDE_MODEL`). Haiku 5.5는 기본값이 아닌 `temperature`에 400을 반환하므로
   보내지 않고, 짧은 추출 작업이라 `thinking: {type: "disabled"}`로 thinking 토큰이 `max_tokens`(1024)를 쓰지 않게 한다.
 - Claude 입력 캡션은 6,000자까지 (넘으면 잘렸다고 프롬프트에 표시). 캡션 안의 `<caption>` 태그는 이스케이프.
-- 외부 호출 타임아웃: 캡션 수집 10초, Claude 20초.
-- Instagram은 리다이렉트를 직접 따라가며(최대 5회) instagram.com 밖으로 나가면 실패. 로그인 벽이 뜨면 `CAPTION_FETCH_FAILED`.
-  약관 회색지대라 실서비스 전 재판단 (CLAUDE.md 미결정 사항).
+- 외부 호출 타임아웃: 캡션 수집 10초(Instagram은 HikerAPI 지연을 고려해 `/share/` 리다이렉트 포함 20초), Claude 20초.
+- Instagram은 HikerAPI `GET /v1/media/by/code?code=<shortcode>`로 `caption_text`와 위치 태그(`location.name`, 주소·도시)를 받는다.
+  위치 태그가 있으면 캡션 뒤에 빈 줄을 두고 `위치 태그: 이름 (주소, 도시)` 한 줄을 붙인다. 게시물 페이지 HTML은 로그인 벽 때문에 쓰지 않는다.
+  - shortcode는 `/reel/CODE`·`/p/CODE`에서 꺼낸다. `/share/...` 링크는 instagram.com 리다이렉트를 직접 따라가며(최대 5회)
+    Location이 `/reel/CODE`·`/p/CODE`가 되는 순간 그 코드를 쓴다. instagram.com 밖으로 나가거나 코드를 끝내 못 얻으면 실패.
+  - 실패 메시지: 크레딧 부족(402) → "Instagram 수집 API 크레딧 부족", 404 → "Instagram 게시물을 찾을 수 없음 (비공개/삭제)",
+    그 밖의 HTTP 오류 → `Instagram 수집 API HTTP <status>`. 응답 본문은 로그 `detail`에만 남는다.
+  - 약관 회색지대라 실서비스 전 재판단 (CLAUDE.md 미결정 사항).
 - TikTok oEmbed는 Embed 지원 종료 예고가 있어 응답 형식이 바뀔 수 있음 → `collectors/tiktok.ts`만 교체.

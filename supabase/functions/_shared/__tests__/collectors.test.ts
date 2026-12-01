@@ -2,14 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { buildYoutubeCaption, fetchYoutubeCaption } from "../collectors/youtube.ts";
 import { buildTiktokCaption, fetchTiktokCaption } from "../collectors/tiktok.ts";
-import {
-  decodeHtmlEntities,
-  nextInstagramUrl,
-  extractInstagramCaption,
-  extractQuotedCaption,
-  fetchInstagramCaption,
-  getMetaContent,
-} from "../collectors/instagram.ts";
+import { buildInstagramCaption, fetchInstagramCaption, nextInstagramUrl } from "../collectors/instagram.ts";
+import { detectPlatform } from "../platform.ts";
 import { AnalyzeError } from "../types.ts";
 import { fakeFetch, jsonResponse } from "./fake-fetch.ts";
 
@@ -80,58 +74,83 @@ test("TikTok: title 없음 / 404 → CAPTION_FETCH_FAILED", async () => {
   await assert.rejects(fetchTiktokCaption("https://www.tiktok.com/@a/video/1", { fetch }), isCaptionFail);
 });
 
-// ---------- Instagram ----------
-test("Instagram: HTML 엔티티 디코딩", () => {
-  assert.equal(decodeHtmlEntities("&quot;a&quot; &amp; &#39;b&#39; &#x1F35D; &#54620; &lt;x&gt; &unknown;"), `"a" & 'b' 🍝 한 <x> &unknown;`);
+// ---------- Instagram (HikerAPI) ----------
+const IG_KEY = "hk-SECRET-hiker-key";
+const igInfo = (url: string) => detectPlatform(url)!;
+const LOC = { name: "성수 파스타집", address: "서울 성동구 연무장길 12", city: "Seoul", lat: 37.54, lng: 127.05 };
+
+test("Instagram: 키는 x-access-key 헤더로만, shortcode는 code 쿼리로", async () => {
+  const { fetch, calls } = fakeFetch([[/api\.hikerapi\.com/, () => jsonResponse({ caption_text: "성수 파스타 🍝", location: null })]]);
+  const caption = await fetchInstagramCaption(igInfo("https://www.instagram.com/reel/C9xYz_1AbC/?igsh=x"), { apiKey: IG_KEY, fetch });
+  assert.equal(caption, "성수 파스타 🍝");
+  assert.equal(calls.length, 1);
+  const u = new URL(calls[0].url);
+  assert.equal(u.origin + u.pathname, "https://api.hikerapi.com/v1/media/by/code");
+  assert.equal(u.searchParams.get("code"), "C9xYz_1AbC");
+  assert.deepEqual([...u.searchParams.keys()], ["code"]);
+  assert.ok(!calls[0].url.includes(IG_KEY));
+  assert.equal((calls[0].init?.headers as Record<string, string>)["x-access-key"], IG_KEY);
+  assert.ok(calls[0].init?.signal instanceof AbortSignal);
 });
 
-test("Instagram: meta 속성 순서 무관", () => {
-  const html = `<meta content="B &amp; C" property="og:title"/><meta property='og:description' content='desc'>`;
-  assert.equal(getMetaContent(html, "og:title"), "B & C");
-  assert.equal(getMetaContent(html, "og:description"), "desc");
-  assert.equal(getMetaContent(html, "og:image"), null);
-});
-
-test("Instagram: og:description에서 따옴표 안 캡션 추출 (영문/국문)", () => {
+test("Instagram: 캡션 + 위치 태그 조립", () => {
   assert.equal(
-    extractQuotedCaption('1,234 likes, 5 comments - foodie on March 3, 2025: "성수 파스타 🍝 #성수맛집". '),
-    "성수 파스타 🍝 #성수맛집",
+    buildInstagramCaption({ caption_text: "  성수 숨은 파스타집 #성수맛집\n", location: LOC }),
+    "성수 숨은 파스타집 #성수맛집\n\n위치 태그: 성수 파스타집 (서울 성동구 연무장길 12, Seoul)",
   );
-  assert.equal(extractQuotedCaption('좋아요 12개, 댓글 3개 - foodie님, 2025년 3월 3일: "을지로 노포 \"호프\" 추천"'), '을지로 노포 "호프" 추천');
-  assert.equal(extractQuotedCaption("no quotes here"), null);
+  assert.equal(buildInstagramCaption({ caption_text: "캡션", location: { name: "A", address: "", city: "Seoul" } }), "캡션\n\n위치 태그: A (Seoul)");
+  assert.equal(buildInstagramCaption({ caption_text: "캡션", location: { name: "A", address: null, city: null } }), "캡션\n\n위치 태그: A");
+  // name 없는 위치는 무시
+  assert.equal(buildInstagramCaption({ caption_text: "캡션", location: { name: " ", address: "x" } }), "캡션");
 });
 
-test("Instagram: 페이지 HTML → 캡션", () => {
-  const html = `<html><head>
-    <meta property="og:title" content="foodie on Instagram: &quot;성수 파스타&quot;" />
-    <meta property="og:description" content="1,234 likes, 5 comments - foodie on March 3, 2025: &quot;성수 숨은 파스타집 &#x1F35D;&#10;서울 성동구 연무장길 12 #성수맛집&quot;. " />
-  </head></html>`;
-  assert.equal(extractInstagramCaption(html), "성수 숨은 파스타집 🍝\n서울 성동구 연무장길 12 #성수맛집");
+test("Instagram: 위치만 있음 / 캡션만 있음 / 둘 다 없음", () => {
+  assert.equal(buildInstagramCaption({ caption_text: null, location: LOC }), "위치 태그: 성수 파스타집 (서울 성동구 연무장길 12, Seoul)");
+  assert.equal(buildInstagramCaption({ caption_text: "캡션만", location: null }), "캡션만");
+  for (const m of [{ caption_text: null, location: null }, { caption_text: "  " }, {}, null]) {
+    assert.throws(() => buildInstagramCaption(m), (e) => isCaptionFail(e) && (e as Error).message === "Instagram 캡션이 비어 있음");
+  }
 });
 
-test("Instagram: og:description 없으면 og:title 사용", () => {
-  const html = `<meta property="og:title" content="foodie on Instagram: &quot;을지로 노포&quot;">`;
-  assert.equal(extractInstagramCaption(html), "을지로 노포");
+async function igError(handler: () => Response | Promise<Response>, opts: { apiKey?: string } = { apiKey: IG_KEY }) {
+  const { fetch, calls } = fakeFetch([[/api\.hikerapi\.com/, handler]]);
+  const err = await fetchInstagramCaption(igInfo("https://www.instagram.com/reel/C9xYz_1AbC/"), { apiKey: opts.apiKey, fetch }).catch((e) => e);
+  assert.ok(isCaptionFail(err), String(err));
+  return { err: err as AnalyzeError, calls };
+}
+
+test("Instagram: 키 없음 → 외부 호출 없이 실패", async () => {
+  const { err, calls } = await igError(() => jsonResponse({}), {});
+  assert.equal(err.message, "HIKERAPI_KEY가 설정되지 않음");
+  assert.equal(calls.length, 0);
 });
 
-test("Instagram: 로그인 벽 / 메타 없음 → CAPTION_FETCH_FAILED", () => {
-  assert.throws(() => extractInstagramCaption("<html><head><title>Instagram</title></head></html>"), isCaptionFail);
-  assert.throws(
-    () =>
-      extractInstagramCaption(
-        `<meta property="og:title" content="Instagram"><meta property="og:description" content="Create an account or log in to Instagram - Share what you&#039;re into.">`,
-      ),
-    isCaptionFail,
-  );
+test("Instagram: 402 / 404 / 429 / 타임아웃 / 깨진 JSON", async () => {
+  const insufficient = { state: false, error: "Top up your account at https://hikerapi.com/billing", exc_type: "InsufficientFunds" };
+  const r402 = await igError(() => jsonResponse(insufficient, 402));
+  assert.equal(r402.err.message, "Instagram 수집 API 크레딧 부족");
+  assert.match(r402.err.detail ?? "", /InsufficientFunds/);
+  assert.ok(!(r402.err.detail ?? "").includes("https://"));
+  assert.equal((await igError(() => jsonResponse({ detail: "Not found" }, 404))).err.message, "Instagram 게시물을 찾을 수 없음 (비공개/삭제)");
+  assert.equal((await igError(() => new Response("rate limited", { status: 429 }))).err.message, "Instagram 수집 API HTTP 429");
+  const timeout = await igError(() => {
+    throw new DOMException("Signal timed out.", "TimeoutError");
+  });
+  assert.equal(timeout.err.message, "Instagram 수집 API 호출 실패 (TimeoutError)");
+  assert.equal((await igError(() => new Response("{caption_text:", { status: 200 }))).err.message, "Instagram 수집 API 응답 JSON 파싱 실패");
 });
 
-test("Instagram: fetch 경로 (UA 헤더, HTTP 에러)", async () => {
-  const ok = fakeFetch([[/instagram\.com/, () => new Response(`<meta property="og:description" content="x on y: &quot;캡션&quot;">`)]]);
-  assert.equal(await fetchInstagramCaption("https://www.instagram.com/reel/ABC/", { fetch: ok.fetch }), "캡션");
-  const headers = ok.calls[0].init?.headers as Record<string, string>;
-  assert.ok(headers["User-Agent"]);
-  const bad = fakeFetch([[/instagram\.com/, () => new Response("", { status: 429 })]]);
-  await assert.rejects(fetchInstagramCaption("https://www.instagram.com/reel/ABC/", { fetch: bad.fetch }), isCaptionFail);
+test("Instagram: 오류 message에는 외부 본문이 없고, detail의 키는 마스킹", async () => {
+  const body = await igError(() => new Response(`bad key ${IG_KEY} at https://api.hikerapi.com/x`, { status: 403 }));
+  assert.equal(body.err.message, "Instagram 수집 API HTTP 403");
+  assert.match(body.err.detail ?? "", /bad key \*\*\*/);
+  assert.ok(!body.err.detail!.includes(IG_KEY));
+  const net = await igError(() => {
+    throw new TypeError(`error sending request for url (https://api.hikerapi.com/v1/media/by/code?code=X): ${IG_KEY}`);
+  });
+  assert.equal(net.err.message, "Instagram 수집 API 호출 실패 (TypeError)");
+  assert.ok(!net.err.detail!.includes(IG_KEY), net.err.detail);
+  assert.ok(!net.err.detail!.includes("hikerapi.com"), net.err.detail);
 });
 
 test("Instagram: 리다이렉트 Location → www.instagram.com 고정, 밖이면 null", () => {
@@ -144,26 +163,42 @@ test("Instagram: 리다이렉트 Location → www.instagram.com 고정, 밖이�
   assert.equal(nextInstagramUrl("javascript:alert(1)", base), null);
 });
 
-test("Instagram: /share/ 리다이렉트를 따라가 캡션 수집", async () => {
+test("Instagram: /share/ 리다이렉트로 코드를 얻으면 HTML은 읽지 않고 HikerAPI 호출", async () => {
   const { fetch, calls } = fakeFetch([
-    [/\/share\//, () => new Response(null, { status: 302, headers: { location: "https://www.instagram.com/reel/C9xYz/?igsh=x" } })],
-    [/\/reel\/C9xYz/, () => new Response(`<meta property="og:description" content="a on b: &quot;성수 파스타&quot;">`)],
+    [/\/share\/reel\/TOKEN/, () => new Response(null, { status: 302, headers: { location: "/share/p/TOKEN2/" } })],
+    [/\/share\/p\/TOKEN2/, () => new Response(null, { status: 301, headers: { location: "https://www.instagram.com/reel/C9xYz/?igsh=x" } })],
+    [/www\.instagram\.com\/reel\//, () => { throw new Error("게시물 페이지를 요청하면 안 됨"); }],
+    [/api\.hikerapi\.com/, () => jsonResponse({ caption_text: "성수 파스타", location: null })],
   ]);
-  assert.equal(await fetchInstagramCaption("https://www.instagram.com/share/reel/TOKEN/", { fetch }), "성수 파스타");
-  assert.deepEqual(calls.map((c) => c.url), ["https://www.instagram.com/share/reel/TOKEN/", "https://www.instagram.com/reel/C9xYz/?igsh=x"]);
-  for (const c of calls) {
+  const info = igInfo("https://www.instagram.com/share/reel/TOKEN/");
+  assert.equal(info.id, null);
+  assert.equal(await fetchInstagramCaption(info, { apiKey: IG_KEY, fetch }), "성수 파스타");
+  assert.deepEqual(calls.map((c) => c.url), [
+    "https://www.instagram.com/share/reel/TOKEN/",
+    "https://www.instagram.com/share/p/TOKEN2/",
+    "https://api.hikerapi.com/v1/media/by/code?code=C9xYz",
+  ]);
+  for (const c of calls.slice(0, 2)) {
     assert.equal(c.init?.redirect, "manual");
     assert.ok(c.init?.signal instanceof AbortSignal);
+    assert.equal(c.init?.headers, undefined, "공유 링크 요청에 키·헤더를 싣지 않음");
   }
 });
 
-test("Instagram: instagram.com 밖 리다이렉트 / 무한 리다이렉트 / Location 없음 → 실패", async () => {
-  const out = fakeFetch([[/instagram\.com/, () => new Response(null, { status: 301, headers: { location: "https://evil.example/" } })]]);
-  await assert.rejects(fetchInstagramCaption("https://www.instagram.com/share/reel/T/", { fetch: out.fetch }), isCaptionFail);
+test("Instagram: instagram.com 밖 리다이렉트 / 무한 리다이렉트 / Location 없음 / 200(코드 없음) → 실패, HikerAPI 미호출", async () => {
+  const share = (h: () => Response) => fakeFetch([[/instagram\.com/, h]]);
+  const run = (f: ReturnType<typeof share>) =>
+    fetchInstagramCaption(igInfo("https://www.instagram.com/share/reel/T/"), { apiKey: IG_KEY, fetch: f.fetch });
+
+  const out = share(() => new Response(null, { status: 301, headers: { location: "https://evil.example/reel/ABC/" } }));
+  await assert.rejects(run(out), isCaptionFail);
   assert.equal(out.calls.length, 1);
-  const loop = fakeFetch([[/instagram\.com/, () => new Response(null, { status: 302, headers: { location: "/share/reel/T/" } })]]);
-  await assert.rejects(fetchInstagramCaption("https://www.instagram.com/share/reel/T/", { fetch: loop.fetch }), isCaptionFail);
+  const loop = share(() => new Response(null, { status: 302, headers: { location: "/share/reel/T/" } }));
+  await assert.rejects(run(loop), (e) => isCaptionFail(e) && /너무 많음/.test((e as Error).message));
   assert.equal(loop.calls.length, 6);
-  const noLoc = fakeFetch([[/instagram\.com/, () => new Response(null, { status: 302 })]]);
-  await assert.rejects(fetchInstagramCaption("https://www.instagram.com/share/reel/T/", { fetch: noLoc.fetch }), isCaptionFail);
+  const noLoc = share(() => new Response(null, { status: 302 }));
+  await assert.rejects(run(noLoc), isCaptionFail);
+  const page = share(() => new Response("<html>login</html>", { status: 200 }));
+  await assert.rejects(run(page), isCaptionFail);
+  for (const f of [out, loop, noLoc, page]) assert.ok(f.calls.every((c) => !c.url.includes("hikerapi")));
 });

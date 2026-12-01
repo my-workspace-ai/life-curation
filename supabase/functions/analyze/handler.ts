@@ -13,6 +13,7 @@ export interface AnalyzeDeps {
   fetch: FetchLike;
   anthropicApiKey: string | undefined;
   youtubeApiKey: string | undefined;
+  hikerapiKey: string | undefined;
   log?: (line: string) => void;
 }
 
@@ -58,7 +59,7 @@ export async function collectCaption(info: PlatformInfo, deps: AnalyzeDeps): Pro
     case "tiktok":
       return await fetchTiktokCaption(info.url, { fetch: deps.fetch });
     case "instagram":
-      return await fetchInstagramCaption(info.url, { fetch: deps.fetch });
+      return await fetchInstagramCaption(info, { apiKey: deps.hikerapiKey, fetch: deps.fetch });
   }
 }
 
@@ -110,7 +111,7 @@ export async function handleAnalyze(req: Request, deps: AnalyzeDeps): Promise<Re
     caption = await collectCaption(info, deps);
   } catch (e) {
     if (e instanceof AnalyzeError) return fail("CAPTION_FETCH_FAILED", e.message, e.detail);
-    return fail("CAPTION_FETCH_FAILED", "캡션 수집 중 오류", safeDetail(e, [deps.youtubeApiKey]));
+    return fail("CAPTION_FETCH_FAILED", "캡션 수집 중 오류", safeDetail(e, [deps.youtubeApiKey, deps.hikerapiKey]));
   }
   log(`[analyze] caption=${JSON.stringify(truncate(caption, LOG_TEXT_MAX))} length=${charLength(caption)}`);
 

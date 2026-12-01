@@ -3,7 +3,7 @@
 #
 # 하는 일
 #   1. Supabase CLI 로그인 확인 → 내 Supabase 프로젝트에 연결
-#   2. ANTHROPIC_API_KEY, YOUTUBE_API_KEY를 Supabase secrets에 저장 (입력값은 화면에 안 보임)
+#   2. ANTHROPIC_API_KEY, YOUTUBE_API_KEY, HIKERAPI_KEY를 Supabase secrets에 저장 (입력값은 화면에 안 보임)
 #   3. analyze 함수 배포 (--no-verify-jwt)
 #   4. 앱이 쓸 app/.env 작성 (Supabase URL + publishable/anon 키)
 #
@@ -37,12 +37,17 @@ supabase link --project-ref "$PROJECT_REF"
 say "3/4 API 키를 Supabase secrets에 저장 (입력 내용은 화면에 표시되지 않습니다)"
 read -r -s -p "ANTHROPIC_API_KEY (sk-ant-...): " ANTHROPIC_API_KEY; echo
 read -r -s -p "YOUTUBE_API_KEY: " YOUTUBE_API_KEY; echo
+read -r -s -p "HIKERAPI_KEY (Instagram 수집용, 없으면 Enter): " HIKERAPI_KEY; echo
 [ -n "$ANTHROPIC_API_KEY" ] || fail "ANTHROPIC_API_KEY가 비어 있습니다."
 [ -n "$YOUTUBE_API_KEY" ] || fail "YOUTUBE_API_KEY가 비어 있습니다."
-supabase secrets set --project-ref "$PROJECT_REF" \
-  ANTHROPIC_API_KEY="$ANTHROPIC_API_KEY" \
-  YOUTUBE_API_KEY="$YOUTUBE_API_KEY" >/dev/null
-unset ANTHROPIC_API_KEY YOUTUBE_API_KEY
+SECRETS=(ANTHROPIC_API_KEY="$ANTHROPIC_API_KEY" YOUTUBE_API_KEY="$YOUTUBE_API_KEY")
+if [ -n "$HIKERAPI_KEY" ]; then
+  SECRETS+=(HIKERAPI_KEY="$HIKERAPI_KEY")
+else
+  printf "\033[33m%s\033[0m\n" "경고: HIKERAPI_KEY가 비어 있어 저장하지 않습니다. Instagram 분석만 CAPTION_FETCH_FAILED로 실패합니다."
+fi
+supabase secrets set --project-ref "$PROJECT_REF" "${SECRETS[@]}" >/dev/null
+unset ANTHROPIC_API_KEY YOUTUBE_API_KEY HIKERAPI_KEY SECRETS
 echo "저장 완료"
 
 say "analyze 함수 배포"

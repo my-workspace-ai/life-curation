@@ -60,7 +60,7 @@
 | TikTok | vm/vt 단축 URL | 쿼리만 제거하고 그대로 (oEmbed가 처리) |
 | Instagram | `/reels/CODE` | `https://www.instagram.com/reel/CODE/` |
 | Instagram | `/reel/`, `/p/` | 쿼리 제거, 경로 유지 |
-| Instagram | `/share/...` 공유 링크 | `https://www.instagram.com/share/.../` (쿼리 제거, 경로 유지. 수집 시 리다이렉트를 따라가되 instagram.com 밖이면 `CAPTION_FETCH_FAILED`) |
+| Instagram | `/share/...` 공유 링크 | `https://www.instagram.com/share/.../` (쿼리 제거, 경로 유지. 수집 시 리다이렉트를 따라가 `/reel/CODE`·`/p/CODE`의 코드를 얻고, instagram.com 밖으로 나가거나 코드를 못 얻으면 `CAPTION_FETCH_FAILED`) |
 
 ## 로그 (백엔드, POC 확인용)
 ```

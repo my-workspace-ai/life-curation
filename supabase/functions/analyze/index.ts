@@ -6,5 +6,6 @@ Deno.serve((req: Request) =>
     fetch: (input, init) => fetch(input, init),
     anthropicApiKey: Deno.env.get("ANTHROPIC_API_KEY"),
     youtubeApiKey: Deno.env.get("YOUTUBE_API_KEY"),
+    hikerapiKey: Deno.env.get("HIKERAPI_KEY"),
   })
 );

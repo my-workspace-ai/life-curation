@@ -14,6 +14,7 @@ function deps(fetch: FetchLike, overrides: Partial<AnalyzeDeps> = {}) {
     fetch,
     anthropicApiKey: "sk-ant-test",
     youtubeApiKey: "yt-test",
+    hikerapiKey: "hk-test",
     log: (l) => lines.push(l),
     ...overrides,
   };
@@ -32,7 +33,7 @@ const happyFetch = () =>
   fakeFetch([
     [/tiktok\.com\/oembed/, () => jsonResponse({ title: "성수 숨은 파스타집 🍝 #성수맛집 #데이트코스" })],
     [/googleapis\.com/, () => jsonResponse({ items: [{ snippet: { title: "성수 파스타", description: "", tags: ["성수맛집"] } }] })],
-    [/instagram\.com/, () => new Response(`<meta property="og:description" content="a on b: &quot;성수 파스타&quot;">`)],
+    [/api\.hikerapi\.com/, () => jsonResponse({ caption_text: "성수 파스타", location: { name: "성수 파스타집", address: "", city: "Seoul" } })],
     [/anthropic\.com/, () => claudeResponse(PLACE_JSON)],
   ]);
 
@@ -82,7 +83,7 @@ test("YouTube / Instagram 성공", async () => {
   const ig = await (await handleAnalyze(post({ url: "https://www.instagram.com/reel/ABC123/?igsh=x" }), d)).json();
   assert.equal(ig.platform, "instagram");
   assert.equal(ig.sourceUrl, "https://www.instagram.com/reel/ABC123/");
-  assert.equal(ig.caption, "성수 파스타");
+  assert.equal(ig.caption, "성수 파스타\n\n위치 태그: 성수 파스타집 (Seoul)");
 });
 
 test("캡션에 장소 없음 → ok:true, place_name:null", async () => {
@@ -134,6 +135,10 @@ test("CAPTION_FETCH_FAILED 502 (platform 포함)", async () => {
 
   const { d: noKey } = deps(happyFetch().fetch, { youtubeApiKey: undefined });
   await expectError(post({ url: "https://youtu.be/dQw4w9WgXcQ" }), noKey, 502, "CAPTION_FETCH_FAILED", "youtube");
+
+  const { d: noHiker, lines: igLines } = deps(happyFetch().fetch, { hikerapiKey: undefined });
+  await expectError(post({ url: "https://www.instagram.com/reel/ABC123/" }), noHiker, 502, "CAPTION_FETCH_FAILED", "instagram");
+  assert.match(igLines.at(-1)!, /message=HIKERAPI_KEY가 설정되지 않음/);
 });
 
 test("LLM_FAILED 502", async () => {

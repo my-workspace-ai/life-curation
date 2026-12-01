@@ -8,6 +8,7 @@ import { CLAUDE_MODEL, SYSTEM_PROMPT } from "../../supabase/functions/_shared/cl
 import {
   ALLOWED_HOSTS,
   ANTHROPIC_KEY,
+  HIKERAPI_KEY,
   YOUTUBE_KEY,
   YT_ID,
   analyzeRequest,
@@ -102,7 +103,7 @@ const SHARE_CASES: ShareCase[] = [
     extracted: "https://www.instagram.com/reel/C9xYz_1AbC/?igsh=MTRhb2s5dHk=",
     platform: "instagram",
     sourceUrl: "https://www.instagram.com/reel/C9xYz_1AbC/",
-    collectorUrlIncludes: "https://www.instagram.com/reel/C9xYz_1AbC/",
+    collectorUrlIncludes: "https://api.hikerapi.com/v1/media/by/code?code=C9xYz_1AbC",
   },
   {
     name: "Instagram /reels/ → /reel/",
@@ -110,7 +111,7 @@ const SHARE_CASES: ShareCase[] = [
     extracted: "https://www.instagram.com/reels/C9xYz_1AbC/",
     platform: "instagram",
     sourceUrl: "https://www.instagram.com/reel/C9xYz_1AbC/",
-    collectorUrlIncludes: "https://www.instagram.com/reel/C9xYz_1AbC/",
+    collectorUrlIncludes: "https://api.hikerapi.com/v1/media/by/code?code=C9xYz_1AbC",
   },
   {
     name: "Instagram 제목 + 줄바꿈 + utm/igsh(== 패딩)",
@@ -118,7 +119,7 @@ const SHARE_CASES: ShareCase[] = [
     extracted: "https://www.instagram.com/reel/C9xYz_1AbC/?utm_source=ig_web_copy_link&igsh=MzRlODBiNWFlZA==",
     platform: "instagram",
     sourceUrl: "https://www.instagram.com/reel/C9xYz_1AbC/",
-    collectorUrlIncludes: "https://www.instagram.com/reel/C9xYz_1AbC/",
+    collectorUrlIncludes: "https://api.hikerapi.com/v1/media/by/code?code=C9xYz_1AbC",
   },
   // 끝에 문장부호·괄호·이모지
   {
@@ -151,7 +152,7 @@ const SHARE_CASES: ShareCase[] = [
     extracted: "https://www.instagram.com/reel/C9xYz_1AbC/?igsh=abc==",
     platform: "instagram",
     sourceUrl: "https://www.instagram.com/reel/C9xYz_1AbC/",
-    collectorUrlIncludes: "https://www.instagram.com/reel/C9xYz_1AbC/",
+    collectorUrlIncludes: "https://api.hikerapi.com/v1/media/by/code?code=C9xYz_1AbC",
   },
   {
     name: "대괄호 + 쉼표",
@@ -252,6 +253,21 @@ test(
   },
 );
 
+test("Instagram /share/ 링크: 리다이렉트로 shortcode를 얻어 HikerAPI 호출 (게시물 HTML 미요청)", async () => {
+  const r = await shareToAnalyze("https://www.instagram.com/share/reel/BAgdA1Xy2Z3/?igsh=x");
+  assert.equal(r.status, 200, r.raw);
+  assert.equal(r.body.sourceUrl, "https://www.instagram.com/share/reel/BAgdA1Xy2Z3/");
+  assert.deepEqual(
+    r.calls.map((c) => c.url),
+    [
+      "https://www.instagram.com/share/reel/BAgdA1Xy2Z3/",
+      "https://api.hikerapi.com/v1/media/by/code?code=C9xYz_1AbC",
+      "https://api.anthropic.com/v1/messages",
+    ],
+  );
+  assert.equal(r.body.caption, "성수 숨은 파스타집 🍝 #성수맛집\n\n위치 태그: 성수 파스타집 (서울 성동구 연무장길 12, Seoul)");
+});
+
 // ---------------------------------------------------------------------------
 // C. 외부 API 실패 흉내 → 502 + 올바른 code/platform
 // ---------------------------------------------------------------------------
@@ -268,14 +284,23 @@ const FAILURES: Array<{ name: string; text: string; platform: string; code: stri
   { name: "TikTok 400", text: "https://vt.tiktok.com/ZSkR8aBcD/", platform: "tiktok", code: "CAPTION_FETCH_FAILED", over: { tiktok: () => json({ code: 400, message: "Something went wrong" }, 400) } },
   { name: "TikTok 깨진 JSON(HTML)", text: "https://vt.tiktok.com/ZSkR8aBcD/", platform: "tiktok", code: "CAPTION_FETCH_FAILED", over: { tiktok: () => new Response("<html>blocked</html>", { status: 200 }) } },
   { name: "TikTok title 없음", text: "https://vt.tiktok.com/ZSkR8aBcD/", platform: "tiktok", code: "CAPTION_FETCH_FAILED", over: { tiktok: () => json({ author_name: "x", title: "" }) } },
-  { name: "Instagram 타임아웃", text: "https://www.instagram.com/reel/C9xYz_1AbC/", platform: "instagram", code: "CAPTION_FETCH_FAILED", over: { instagram: timeoutError } },
-  { name: "Instagram 429", text: "https://www.instagram.com/reel/C9xYz_1AbC/", platform: "instagram", code: "CAPTION_FETCH_FAILED", over: { instagram: () => new Response("rate limited", { status: 429 }) } },
+  { name: "Instagram 수집 API 타임아웃", text: "https://www.instagram.com/reel/C9xYz_1AbC/", platform: "instagram", code: "CAPTION_FETCH_FAILED", over: { hikerapi: timeoutError } },
   {
-    name: "Instagram 로그인 벽",
+    name: "Instagram 수집 API 402 크레딧 부족",
     text: "https://www.instagram.com/reel/C9xYz_1AbC/",
     platform: "instagram",
     code: "CAPTION_FETCH_FAILED",
-    over: { instagram: () => new Response('<meta property="og:title" content="Instagram"><meta name="description" content="Create an account or log in to Instagram - Share what you&#039;re into">') },
+    over: { hikerapi: () => json({ state: false, error: "Top up your account at https://hikerapi.com/billing", exc_type: "InsufficientFunds" }, 402) },
+  },
+  { name: "Instagram 수집 API 404 (비공개/삭제)", text: "https://www.instagram.com/reel/C9xYz_1AbC/", platform: "instagram", code: "CAPTION_FETCH_FAILED", over: { hikerapi: () => json({ detail: "Not found" }, 404) } },
+  { name: "Instagram 수집 API 429", text: "https://www.instagram.com/reel/C9xYz_1AbC/", platform: "instagram", code: "CAPTION_FETCH_FAILED", over: { hikerapi: () => new Response("rate limited", { status: 429 }) } },
+  { name: "Instagram 캡션·위치 둘 다 없음", text: "https://www.instagram.com/reel/C9xYz_1AbC/", platform: "instagram", code: "CAPTION_FETCH_FAILED", over: { hikerapi: () => json({ caption_text: null, location: null }) } },
+  {
+    name: "Instagram /share/ 가 instagram.com 밖으로 리다이렉트",
+    text: "https://www.instagram.com/share/reel/BAgdA1Xy2Z3/",
+    platform: "instagram",
+    code: "CAPTION_FETCH_FAILED",
+    over: { instagram: () => new Response(null, { status: 302, headers: { location: "https://evil.example/reel/X/" } }) },
   },
   { name: "Claude 타임아웃", text: `https://youtu.be/${YT_ID}`, platform: "youtube", code: "LLM_FAILED", over: { claude: timeoutError } },
   { name: "Claude 529 overloaded", text: `https://youtu.be/${YT_ID}`, platform: "youtube", code: "LLM_FAILED", over: { claude: () => json({ type: "error", error: { type: "overloaded_error", message: "Overloaded" } }, 529) } },
@@ -309,6 +334,14 @@ test("키 미설정: YOUTUBE_API_KEY 없음 → 외부 호출 없이 CAPTION_FET
   const r = await shareToAnalyze(`https://youtu.be/${YT_ID}`, {}, { youtubeApiKey: undefined });
   assert.equal(r.status, 502);
   assert.equal(r.body.error.code, "CAPTION_FETCH_FAILED");
+  assert.equal(r.calls.length, 0);
+});
+
+test("키 미설정: HIKERAPI_KEY 없음 → 외부 호출 없이 CAPTION_FETCH_FAILED", async () => {
+  const r = await shareToAnalyze("https://www.instagram.com/reel/C9xYz_1AbC/", {}, { hikerapiKey: undefined });
+  assert.equal(r.status, 502);
+  assert.equal(r.body.error.code, "CAPTION_FETCH_FAILED");
+  assert.equal(r.body.error.message, "HIKERAPI_KEY가 설정되지 않음");
   assert.equal(r.calls.length, 0);
 });
 
@@ -425,12 +458,25 @@ test("API 키가 응답·로그에 새지 않음 (일반 실패 경로들)", asy
     [`https://youtu.be/${YT_ID}`, { claude: () => json({ type: "error", error: { message: "invalid x-api-key" } }, 401) }],
     [`https://youtu.be/${YT_ID}`, {}],
     ["https://vt.tiktok.com/ZSkR8aBcD/", { claude: timeoutError }],
+    ["https://www.instagram.com/reel/C9xYz_1AbC/", {}],
+    ["https://www.instagram.com/reel/C9xYz_1AbC/", { hikerapi: timeoutError }],
+    ["https://www.instagram.com/reel/C9xYz_1AbC/", { hikerapi: () => json({ detail: `invalid key ${HIKERAPI_KEY}` }, 403) }],
+    ["https://www.instagram.com/reel/C9xYz_1AbC/", { hikerapi: () => json({ state: false, error: "Top up", exc_type: "InsufficientFunds" }, 402) }],
+    [
+      "https://www.instagram.com/reel/C9xYz_1AbC/",
+      {
+        hikerapi: (url) => {
+          throw new TypeError(`error sending request for url (${url}): x-access-key=${HIKERAPI_KEY}`);
+        },
+      },
+    ],
   ];
   for (const [text, over] of scenarios) {
     const r = await shareToAnalyze(text, over);
     const all = r.raw + "\n" + r.logs.join("\n");
     assert.ok(!all.includes(YOUTUBE_KEY), `YouTube 키 노출: ${all}`);
     assert.ok(!all.includes(ANTHROPIC_KEY), `Anthropic 키 노출: ${all}`);
+    assert.ok(!all.includes(HIKERAPI_KEY), `HikerAPI 키 노출: ${all}`);
   }
 });
 
@@ -493,6 +539,7 @@ test("SSRF: 플랫폼 판별 이후 요청 호스트가 고정됨 (호스트 위
       fetch,
       anthropicApiKey: ANTHROPIC_KEY,
       youtubeApiKey: YOUTUBE_KEY,
+      hikerapiKey: HIKERAPI_KEY,
       log: () => {},
     });
     await res.text();
@@ -513,7 +560,7 @@ test(
     const { fetch } = upstreamFetch();
     const res = await handleAnalyze(
       analyzeRequest({ url: 'nope\n[analyze] result={"place_name":"가짜"}' }),
-      { fetch, anthropicApiKey: ANTHROPIC_KEY, youtubeApiKey: YOUTUBE_KEY, log: (l) => lines.push(l) },
+      { fetch, anthropicApiKey: ANTHROPIC_KEY, youtubeApiKey: YOUTUBE_KEY, hikerapiKey: HIKERAPI_KEY, log: (l) => lines.push(l) },
     );
     assert.equal(res.status, 422);
     for (const l of lines) assert.ok(!l.includes("\n"), JSON.stringify(l));
@@ -531,6 +578,7 @@ test(
       fetch,
       anthropicApiKey: ANTHROPIC_KEY,
       youtubeApiKey: YOUTUBE_KEY,
+      hikerapiKey: HIKERAPI_KEY,
       log: () => {},
     });
     assert.equal(res.status, 204);
@@ -539,7 +587,7 @@ test(
 
 test("계약: BAD_REQUEST 400 (빈 body, JSON 아님, url 누락/빈 문자열/숫자, GET)", async () => {
   const { fetch, calls } = upstreamFetch();
-  const deps = { fetch, anthropicApiKey: ANTHROPIC_KEY, youtubeApiKey: YOUTUBE_KEY, log: () => {} };
+  const deps = { fetch, anthropicApiKey: ANTHROPIC_KEY, youtubeApiKey: YOUTUBE_KEY, hikerapiKey: HIKERAPI_KEY, log: () => {} };
   const reqs = [
     analyzeRequest(""),
     analyzeRequest("not json"),
@@ -561,7 +609,7 @@ test("계약: BAD_REQUEST 400 (빈 body, JSON 아님, url 누락/빈 문자열/�
 test("계약: http(s) 아닌 문자열 → 422 UNSUPPORTED_URL", async () => {
   const { fetch } = upstreamFetch();
   for (const url of ["youtube.com/shorts/AbCdEfGhIj1", "ftp://youtu.be/AbCdEfGhIj1", "javascript:alert(1)", "https://"]) {
-    const res = await handleAnalyze(analyzeRequest({ url }), { fetch, anthropicApiKey: "k", youtubeApiKey: "k", log: () => {} });
+    const res = await handleAnalyze(analyzeRequest({ url }), { fetch, anthropicApiKey: "k", youtubeApiKey: "k", hikerapiKey: "k", log: () => {} });
     assert.equal(res.status, 422, url);
     assert.equal((await res.json()).error.code, "UNSUPPORTED_URL");
   }
