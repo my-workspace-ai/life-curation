@@ -1,0 +1,262 @@
+// QA E2E (독립 검증): 4단계 자동 저장 × 캐시·호출 제한 병합부 (handler.ts 순서)
+//   resolveUser(AUTH_INVALID) → findExisting → readCache → consumeQuota(429) → analyzeFresh → writeCache(백그라운드) → autoSave → 응답
+// 실행: node --experimental-strip-types --no-warnings --test tests/e2e/*.test.ts
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { handleAnalyze } from "../../supabase/functions/analyze/handler.ts";
+import type { AnalyzeDeps } from "../../supabase/functions/analyze/handler.ts";
+import { fakeStore } from "../../supabase/functions/_shared/__tests__/fake-store.ts";
+import type { FakeStore } from "../../supabase/functions/_shared/__tests__/fake-store.ts";
+import { AUTH_TIMEOUT_MS, verifyUser } from "../../supabase/functions/_shared/auth.ts";
+import { LOOKUP_TIMEOUT_MS, RPC_TIMEOUT_MS } from "../../supabase/functions/_shared/posts.ts";
+import { THUMBNAIL_TIMEOUT_MS, UPLOAD_TIMEOUT_MS, isAllowedThumbnailUrl } from "../../supabase/functions/_shared/thumbnail.ts";
+import { STORE_TIMEOUT_MS } from "../../supabase/functions/_shared/store.ts";
+import { INSTAGRAM_TIMEOUT_MS } from "../../supabase/functions/_shared/collectors/instagram.ts";
+import { CLAUDE_TIMEOUT_MS } from "../../supabase/functions/_shared/claude.ts";
+import { analyzeWithAuth } from "../../app/src/lib/analyzeWithAuth.ts";
+import { ANTHROPIC_KEY, HIKERAPI_KEY, SUPABASE_ANON, SUPABASE_URL, YOUTUBE_KEY, YT_ID, json, upstreamFetch } from "./helpers.ts";
+import type { Handler, Upstreams } from "./helpers.ts";
+
+process.env.EXPO_PUBLIC_SUPABASE_URL ??= "https://abcdefghijklmnop.supabase.co";
+process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY ??= "sb_publishable_TESTKEY_123";
+const { TIMEOUT_MS: APP_TIMEOUT_MS } = await import("../../app/src/lib/analyzeClient.ts");
+
+const UID = "6f1c2b3a-1234-4abc-8def-0123456789ab";
+const b64url = (s: string) => Buffer.from(s, "utf8").toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const tokenFor = (sub: string, sig = "QA-USER-sig-0006") =>
+  `${b64url('{"alg":"HS256","typ":"JWT"}')}.${b64url(JSON.stringify({ sub, role: "authenticated", exp: 9999999999 }))}.${sig}`;
+const USER_TOKEN = tokenFor(UID);
+const YT_THUMB = `https://i.ytimg.com/vi/${YT_ID}/maxresdefault.jpg`;
+
+const ytUpstream: Upstreams = {
+  youtube: () =>
+    json({ items: [{ snippet: { title: "성수 파스타 맛집", description: "성수동 트러플 파스타", tags: [], thumbnails: { maxres: { url: YT_THUMB } } } }] }),
+};
+
+interface Env {
+  store: FakeStore;
+  posts: Map<string, any>;
+  rpcCalls: any[];
+  supaPaths: string[];
+  logs: string[];
+  pending: Promise<unknown>[];
+  run(url: string, authorization?: string, headers?: Record<string, string>): Promise<{ status: number; body: any; headers: Headers; hosts: string[] }>;
+}
+
+function env(opts: { auth?: Handler; thumbnail?: Handler; limits?: AnalyzeDeps["limits"] } = {}): Env {
+  const store = fakeStore();
+  const posts = new Map<string, any>();
+  const rpcCalls: any[] = [];
+  const supaPaths: string[] = [];
+  const logs: string[] = [];
+  const pending: Promise<unknown>[] = [];
+  let seq = 0;
+  const supabase: Handler = async (url, init) => {
+    const u = new URL(url);
+    const method = init?.method ?? "GET";
+    supaPaths.push(`${method} ${u.pathname}`);
+    if (u.pathname === "/auth/v1/user") return opts.auth ? await opts.auth(url, init) : json({ id: UID });
+    if (u.pathname === "/rest/v1/posts" && method === "GET") {
+      const row = posts.get((u.searchParams.get("source_url") ?? "").replace(/^eq\./, ""));
+      return json(row ? [row] : []);
+    }
+    if (u.pathname.startsWith("/storage/v1/object/thumbnails/")) return json({ Key: "k" });
+    if (u.pathname === "/rest/v1/rpc/save_analysis") {
+      const b = JSON.parse(String(init?.body));
+      rpcCalls.push(b);
+      const prev = posts.get(b.p_source_url);
+      if (prev) return json([{ post_id: prev.id, existing: true }]);
+      const id = `aaaaaaaa-bbbb-4ccc-8ddd-${String(++seq).padStart(12, "0")}`;
+      posts.set(b.p_source_url, { id, caption: b.p_caption, thumbnail_path: b.p_thumbnail_path, places: b.p_places.map((p: any, i: number) => ({ ...p, position: i })) });
+      return json([{ post_id: id, existing: false }]);
+    }
+    throw new Error(`unexpected supabase call ${method} ${url}`);
+  };
+  return {
+    store,
+    posts,
+    rpcCalls,
+    supaPaths,
+    logs,
+    pending,
+    async run(url, authorization = "Bearer sb_publishable_test", headers = { "cf-connecting-ip": "198.51.100.7" }) {
+      const up = upstreamFetch({ ...ytUpstream, supabase, ...(opts.thumbnail ? { thumbnail: opts.thumbnail } : {}) });
+      const req = new Request("http://localhost/functions/v1/analyze", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", apikey: "sb_publishable_test", Authorization: authorization, ...headers },
+        body: JSON.stringify({ url }),
+      });
+      const res = await handleAnalyze(req, {
+        fetch: up.fetch,
+        anthropicApiKey: ANTHROPIC_KEY,
+        youtubeApiKey: YOUTUBE_KEY,
+        hikerapiKey: HIKERAPI_KEY,
+        supabaseUrl: SUPABASE_URL,
+        supabaseAnonKey: SUPABASE_ANON,
+        store,
+        limits: opts.limits ?? { ipPerHour: 10, ipPerDay: 30, globalPerDay: 150 },
+        now: () => new Date("2026-12-01T03:00:00Z"),
+        log: (l) => logs.push(l),
+        background: (p) => void pending.push(p),
+      });
+      await Promise.all(pending);
+      const body = JSON.parse(await res.text());
+      return { status: res.status, body, headers: res.headers, hosts: up.calls.map((c) => new URL(c.url).hostname) };
+    },
+  };
+}
+
+const quotaCalls = (s: FakeStore) => s.calls.filter((c) => c.startsWith("quota")).length;
+const SHORTS = `https://youtube.com/shorts/${YT_ID}?si=qa`;
+
+test("병합: 비로그인이 채운 캐시를 로그인 사용자가 적중 → 외부 호출 없이 저장(RPC), 한도 미사용, X-Analyze-Cache: hit", async () => {
+  const e = env();
+  const anon = await e.run(SHORTS);
+  assert.equal(anon.status, 200);
+  assert.equal(anon.body.saved, null);
+  assert.equal(quotaCalls(e.store), 1);
+
+  const r = await e.run(SHORTS, `Bearer ${USER_TOKEN}`);
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get("x-analyze-cache"), "hit");
+  assert.deepEqual(r.body.saved, { postId: "aaaaaaaa-bbbb-4ccc-8ddd-000000000001", existing: false });
+  assert.ok(!r.hosts.includes("api.anthropic.com") && !r.hosts.includes("www.googleapis.com"), "캐시 적중인데 외부 호출");
+  assert.equal(quotaCalls(e.store), 1, "캐시 적중이 한도를 썼다");
+  assert.equal(e.rpcCalls.length, 1);
+  assert.match(r.body.thumbnailUrl, /\/storage\/v1\/object\/public\/thumbnails\//);
+});
+
+test("병합: 저장분이 있으면 한도가 모두 소진돼도 200, 캐시·한도 저장소를 아예 부르지 않음, X-Analyze-Cache 헤더 없음", async () => {
+  const e = env({ limits: { ipPerHour: 1, ipPerDay: 1, globalPerDay: 1 } });
+  const first = await e.run(SHORTS, `Bearer ${USER_TOKEN}`);
+  assert.equal(first.body.saved.existing, false);
+  // 다른 게시물로 한도 소진 확인
+  const blocked = await e.run("https://youtube.com/shorts/ZZZZZZZZZZZ", "Bearer sb_publishable_test");
+  assert.equal(blocked.status, 429);
+  const before = e.store.calls.length;
+
+  const again = await e.run(`https://www.youtube.com/shorts/${YT_ID}`, `Bearer ${USER_TOKEN}`);
+  assert.equal(again.status, 200);
+  assert.deepEqual(again.body.saved, { postId: first.body.saved.postId, existing: true });
+  assert.equal(e.store.calls.length, before, `저장분 응답이 저장소를 불렀다: ${e.store.calls.slice(before)}`);
+  assert.ok(!again.hosts.includes("api.anthropic.com"));
+  // 현재 동작: 저장분 응답에는 X-Analyze-Cache 가 없다 (계약은 hit|miss|off 만 정의 — 문서 보완 필요, 보고서 참고)
+  assert.equal(again.headers.get("x-analyze-cache"), null);
+  // 구버전 호환 필드
+  assert.equal(again.body.result.place_name, first.body.places[0].place_name);
+});
+
+test("병합: 비로그인 응답은 구버전 계약 키 + thumbnailUrl·saved(null)·places — 캐시 미스·적중 모두 같은 키", async () => {
+  const e = env();
+  const miss = await e.run(SHORTS);
+  const hit = await e.run(`https://youtu.be/${YT_ID}`);
+  for (const r of [miss, hit]) {
+    assert.equal(r.status, 200);
+    assert.deepEqual(Object.keys(r.body).sort(), ["caption", "ok", "places", "platform", "result", "saved", "sourceUrl", "thumbnailUrl"]);
+    assert.equal(r.body.saved, null);
+    assert.deepEqual(Object.keys(r.body.result).sort(), ["address", "category", "mood", "place_name", "recommended_menu"]);
+  }
+  assert.equal(e.supaPaths.length, 0, "비로그인인데 Supabase 호출");
+});
+
+test("병합: AUTH_INVALID 가 한도보다 먼저 — 한도 소진 상태에서도 401, 한도 카운터 그대로 → 앱은 로그아웃 후 비로그인 재시도에서 429", async () => {
+  const e = env({
+    auth: () => json({ code: 403, error_code: "bad_jwt", msg: "invalid JWT: token is expired" }, 403),
+    limits: { ipPerHour: 1, ipPerDay: 1, globalPerDay: 1 },
+  });
+  await e.run("https://youtube.com/shorts/ZZZZZZZZZZZ"); // 한도 1 사용
+  const counters = JSON.stringify([...e.store.counters]);
+
+  const r = await e.run(SHORTS, `Bearer ${USER_TOKEN}`);
+  assert.equal(r.status, 401);
+  assert.equal(r.body.error.code, "AUTH_INVALID");
+  assert.equal(r.body.platform, "youtube");
+  assert.equal(JSON.stringify([...e.store.counters]), counters, "AUTH_INVALID 가 한도를 썼다");
+
+  // 앱 흐름: 갱신 실패 → 로그아웃 → 비로그인 재시도 → 429 그대로 (AUTH_INVALID 로 덮이지 않음)
+  let signedOut = false;
+  const out = await analyzeWithAuth(SHORTS, {
+    analyze: async (url, o) => {
+      const res = await e.run(url, o?.accessToken ? `Bearer ${o.accessToken}` : "Bearer sb_publishable_test");
+      return res.body;
+    },
+    getAccessToken: async () => USER_TOKEN,
+    refreshAccessToken: async () => null,
+    signOut: async () => {
+      signedOut = true;
+    },
+  });
+  assert.equal(signedOut, true);
+  assert.equal(out.signedOut, true);
+  assert.equal(out.authed, false);
+  assert.equal(out.outcome.ok, false);
+  if (!out.outcome.ok) assert.equal(out.outcome.error.code, "RATE_LIMITED");
+});
+
+test("병합: 로그인 + 캐시 적중인데 캐시된 CDN 썸네일이 만료(403) → 저장은 되고 thumbnail_path null, 응답은 만료된 원본 URL (현재 동작)", async () => {
+  const e = env({ thumbnail: () => new Response("expired", { status: 403 }) });
+  await e.run(SHORTS); // 비로그인으로 캐시 채움
+  const r = await e.run(SHORTS, `Bearer ${USER_TOKEN}`);
+  assert.equal(r.headers.get("x-analyze-cache"), "hit");
+  assert.equal(r.body.saved.existing, false);
+  assert.equal(e.rpcCalls[0].p_thumbnail_path, null);
+  assert.equal(r.body.thumbnailUrl, YT_THUMB);
+  assert.ok(e.logs.some((l) => l.includes("save_error=thumbnail")));
+});
+
+test("로그 유출 없음: AUTH_INVALID 본문이 토큰·anon 키를 되돌려도 응답·로그에 없음", async () => {
+  const e = env({ auth: (_u, init) => json({ msg: `bad ${new Headers(init?.headers).get("authorization")} key=${SUPABASE_ANON}` }, 401) });
+  const r = await e.run(SHORTS, `Bearer ${USER_TOKEN}`);
+  assert.equal(r.status, 401);
+  const all = [JSON.stringify(r.body), ...e.logs].join("\n");
+  for (const s of [USER_TOKEN, "QA-USER-sig-0006", SUPABASE_ANON, ANTHROPIC_KEY, YOUTUBE_KEY, HIKERAPI_KEY]) assert.ok(!all.includes(s), s);
+});
+
+test("썸네일 SSRF: 허용 호스트 흉내·포트·계정·http·IP 는 거부", () => {
+  for (const u of [
+    "https://i.ytimg.com.evil.example/a.jpg",
+    "https://evilcdninstagram.com/a.jpg",
+    "https://i.ytimg.com@evil.example/a.jpg",
+    "https://user:pw@i.ytimg.com/a.jpg",
+    "https://i.ytimg.com:8443/a.jpg",
+    "http://i.ytimg.com/a.jpg",
+    "https://127.0.0.1/a.jpg",
+    "https://[::1]/a.jpg",
+    "https://abcdefghijklmnop.supabase.co/storage/v1/object/public/x.jpg",
+    "file:///etc/passwd",
+  ]) {
+    assert.equal(isAllowedThumbnailUrl(u), false, u);
+  }
+  assert.equal(isAllowedThumbnailUrl("https://I.YTIMG.COM/vi/x/0.jpg"), true);
+  assert.equal(isAllowedThumbnailUrl("https://scontent-icn2-1.cdninstagram.com/v/a.jpg?oe=1"), true);
+});
+
+// ---------------------------------------------------------------- 찾은 문제 (고쳐지면 todo 를 뗀다)
+
+test.todo("[중요] 같은 YouTube 영상을 /shorts/ID 와 youtu.be/ID 로 공유하면 같은 게시물로 저장돼야 한다 (지금은 캐시 키는 같고 저장 키 source_url 은 달라 My Page 에 중복 게시물)", async () => {
+  const e = env();
+  const a = await e.run(SHORTS, `Bearer ${USER_TOKEN}`);
+  const b = await e.run(`https://youtu.be/${YT_ID}?si=qa`, `Bearer ${USER_TOKEN}`);
+  assert.equal(a.body.saved.existing, false);
+  assert.equal(b.body.saved?.existing, true, "두 번째 공유가 새 게시물로 저장됨");
+  assert.equal(e.posts.size, 1);
+});
+
+test.todo("[중요] /auth/v1/user 가 게이트웨이 401 'Invalid API key'(서버 SUPABASE_ANON_KEY 문제)면 사용자 토큰 탓이 아니므로 AUTH_INVALID 가 아니라 비로그인 처리해야 한다 (지금은 모든 로그인 사용자가 앱에서 강제 로그아웃)", async () => {
+  const v = await verifyUser(
+    { token: USER_TOKEN, sub: UID },
+    {
+      supabaseUrl: SUPABASE_URL,
+      anonKey: SUPABASE_ANON,
+      fetch: async () => json({ message: "Invalid API key", hint: "Double check your Supabase `anon` or `service_role` API key." }, 401),
+    },
+  );
+  assert.equal(v.status, "unavailable");
+});
+
+test.todo("[중요] 로그인 경로 서버 최악 지연(auth·조회·캐시·한도·Instagram·Claude·썸네일·업로드·RPC·정리)이 앱 타임아웃 45초 안이어야 한다 (지금 약 88초 → 앱은 TIMEOUT 인데 서버는 저장)", () => {
+  const worst =
+    AUTH_TIMEOUT_MS + LOOKUP_TIMEOUT_MS + 2 * STORE_TIMEOUT_MS + INSTAGRAM_TIMEOUT_MS + CLAUDE_TIMEOUT_MS +
+    THUMBNAIL_TIMEOUT_MS + UPLOAD_TIMEOUT_MS + RPC_TIMEOUT_MS + UPLOAD_TIMEOUT_MS;
+  assert.ok(worst < APP_TIMEOUT_MS, `서버 최악 ${worst}ms ≥ 앱 ${APP_TIMEOUT_MS}ms`);
+});
