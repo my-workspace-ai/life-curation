@@ -6,7 +6,7 @@ import { fetchYoutubeCaption } from "../_shared/collectors/youtube.ts";
 import { fetchTiktokCaption } from "../_shared/collectors/tiktok.ts";
 import { fetchInstagramCaption } from "../_shared/collectors/instagram.ts";
 import { extractPlace } from "../_shared/claude.ts";
-import { AnalyzeError, ERROR_STATUS, errorMessage } from "../_shared/types.ts";
+import { AnalyzeError, ERROR_STATUS, charLength, safeDetail, truncate } from "../_shared/types.ts";
 import type { ErrorCode, FetchLike, Platform, PlaceResult } from "../_shared/types.ts";
 
 export interface AnalyzeDeps {
@@ -14,6 +14,14 @@ export interface AnalyzeDeps {
   anthropicApiKey: string | undefined;
   youtubeApiKey: string | undefined;
   log?: (line: string) => void;
+}
+
+/** 로그에 남기는 사용자 입력 url·캡션 최대 길이 */
+export const LOG_TEXT_MAX = 300;
+
+/** 로그 한 줄에 줄바꿈이 섞이지 않게 */
+function oneLine(s: string): string {
+  return s.replace(/[\r\n]+/g, " ");
 }
 
 export const CORS_HEADERS: Record<string, string> = {
@@ -58,12 +66,14 @@ export async function handleAnalyze(req: Request, deps: AnalyzeDeps): Promise<Re
   const log = deps.log ?? ((line: string) => console.log(line));
 
   if (req.method === "OPTIONS") {
-    return new Response("ok", { status: 200, headers: CORS_HEADERS });
+    return new Response(null, { status: 204, headers: CORS_HEADERS });
   }
 
   let platform: Platform | null = null;
-  const fail = (code: ErrorCode, message: string): Response => {
-    log(`[analyze] error=${code} message=${message}`);
+  const fail = (code: ErrorCode, message: string, detail?: string): Response => {
+    // detail(외부 응답 본문·예외 메시지)은 로그에만. 응답 error.message에는 싣지 않는다.
+    const detailPart = detail ? ` detail=${JSON.stringify(detail)}` : "";
+    log(`[analyze] error=${code} message=${oneLine(message)}${detailPart}`);
     return json({ ok: false, platform, error: { code, message } }, ERROR_STATUS[code]);
   };
 
@@ -88,7 +98,7 @@ export async function handleAnalyze(req: Request, deps: AnalyzeDeps): Promise<Re
   // 2. 플랫폼 판별 + 정규화
   const info = detectPlatform(rawUrl);
   if (!info) {
-    log(`[analyze] platform=null url=${rawUrl.trim()}`);
+    log(`[analyze] platform=null url=${JSON.stringify(truncate(rawUrl.trim(), LOG_TEXT_MAX))}`);
     return fail("UNSUPPORTED_URL", "YouTube·TikTok·Instagram 영상 URL만 지원합니다");
   }
   platform = info.platform;
@@ -99,16 +109,18 @@ export async function handleAnalyze(req: Request, deps: AnalyzeDeps): Promise<Re
   try {
     caption = await collectCaption(info, deps);
   } catch (e) {
-    return fail("CAPTION_FETCH_FAILED", e instanceof AnalyzeError ? e.message : `캡션 수집 중 오류: ${errorMessage(e)}`);
+    if (e instanceof AnalyzeError) return fail("CAPTION_FETCH_FAILED", e.message, e.detail);
+    return fail("CAPTION_FETCH_FAILED", "캡션 수집 중 오류", safeDetail(e, [deps.youtubeApiKey]));
   }
-  log(`[analyze] caption=${JSON.stringify(caption)}`);
+  log(`[analyze] caption=${JSON.stringify(truncate(caption, LOG_TEXT_MAX))} length=${charLength(caption)}`);
 
   // 4. Claude 추출
   let result: PlaceResult;
   try {
     result = await extractPlace(caption, { apiKey: deps.anthropicApiKey, fetch: deps.fetch });
   } catch (e) {
-    return fail("LLM_FAILED", e instanceof AnalyzeError ? e.message : `Claude 처리 중 오류: ${errorMessage(e)}`);
+    if (e instanceof AnalyzeError) return fail("LLM_FAILED", e.message, e.detail);
+    return fail("LLM_FAILED", "Claude 처리 중 오류", safeDetail(e, [deps.anthropicApiKey]));
   }
   log(`[analyze] result=${JSON.stringify(result)}`);
 

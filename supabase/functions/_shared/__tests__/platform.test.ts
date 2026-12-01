@@ -61,6 +61,18 @@ test("Instagram reel / reels / p, 쿼리 제거", () => {
   assert.equal(detectPlatform("https://www.instagram.com/someuser/"), null);
 });
 
+test("Instagram /share/: 원본 경로 유지 (토큰은 shortcode가 아님)", () => {
+  assert.deepEqual(detectPlatform("https://www.instagram.com/share/reel/BAgdA1Xy2Z3/?igsh=x"), {
+    platform: "instagram",
+    url: "https://www.instagram.com/share/reel/BAgdA1Xy2Z3/",
+    id: null,
+  });
+  assert.equal(detectPlatform("https://instagram.com/share/p/Tok_en-1")?.url, "https://www.instagram.com/share/p/Tok_en-1/");
+  assert.equal(detectPlatform("https://www.instagram.com/share/Tok3n/")?.url, "https://www.instagram.com/share/Tok3n/");
+  assert.equal(detectPlatform("https://www.instagram.com/share/"), null);
+  assert.equal(detectPlatform("https://www.instagram.com/share/a/b/c/"), null);
+});
+
 test("지원하지 않는 URL은 null", () => {
   assert.equal(detectPlatform("https://naver.me/abc"), null);
   assert.equal(detectPlatform("not a url"), null);

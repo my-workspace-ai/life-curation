@@ -1,10 +1,10 @@
 // QA E2E: 실제 공유 문구 → 앱 extractFirstUrl → 백엔드 handleAnalyze (외부 API는 가짜 fetch)
-// `todo` 로 표시된 테스트는 QA가 발견한 문제를 "올바른 기대값"으로 적은 것. 고쳐지면 통과하고 todo를 떼면 된다.
+// QA가 발견한 문제(처음엔 `todo`)는 백엔드 수정 후 todo를 떼고 일반 테스트로 통과시킨다.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { extractFirstUrl } from "../../app/src/lib/extractUrl.ts";
 import { handleAnalyze } from "../../supabase/functions/analyze/handler.ts";
-import { SYSTEM_PROMPT } from "../../supabase/functions/_shared/claude.ts";
+import { CLAUDE_MODEL, SYSTEM_PROMPT } from "../../supabase/functions/_shared/claude.ts";
 import {
   ALLOWED_HOSTS,
   ANTHROPIC_KEY,
@@ -245,7 +245,6 @@ test("YouTube live / music 링크는 현재 미지원 (422) — 현재 동작 �
 
 test(
   "Instagram /share/ 단축 링크를 /reel/{공유토큰}/ 으로 잘못 정규화하지 않아야 함",
-  { todo: "QA-보통: platform.ts detectInstagram 이 /share/reel/TOKEN 을 /reel/TOKEN/ 으로 바꿔 엉뚱한 페이지를 요청" },
   async () => {
     const r = await shareToAnalyze("https://www.instagram.com/share/reel/BAgdA1Xy2Z3/");
     // 기대: 공유 토큰은 shortcode가 아니므로 리다이렉트를 따라갈 원본 URL을 쓰거나 UNSUPPORTED 로 거절
@@ -360,7 +359,7 @@ const CLAUDE_OUTPUTS: Array<{ name: string; text: string; expect: Record<string,
     expect: { place_name: null, address: null, category: null, recommended_menu: [], mood: null },
   },
   {
-    // parseJsonFromText 가 첫 '{' ~ 마지막 '}' 를 잘라 쓰므로 원소 하나짜리 배열은 그 객체로 관대하게 처리됨 (현재 동작 기록)
+    // parseJsonFromText 가 첫 '{' 부터 균형 잡힌 객체를 꺼내므로 원소 하나짜리 배열은 그 객체로 관대하게 처리됨 (현재 동작 기록)
     name: "객체 하나를 배열로 감싼 응답",
     text: '[{"place_name":"A","address":null,"category":null,"recommended_menu":[],"mood":null}]',
     expect: { place_name: "A", address: null, category: null, recommended_menu: [], mood: null },
@@ -382,7 +381,6 @@ for (const c of CLAUDE_OUTPUTS) {
 
 test(
   "Claude 출력: JSON 뒤 설명문에 중괄호가 있어도 파싱",
-  { todo: "QA-낮음: claude.ts parseJsonFromText 가 lastIndexOf('}') 를 써서 뒤 설명문의 '}' 까지 잘라 JSON.parse 실패" },
   async () => {
     const text = '{"place_name":"성수 파스타집","address":null,"category":"양식","recommended_menu":[],"mood":null}\n\n참고: {가게명}은 해시태그에서 추정했습니다.';
     const r = await shareToAnalyze("https://vt.tiktok.com/ZSkR8aBcD/", { claude: () => claudeText(text) });
@@ -393,7 +391,6 @@ test(
 
 test(
   'Claude 출력: "정보 없음"·"미상" 같은 변형도 null',
-  { todo: "QA-낮음: claude.ts toNullableString 정규식이 '없음' 정확 일치만 처리 → '정보 없음' 이 place_name 으로 화면에 표시됨" },
   async () => {
     const text = '{"place_name":"정보 없음","address":"미상","category":null,"recommended_menu":[],"mood":"알수없음"}';
     const r = await shareToAnalyze("https://vt.tiktok.com/ZSkR8aBcD/", { claude: () => claudeText(text) });
@@ -410,7 +407,8 @@ test("Claude 요청: 모델·system 프롬프트·캡션 전달, null 규칙 문
   assert.equal(headers["x-api-key"], ANTHROPIC_KEY);
   assert.equal(headers["anthropic-version"], "2023-06-01");
   const body = JSON.parse(String(call.init!.body));
-  assert.equal(body.model, "claude-sonnet-4-6");
+  assert.equal(body.model, CLAUDE_MODEL);
+  assert.equal(body.model, "claude-haiku-5-5");
   assert.equal(body.system, SYSTEM_PROMPT);
   assert.match(SYSTEM_PROMPT, /지어내지 말고 null/);
   assert.match(SYSTEM_PROMPT, /JSON 객체 하나만/);
@@ -438,7 +436,6 @@ test("API 키가 응답·로그에 새지 않음 (일반 실패 경로들)", asy
 
 test(
   "API 키 누출: Deno식 네트워크 오류 메시지(요청 URL 포함)에도 YouTube 키가 응답·로그에 없어야 함",
-  { todo: "QA-높음: youtube.ts 가 key를 쿼리스트링에 넣고 fetch 오류 메시지를 그대로 응답 error.message·로그에 실음" },
   async () => {
     // Deno fetch 의 연결 실패 메시지 형식: "error sending request for url (<요청 URL>): ..."
     const denoStyle = (url: string) => {
@@ -453,7 +450,6 @@ test(
 
 test(
   "로그 길이: 긴 캡션(YouTube 설명 5000자)도 로그 한 줄은 제한된 길이",
-  { todo: "QA-보통: handler.ts:104 가 캡션 전체를 로그에 찍음 (길이 제한 없음)" },
   async () => {
     const long = "성수동 맛집 ".repeat(800); // ~5,600자
     const r = await shareToAnalyze(`https://youtu.be/${YT_ID}`, {
@@ -466,7 +462,6 @@ test(
 
 test(
   "비용: Claude로 보내는 캡션에 상한이 있어야 함",
-  { todo: "QA-보통: claude.ts 가 캡션 길이 제한 없이 Claude에 전송 (악의적/긴 설명 → 입력 토큰 비용)" },
   async () => {
     const huge = "가".repeat(50_000);
     const r = await shareToAnalyze(`https://youtu.be/${YT_ID}`, {
@@ -513,7 +508,6 @@ test("SSRF: 플랫폼 판별 이후 요청 호스트가 고정됨 (호스트 위
 
 test(
   "로그 인젝션: 지원하지 않는 url의 줄바꿈이 가짜 로그 줄을 만들지 않아야 함",
-  { todo: "QA-낮음: handler.ts:91 이 사용자 입력 rawUrl 을 이스케이프 없이 로그에 찍음" },
   async () => {
     const lines: string[] = [];
     const { fetch } = upstreamFetch();
@@ -531,7 +525,6 @@ test(
 // ---------------------------------------------------------------------------
 test(
   "계약: OPTIONS preflight → 204",
-  { todo: "QA-낮음: 계약은 204, handler.ts:61 은 200 (기존 analyze.test.ts 도 200을 기대). 둘 중 하나로 맞출 것" },
   async () => {
     const { fetch } = upstreamFetch();
     const res = await handleAnalyze(new Request("http://localhost/functions/v1/analyze", { method: "OPTIONS" }), {

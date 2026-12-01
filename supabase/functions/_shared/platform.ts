@@ -5,7 +5,7 @@ export interface PlatformInfo {
   platform: Platform;
   /** 정규화된 URL (계약의 sourceUrl) */
   url: string;
-  /** YouTube videoId / Instagram shortcode / TikTok videoId (단축 URL이면 null) */
+  /** YouTube videoId / Instagram shortcode / TikTok videoId (단축·공유 URL이면 null) */
   id: string | null;
 }
 
@@ -82,6 +82,15 @@ function detectInstagram(u: URL): PlatformInfo | null {
   const host = hostOf(u);
   if (host !== "instagram.com" && host !== "m.instagram.com") return null;
   const segs = u.pathname.split("/").filter(Boolean);
+  // /share/reel/TOKEN, /share/p/TOKEN, /share/TOKEN: TOKEN은 shortcode가 아니다.
+  // /reel/로 바꾸지 않고 원본 경로를 유지해 수집기가 리다이렉트를 따라가게 한다 (호스트는 www.instagram.com 고정).
+  if (segs[0] === "share") {
+    const rest = segs.slice(1);
+    if (rest.length >= 1 && rest.length <= 2 && rest.every((s) => IG_CODE.test(s))) {
+      return { platform: "instagram", url: `https://www.instagram.com/share/${rest.join("/")}/`, id: null };
+    }
+    return null;
+  }
   // /reel/CODE, /reels/CODE, /p/CODE, 또는 /{username}/reel/CODE, /{username}/p/CODE
   for (let i = 0; i < segs.length - 1; i++) {
     const kind = segs[i];
