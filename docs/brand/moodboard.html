@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Life Curation 브랜드 무드보드</title>
+<style>
+  :root {
+    --coral: #FF6B57; --coral-dark: #FF8574; --coral-muted: #FFE7E3; --coral-text: #C2412E;
+    --bg: #FFFFFF; --muted: #F2F2F5; --border: #E4E4E7;
+    --t1: #18181B; --t2: #52525B; --t3: #6B6B73;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, "SF Pro Text", "Apple SD Gothic Neo", system-ui, sans-serif; color: var(--t1); background: var(--bg); line-height: 1.6; }
+  main { max-width: 1080px; margin: 0 auto; padding: 48px 24px 96px; }
+  h1 { font-size: 32px; margin: 0 0 4px; letter-spacing: -0.02em; }
+  h2 { font-size: 22px; margin: 56px 0 16px; letter-spacing: -0.01em; }
+  h3 { font-size: 16px; margin: 0 0 8px; }
+  p { margin: 0 0 12px; color: var(--t2); }
+  .lead { font-size: 20px; color: var(--t1); font-weight: 600; margin: 24px 0 8px; }
+  .chip { display: inline-block; padding: 2px 10px; border-radius: 999px; background: var(--muted); color: var(--t2); font-size: 12px; margin-right: 6px; }
+  .grid { display: grid; gap: 16px; }
+  .g3 { grid-template-columns: repeat(3, 1fr); }
+  .g4 { grid-template-columns: repeat(4, 1fr); }
+  .card { border: 1px solid var(--border); border-radius: 16px; padding: 20px; background: var(--bg); }
+  .card.rec { border: 2px solid var(--coral); }
+  .muted { background: var(--muted); border: none; }
+  .icon { width: 100%; aspect-ratio: 1; border-radius: 22.37%; display: block; }
+  .sizes { display: flex; align-items: flex-end; gap: 14px; margin-top: 12px; }
+  .sizes img { border-radius: 22.37%; display: block; }
+  .home { border-radius: 16px; padding: 20px; display: grid; grid-template-columns: repeat(4, 60px); gap: 18px 22px; justify-content: center; }
+  .home.light { background: linear-gradient(160deg, #E9EEF6, #F7E9E4); }
+  .home.dark { background: linear-gradient(160deg, #1B1D24, #2A1F22); }
+  .app { text-align: center; font-size: 11px; }
+  .home.light .app { color: #1b1b1f; } .home.dark .app { color: #f2f2f3; }
+  .app img, .app .ph { width: 60px; height: 60px; border-radius: 13.4px; display: block; margin: 0 auto 4px; }
+  .ph { background: rgba(127,127,140,.28); }
+  .sw { height: 72px; border-radius: 12px; margin-bottom: 8px; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { color: var(--t3); font-weight: 600; font-size: 12px; }
+  .pros { color: #1F7A3E; } .cons { color: #B42318; }
+  .phone { width: 260px; border-radius: 28px; border: 1px solid var(--border); padding: 18px; background: var(--bg); margin: 0 auto; }
+  .phone .bar { background: var(--muted); border-radius: 10px; padding: 8px 12px; font-size: 13px; font-weight: 600; margin-bottom: 12px; }
+  .phone .res { font-size: 18px; font-weight: 700; margin: 6px 0; }
+  .phone .place { border: 1px solid var(--border); border-radius: 12px; padding: 10px; margin-top: 8px; font-size: 13px; }
+  .phone .btn { background: var(--coral); color: #4A1209; border-radius: 10px; text-align: center; padding: 10px; font-weight: 700; margin-top: 12px; font-size: 14px; }
+  .decision { border-left: 4px solid var(--coral); background: #FFF7F5; border-radius: 0 12px 12px 0; padding: 16px 20px; margin-bottom: 12px; }
+  .decision ol { margin: 8px 0 0; padding-left: 20px; color: var(--t2); }
+  code { background: var(--muted); padding: 1px 6px; border-radius: 6px; font-size: 13px; }
+  @media (max-width: 760px) { .g3, .g4 { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <span class="chip">확정</span><span class="chip">2026-12-02</span><span class="chip">원문 docs/brand/identity.md</span>
+  <h1>Life Curation 브랜드 무드보드</h1>
+  <p class="lead">흘려보낸 "가 보고 싶다"를 대신 기억해 두는 장소 책갈피.</p>
+  <p>핵심 감정은 안심입니다. 사용자는 공유를 한 번 누르고 마음 놓고 다음 영상으로 넘어가면 되고, 장소 정리는 Life Curation이 맡습니다.</p>
+
+  <h2>결정 사항</h2>
+  <div class="decision">
+    <h3>1. 앱 아이콘 방향안</h3>
+    <ol>
+      <li><b>A. 장소 책갈피 (선택)</b>: 안심이라는 감정과 가장 잘 맞고 작은 크기에서도 또렷합니다.</li>
+      <li><b>B. 영상 속 장소</b>: 쇼츠, 릴스에서 출발한다는 점이 바로 보입니다.</li>
+      <li><b>C. 장소 보관함</b>: "저장"이 직관적으로 읽히지만 다운로드 아이콘과 비슷합니다.</li>
+    </ol>
+  </div>
+  <div class="decision">
+    <h3>2. 시그니처 색</h3>
+    <ol>
+      <li><b>Coral 유지 (선택)</b>: ADR-016~018을 바꾸지 않습니다. 코랄의 온기가 다정한 기억이라는 컨셉과 맞습니다.</li>
+      <li><b>Ultramarine으로 교체</b>: 차분하고 믿음직한 인상이 강해지지만 ADR-017을 바꿔야 하고 화면 토큰 전체를 다시 확인해야 합니다.</li>
+    </ol>
+  </div>
+
+  <h2>아이콘 후보</h2>
+  <div class="grid g3">
+    <div class="card rec">
+      <img class="icon" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDI0IDEwMjQiIHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiPjxyZWN0IHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiIGZpbGw9IiNGRjZCNTciLz48cGF0aCBkPSJNIDM5MiAyMTYgSCA2MzIgQSA2NCA2NCAwIDAgMSA2OTYgMjgwIFYgODEyIEwgNTEyIDY3NiBMIDMyOCA4MTIgViAyODAgQSA2NCA2NCAwIDAgMSAzOTIgMjE2IFoiIGZpbGw9IiNGRkZGRkYiIHN0cm9rZT0iI0ZGRkZGRiIgc3Ryb2tlLXdpZHRoPSIxNiIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjxjaXJjbGUgY3g9IjUxMiIgY3k9IjQyMCIgcj0iODQiIGZpbGw9IiNGRjZCNTciLz48L3N2Zz4K" alt="A 장소 책갈피 아이콘">
+      <h3 style="margin-top:14px">A. 장소 책갈피 <span class="chip">선택</span></h3>
+      <p>위가 둥근 책갈피에 핀 머리 모양의 구멍을 냈습니다. 피드 사이에 끼워 두는 책갈피를 은유로 삼습니다.</p>
+      <p class="pros">+ 한 덩어리 면이라 29pt에서도 또렷함, 지도 앱 아이콘과 구분</p>
+      <p class="cons">− 지도 핀보다 장소라는 뜻이 덜 직접적</p>
+      <div class="sizes"><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDI0IDEwMjQiIHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiPjxyZWN0IHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiIGZpbGw9IiNGRjZCNTciLz48cGF0aCBkPSJNIDM5MiAyMTYgSCA2MzIgQSA2NCA2NCAwIDAgMSA2OTYgMjgwIFYgODEyIEwgNTEyIDY3NiBMIDMyOCA4MTIgViAyODAgQSA2NCA2NCAwIDAgMSAzOTIgMjE2IFoiIGZpbGw9IiNGRkZGRkYiIHN0cm9rZT0iI0ZGRkZGRiIgc3Ryb2tlLXdpZHRoPSIxNiIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjxjaXJjbGUgY3g9IjUxMiIgY3k9IjQyMCIgcj0iODQiIGZpbGw9IiNGRjZCNTciLz48L3N2Zz4K" width="60" alt=""><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDI0IDEwMjQiIHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiPjxyZWN0IHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiIGZpbGw9IiNGRjZCNTciLz48cGF0aCBkPSJNIDM5MiAyMTYgSCA2MzIgQSA2NCA2NCAwIDAgMSA2OTYgMjgwIFYgODEyIEwgNTEyIDY3NiBMIDMyOCA4MTIgViAyODAgQSA2NCA2NCAwIDAgMSAzOTIgMjE2IFoiIGZpbGw9IiNGRkZGRkYiIHN0cm9rZT0iI0ZGRkZGRiIgc3Ryb2tlLXdpZHRoPSIxNiIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjxjaXJjbGUgY3g9IjUxMiIgY3k9IjQyMCIgcj0iODQiIGZpbGw9IiNGRjZCNTciLz48L3N2Zz4K" width="40" alt=""><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDI0IDEwMjQiIHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiPjxyZWN0IHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiIGZpbGw9IiNGRjZCNTciLz48cGF0aCBkPSJNIDM5MiAyMTYgSCA2MzIgQSA2NCA2NCAwIDAgMSA2OTYgMjgwIFYgODEyIEwgNTEyIDY3NiBMIDMyOCA4MTIgViAyODAgQSA2NCA2NCAwIDAgMSAzOTIgMjE2IFoiIGZpbGw9IiNGRkZGRkYiIHN0cm9rZT0iI0ZGRkZGRiIgc3Ryb2tlLXdpZHRoPSIxNiIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjxjaXJjbGUgY3g9IjUxMiIgY3k9IjQyMCIgcj0iODQiIGZpbGw9IiNGRjZCNTciLz48L3N2Zz4K" width="29" alt=""></div>
+    </div>
+    <div class="card">
+      <img class="icon" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDI0IDEwMjQiIHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiPjxyZWN0IHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiIGZpbGw9IiNGRjZCNTciLz48cmVjdCB4PSIzMjIiIHk9IjE5NiIgd2lkdGg9IjM4MCIgaGVpZ2h0PSI2MzIiIHJ4PSI4NCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjRkZGRkZGIiBzdHJva2Utd2lkdGg9IjQ0Ii8+PHBhdGggZD0iTSA1MTIuMCA2ODQuMCBMIDQxOS4wIDQ5OC42IEEgMTA0IDEwNCAwIDEgMSA2MDUuMCA0OTguNiBaIiBmaWxsPSIjRkZGRkZGIiBzdHJva2U9IiNGRkZGRkYiIHN0cm9rZS13aWR0aD0iMTgiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48Y2lyY2xlIGN4PSI1MTIiIGN5PSI0NTIiIHI9IjQwIiBmaWxsPSIjRkY2QjU3Ii8+PC9zdmc+Cg==" alt="B 영상 속 장소 아이콘">
+      <h3 style="margin-top:14px">B. 영상 속 장소</h3>
+      <p>9:16 세로 프레임 안에 지도 핀을 그려 영상에서 장소를 꺼내는 모습을 표현했습니다.</p>
+      <p class="pros">+ 쇼츠, 릴스 출발점이 바로 보임</p>
+      <p class="cons">− 선 프레임이 작은 크기에서 가늘어짐, 휴대폰 아이콘으로 오인 가능</p>
+      <div class="sizes"><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDI0IDEwMjQiIHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiPjxyZWN0IHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiIGZpbGw9IiNGRjZCNTciLz48cmVjdCB4PSIzMjIiIHk9IjE5NiIgd2lkdGg9IjM4MCIgaGVpZ2h0PSI2MzIiIHJ4PSI4NCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjRkZGRkZGIiBzdHJva2Utd2lkdGg9IjQ0Ii8+PHBhdGggZD0iTSA1MTIuMCA2ODQuMCBMIDQxOS4wIDQ5OC42IEEgMTA0IDEwNCAwIDEgMSA2MDUuMCA0OTguNiBaIiBmaWxsPSIjRkZGRkZGIiBzdHJva2U9IiNGRkZGRkYiIHN0cm9rZS13aWR0aD0iMTgiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48Y2lyY2xlIGN4PSI1MTIiIGN5PSI0NTIiIHI9IjQwIiBmaWxsPSIjRkY2QjU3Ii8+PC9zdmc+Cg==" width="60" alt=""><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDI0IDEwMjQiIHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiPjxyZWN0IHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiIGZpbGw9IiNGRjZCNTciLz48cmVjdCB4PSIzMjIiIHk9IjE5NiIgd2lkdGg9IjM4MCIgaGVpZ2h0PSI2MzIiIHJ4PSI4NCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjRkZGRkZGIiBzdHJva2Utd2lkdGg9IjQ0Ii8+PHBhdGggZD0iTSA1MTIuMCA2ODQuMCBMIDQxOS4wIDQ5OC42IEEgMTA0IDEwNCAwIDEgMSA2MDUuMCA0OTguNiBaIiBmaWxsPSIjRkZGRkZGIiBzdHJva2U9IiNGRkZGRkYiIHN0cm9rZS13aWR0aD0iMTgiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48Y2lyY2xlIGN4PSI1MTIiIGN5PSI0NTIiIHI9IjQwIiBmaWxsPSIjRkY2QjU3Ii8+PC9zdmc+Cg==" width="40" alt=""><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDI0IDEwMjQiIHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiPjxyZWN0IHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiIGZpbGw9IiNGRjZCNTciLz48cmVjdCB4PSIzMjIiIHk9IjE5NiIgd2lkdGg9IjM4MCIgaGVpZ2h0PSI2MzIiIHJ4PSI4NCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjRkZGRkZGIiBzdHJva2Utd2lkdGg9IjQ0Ii8+PHBhdGggZD0iTSA1MTIuMCA2ODQuMCBMIDQxOS4wIDQ5OC42IEEgMTA0IDEwNCAwIDEgMSA2MDUuMCA0OTguNiBaIiBmaWxsPSIjRkZGRkZGIiBzdHJva2U9IiNGRkZGRkYiIHN0cm9rZS13aWR0aD0iMTgiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48Y2lyY2xlIGN4PSI1MTIiIGN5PSI0NTIiIHI9IjQwIiBmaWxsPSIjRkY2QjU3Ii8+PC9zdmc+Cg==" width="29" alt=""></div>
+    </div>
+    <div class="card">
+      <img class="icon" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDI0IDEwMjQiIHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiPjxyZWN0IHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiIGZpbGw9IiNGRjZCNTciLz48cGF0aCBkPSJNIDI5MiA1NjAgViA2NzYgQSAxMDggMTA4IDAgMCAwIDQwMCA3ODQgSCA2MjQgQSAxMDggMTA4IDAgMCAwIDczMiA2NzYgViA1NjAiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI0ZGRkZGRiIgc3Ryb2tlLXdpZHRoPSI2MCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PHBhdGggZD0iTSA1MTIuMCA2MzQuMCBMIDQwNi42IDQyNS4xIEEgMTE4IDExOCAwIDEgMSA2MTcuNCA0MjUuMSBaIiBmaWxsPSIjRkZGRkZGIiBzdHJva2U9IiNGRkZGRkYiIHN0cm9rZS13aWR0aD0iMTgiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48Y2lyY2xlIGN4PSI1MTIiIGN5PSIzNzIiIHI9IjQ2IiBmaWxsPSIjRkY2QjU3Ii8+PC9zdmc+Cg==" alt="C 장소 보관함 아이콘">
+      <h3 style="margin-top:14px">C. 장소 보관함</h3>
+      <p>둥근 트레이로 내려앉는 지도 핀으로 장소를 넣어 두는 보관함을 표현했습니다.</p>
+      <p class="pros">+ 저장이라는 동작이 직관적으로 읽힘</p>
+      <p class="cons">− 다운로드 아이콘과 비슷함</p>
+      <div class="sizes"><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDI0IDEwMjQiIHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiPjxyZWN0IHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiIGZpbGw9IiNGRjZCNTciLz48cGF0aCBkPSJNIDI5MiA1NjAgViA2NzYgQSAxMDggMTA4IDAgMCAwIDQwMCA3ODQgSCA2MjQgQSAxMDggMTA4IDAgMCAwIDczMiA2NzYgViA1NjAiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI0ZGRkZGRiIgc3Ryb2tlLXdpZHRoPSI2MCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PHBhdGggZD0iTSA1MTIuMCA2MzQuMCBMIDQwNi42IDQyNS4xIEEgMTE4IDExOCAwIDEgMSA2MTcuNCA0MjUuMSBaIiBmaWxsPSIjRkZGRkZGIiBzdHJva2U9IiNGRkZGRkYiIHN0cm9rZS13aWR0aD0iMTgiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48Y2lyY2xlIGN4PSI1MTIiIGN5PSIzNzIiIHI9IjQ2IiBmaWxsPSIjRkY2QjU3Ii8+PC9zdmc+Cg==" width="60" alt=""><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDI0IDEwMjQiIHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiPjxyZWN0IHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiIGZpbGw9IiNGRjZCNTciLz48cGF0aCBkPSJNIDI5MiA1NjAgViA2NzYgQSAxMDggMTA4IDAgMCAwIDQwMCA3ODQgSCA2MjQgQSAxMDggMTA4IDAgMCAwIDczMiA2NzYgViA1NjAiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI0ZGRkZGRiIgc3Ryb2tlLXdpZHRoPSI2MCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PHBhdGggZD0iTSA1MTIuMCA2MzQuMCBMIDQwNi42IDQyNS4xIEEgMTE4IDExOCAwIDEgMSA2MTcuNCA0MjUuMSBaIiBmaWxsPSIjRkZGRkZGIiBzdHJva2U9IiNGRkZGRkYiIHN0cm9rZS13aWR0aD0iMTgiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48Y2lyY2xlIGN4PSI1MTIiIGN5PSIzNzIiIHI9IjQ2IiBmaWxsPSIjRkY2QjU3Ii8+PC9zdmc+Cg==" width="40" alt=""><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDI0IDEwMjQiIHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiPjxyZWN0IHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiIGZpbGw9IiNGRjZCNTciLz48cGF0aCBkPSJNIDI5MiA1NjAgViA2NzYgQSAxMDggMTA4IDAgMCAwIDQwMCA3ODQgSCA2MjQgQSAxMDggMTA4IDAgMCAwIDczMiA2NzYgViA1NjAiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI0ZGRkZGRiIgc3Ryb2tlLXdpZHRoPSI2MCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PHBhdGggZD0iTSA1MTIuMCA2MzQuMCBMIDQwNi42IDQyNS4xIEEgMTE4IDExOCAwIDEgMSA2MTcuNCA0MjUuMSBaIiBmaWxsPSIjRkZGRkZGIiBzdHJva2U9IiNGRkZGRkYiIHN0cm9rZS13aWR0aD0iMTgiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48Y2lyY2xlIGN4PSI1MTIiIGN5PSIzNzIiIHI9IjQ2IiBmaWxsPSIjRkY2QjU3Ii8+PC9zdmc+Cg==" width="29" alt=""></div>
+    </div>
+  </div>
+
+  <h3 style="margin-top:28px">홈 화면 미리보기 (라이트, 다크 배경화면)</h3>
+  <div class="grid" style="grid-template-columns: 1fr 1fr;">
+    <div class="home light">
+      <div class="app"><div class="ph"></div>지도</div>
+      <div class="app"><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDI0IDEwMjQiIHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiPjxyZWN0IHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiIGZpbGw9IiNGRjZCNTciLz48cGF0aCBkPSJNIDM5MiAyMTYgSCA2MzIgQSA2NCA2NCAwIDAgMSA2OTYgMjgwIFYgODEyIEwgNTEyIDY3NiBMIDMyOCA4MTIgViAyODAgQSA2NCA2NCAwIDAgMSAzOTIgMjE2IFoiIGZpbGw9IiNGRkZGRkYiIHN0cm9rZT0iI0ZGRkZGRiIgc3Ryb2tlLXdpZHRoPSIxNiIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjxjaXJjbGUgY3g9IjUxMiIgY3k9IjQyMCIgcj0iODQiIGZpbGw9IiNGRjZCNTciLz48L3N2Zz4K" alt="">Life Curation</div>
+      <div class="app"><div class="ph"></div>사진</div>
+      <div class="app"><div class="ph"></div>메모</div>
+      <div class="app"><div class="ph"></div>캘린더</div>
+      <div class="app"><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDI0IDEwMjQiIHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiPjxyZWN0IHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiIGZpbGw9IiNGRjZCNTciLz48cmVjdCB4PSIzMjIiIHk9IjE5NiIgd2lkdGg9IjM4MCIgaGVpZ2h0PSI2MzIiIHJ4PSI4NCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjRkZGRkZGIiBzdHJva2Utd2lkdGg9IjQ0Ii8+PHBhdGggZD0iTSA1MTIuMCA2ODQuMCBMIDQxOS4wIDQ5OC42IEEgMTA0IDEwNCAwIDEgMSA2MDUuMCA0OTguNiBaIiBmaWxsPSIjRkZGRkZGIiBzdHJva2U9IiNGRkZGRkYiIHN0cm9rZS13aWR0aD0iMTgiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48Y2lyY2xlIGN4PSI1MTIiIGN5PSI0NTIiIHI9IjQwIiBmaWxsPSIjRkY2QjU3Ii8+PC9zdmc+Cg==" alt="">B안</div>
+      <div class="app"><div class="ph"></div>날씨</div>
+      <div class="app"><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDI0IDEwMjQiIHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiPjxyZWN0IHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiIGZpbGw9IiNGRjZCNTciLz48cGF0aCBkPSJNIDI5MiA1NjAgViA2NzYgQSAxMDggMTA4IDAgMCAwIDQwMCA3ODQgSCA2MjQgQSAxMDggMTA4IDAgMCAwIDczMiA2NzYgViA1NjAiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI0ZGRkZGRiIgc3Ryb2tlLXdpZHRoPSI2MCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PHBhdGggZD0iTSA1MTIuMCA2MzQuMCBMIDQwNi42IDQyNS4xIEEgMTE4IDExOCAwIDEgMSA2MTcuNCA0MjUuMSBaIiBmaWxsPSIjRkZGRkZGIiBzdHJva2U9IiNGRkZGRkYiIHN0cm9rZS13aWR0aD0iMTgiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48Y2lyY2xlIGN4PSI1MTIiIGN5PSIzNzIiIHI9IjQ2IiBmaWxsPSIjRkY2QjU3Ii8+PC9zdmc+Cg==" alt="">C안</div>
+    </div>
+    <div class="home dark">
+      <div class="app"><div class="ph"></div>지도</div>
+      <div class="app"><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDI0IDEwMjQiIHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiPjxyZWN0IHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiIGZpbGw9IiNGRjZCNTciLz48cGF0aCBkPSJNIDM5MiAyMTYgSCA2MzIgQSA2NCA2NCAwIDAgMSA2OTYgMjgwIFYgODEyIEwgNTEyIDY3NiBMIDMyOCA4MTIgViAyODAgQSA2NCA2NCAwIDAgMSAzOTIgMjE2IFoiIGZpbGw9IiNGRkZGRkYiIHN0cm9rZT0iI0ZGRkZGRiIgc3Ryb2tlLXdpZHRoPSIxNiIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjxjaXJjbGUgY3g9IjUxMiIgY3k9IjQyMCIgcj0iODQiIGZpbGw9IiNGRjZCNTciLz48L3N2Zz4K" alt="">Life Curation</div>
+      <div class="app"><div class="ph"></div>사진</div>
+      <div class="app"><div class="ph"></div>메모</div>
+      <div class="app"><div class="ph"></div>캘린더</div>
+      <div class="app"><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDI0IDEwMjQiIHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiPjxyZWN0IHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiIGZpbGw9IiNGRjZCNTciLz48cmVjdCB4PSIzMjIiIHk9IjE5NiIgd2lkdGg9IjM4MCIgaGVpZ2h0PSI2MzIiIHJ4PSI4NCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjRkZGRkZGIiBzdHJva2Utd2lkdGg9IjQ0Ii8+PHBhdGggZD0iTSA1MTIuMCA2ODQuMCBMIDQxOS4wIDQ5OC42IEEgMTA0IDEwNCAwIDEgMSA2MDUuMCA0OTguNiBaIiBmaWxsPSIjRkZGRkZGIiBzdHJva2U9IiNGRkZGRkYiIHN0cm9rZS13aWR0aD0iMTgiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48Y2lyY2xlIGN4PSI1MTIiIGN5PSI0NTIiIHI9IjQwIiBmaWxsPSIjRkY2QjU3Ii8+PC9zdmc+Cg==" alt="">B안</div>
+      <div class="app"><div class="ph"></div>날씨</div>
+      <div class="app"><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDI0IDEwMjQiIHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiPjxyZWN0IHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiIGZpbGw9IiNGRjZCNTciLz48cGF0aCBkPSJNIDI5MiA1NjAgViA2NzYgQSAxMDggMTA4IDAgMCAwIDQwMCA3ODQgSCA2MjQgQSAxMDggMTA4IDAgMCAwIDczMiA2NzYgViA1NjAiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI0ZGRkZGRiIgc3Ryb2tlLXdpZHRoPSI2MCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PHBhdGggZD0iTSA1MTIuMCA2MzQuMCBMIDQwNi42IDQyNS4xIEEgMTE4IDExOCAwIDEgMSA2MTcuNCA0MjUuMSBaIiBmaWxsPSIjRkZGRkZGIiBzdHJva2U9IiNGRkZGRkYiIHN0cm9rZS13aWR0aD0iMTgiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48Y2lyY2xlIGN4PSI1MTIiIGN5PSIzNzIiIHI9IjQ2IiBmaWxsPSIjRkY2QjU3Ii8+PC9zdmc+Cg==" alt="">C안</div>
+    </div>
+  </div>
+
+  <h2>무드</h2>
+  <div class="grid g4">
+    <div><div class="sw" style="background:#FFFFFF;border:1px solid var(--border)"></div><b>바탕</b><p>#FFFFFF. 화면 대부분</p></div>
+    <div><div class="sw" style="background:#F2F2F5"></div><b>연한 회색</b><p>#F2F2F5. 메뉴바, 칩, 입력창 (ADR-018)</p></div>
+    <div><div class="sw" style="background:var(--coral)"></div><b>Coral</b><p>#FF6B57, 다크 #FF8574. 저장 버튼과 주 버튼에만</p></div>
+    <div><div class="sw" style="background:#18181B"></div><b>글자</b><p>#18181B. 보조 글자는 #6B6B73</p></div>
+  </div>
+  <div class="grid g3" style="margin-top:16px">
+    <div class="card muted"><h3>형태</h3><p>모서리를 둥글린 단순한 면. 선보다 면, 장식보다 여백. 아이콘은 한 가지 모양으로 읽혀야 합니다.</p></div>
+    <div class="card muted"><h3>사진</h3><p>사용자가 공유한 영상의 썸네일을 그대로 사용합니다. 마케팅 이미지는 자연광 아래의 가게 입구, 창가 좌석처럼 가 보고 싶은 곳을 찍습니다.</p></div>
+    <div class="card muted"><h3>모션</h3><p>저장할 때 카드가 목록 안으로 부드럽게 미끄러져 들어가는 정도. 0.2~0.3초, ease-out. 튀거나 반짝이는 효과 없음.</p></div>
+  </div>
+
+  <h2>말투</h2>
+  <div class="grid" style="grid-template-columns: 1fr 300px; align-items: start;">
+    <table>
+      <tr><th>장면</th><th>현재</th><th>제안</th></tr>
+      <tr><td>분석 대기</td><td>캡션을 분석하고 있어요…</td><td>영상 속 장소를 찾고 있어요</td></tr>
+      <tr><td>성공 요약</td><td>장소 N곳을 찾았어요</td><td>장소 N곳을 찾아 내 장소에 저장했어요</td></tr>
+      <tr><td>빈 저장 목록</td><td>아직 저장한 게시물이 없어요</td><td>아직 모아 둔 장소가 없어요. 영상에서 공유를 누르면 여기에 쌓여요</td></tr>
+      <tr><td>로그인 유도</td><td>로그인하지 않았어요 · 로그인하면 분석 결과가 자동 저장돼요</td><td>로그인하면 찾은 장소를 잊지 않게 모아 둘게요</td></tr>
+      <tr><td>삭제 확인</td><td>게시물을 삭제할까요?</td><td>이 영상과 찾은 장소를 지울까요?</td></tr>
+    </table>
+    <div class="phone" aria-label="결과 화면 톤 예시">
+      <div class="bar">내 장소</div>
+      <div class="res">장소 2곳을 찾아<br>내 장소에 저장했어요</div>
+      <div class="place"><b>1 · 소금빵 가게</b><br><span style="color:var(--t3)">성수동 · 베이커리</span></div>
+      <div class="place"><b>2 · 창가 카페</b><br><span style="color:var(--t3)">성수동 · 카페</span></div>
+      <div class="btn">지도에서 보기</div>
+    </div>
+  </div>
+
+  <h2>반영 계획</h2>
+  <table>
+    <tr><th>항목</th><th>내용</th></tr>
+    <tr><td>UI 변경 사항</td><td>앱 아이콘 교체(<code>app/assets/icon.png</code>). 화면 문구와 색은 제안만 하고 이번 작업에서 바꾸지 않습니다.</td></tr>
+    <tr><td>상태 관리, 저장 방식</td><td>변경 없음. 아이콘은 빌드 시 <code>app.json</code>의 <code>icon</code> 경로로 번들됩니다.</td></tr>
+    <tr><td>오류 처리</td><td>변경 없음. 오류 문구의 말투 기준은 identity.md 4절을 따릅니다.</td></tr>
+    <tr><td>App Store 요건</td><td>1024×1024 PNG, 알파 채널 없음, 모서리는 iOS가 둥글립니다. 세 후보 모두 요건을 확인했습니다.</td></tr>
+    <tr><td>수정할 파일</td><td><code>app/assets/icon.png</code>, <code>docs/brand/identity.md</code>, <code>docs/brand/moodboard.html</code>, <code>docs/brand/icons/</code></td></tr>
+  </table>
+</main>
+</body>
+</html>
