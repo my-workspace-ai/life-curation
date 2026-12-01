@@ -193,10 +193,21 @@ export function ipBucket(ip: string | null): string {
   return `${full.slice(0, 4).map((h) => h.replace(/^0+(?=.)/, "") || "0").join(":")}::/64`;
 }
 
-/** IP 원문을 DB에 남기지 않도록 해시 (SHA-256 앞 32자) */
-export async function hashBucket(bucket: string): Promise<string> {
-  const data = new TextEncoder().encode(`analyze-rate-limit:${bucket}`);
-  const digest = await crypto.subtle.digest("SHA-256", data);
+/**
+ * IP 원문을 DB에 남기지 않도록 해시 (앞 32자 hex).
+ * salt(ANALYZE_IP_SALT)가 있으면 HMAC-SHA256 — DB가 새도 IPv4 전수 대입으로 되돌릴 수 없다.
+ * 없으면 SHA-256 (index.ts가 시작 로그에 경고).
+ */
+export async function hashBucket(bucket: string, salt?: string): Promise<string> {
+  const enc = new TextEncoder();
+  const data = enc.encode(`analyze-rate-limit:${bucket}`);
+  let digest: ArrayBuffer;
+  if (salt) {
+    const key = await crypto.subtle.importKey("raw", enc.encode(salt), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    digest = await crypto.subtle.sign("HMAC", key, data);
+  } else {
+    digest = await crypto.subtle.digest("SHA-256", data);
+  }
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("").slice(0, 32);
 }
 
@@ -221,9 +232,9 @@ export interface QuotaSubject {
   source: string;
 }
 
-export async function rateLimitSubject(req: Request): Promise<QuotaSubject> {
+export async function rateLimitSubject(req: Request, salt?: string): Promise<QuotaSubject> {
   const { ip, source } = clientIp(req);
-  return { id: `ip:${await hashBucket(ipBucket(ip))}`, source };
+  return { id: `ip:${await hashBucket(ipBucket(ip), salt)}`, source };
 }
 
 /** 이번 요청이 올릴 카운터 목록 (KST 고정 창). 한도 0 이하는 뺀다. ip_* 한도는 주체(subject)별 한도다 */
@@ -260,18 +271,20 @@ export function limitMessage(kind: LimitKind, retryAfterSeconds: number): string
 }
 
 /**
- * 외부 호출 전에 한도를 1 쓴다. 저장소 오류면 허용(fail-open)하고 로그만 남긴다 —
+ * 외부 호출 전에 한도를 1 쓴다. 주체 계산(getSubject)·저장소 오류면 허용(fail-open)하고 로그만 남긴다 —
  * DB 장애 때 서비스가 멈추지 않게. 비용 상한은 Claude 선불 크레딧·HikerAPI 크레딧이 최종 방어선.
  */
 export async function consumeQuota(
   store: AnalyzeStore,
-  subject: QuotaSubject,
+  getSubject: () => Promise<QuotaSubject>,
   limits: RateLimits,
   now: Date,
   log: Log,
 ): Promise<QuotaResult> {
-  const { source } = subject;
+  let source = "unknown";
   try {
+    const subject = await getSubject();
+    source = subject.source;
     const plan = quotaPlan(subject.id, limits, now);
     if (plan.length === 0) return { ok: true };
     const hit = await store.consumeQuota(plan.map(({ key, limit, ttlSeconds }) => ({ key, limit, ttlSeconds })));
@@ -286,4 +299,21 @@ export async function consumeQuota(
     log(`[analyze] quota=error ip_source=${source} detail=${JSON.stringify(safeDetail(e))}`);
     return { ok: true };
   }
+}
+
+// ---------------------------------------------------------------- 응답을 막지 않는 작업
+
+/** 응답 뒤에 끝나도 되는 작업(캐시 쓰기 등)을 넘기는 함수 */
+export type Background = (task: Promise<unknown>) => void;
+
+/**
+ * Supabase Edge Runtime이면 EdgeRuntime.waitUntil로 응답 뒤에도 끝까지 돌게 하고,
+ * 없으면(로컬·Node) 기다리지 않는다. task는 스스로 예외를 잡아야 한다 (writeCache는 잡음) — 그래도 남는 예외는 로그.
+ */
+export function defaultBackground(log: Log): Background {
+  const rt = (globalThis as { EdgeRuntime?: { waitUntil?: (p: Promise<unknown>) => void } }).EdgeRuntime;
+  return (task) => {
+    const safe = task.catch((e) => log(`[analyze] background=error detail=${JSON.stringify(safeDetail(e))}`));
+    if (typeof rt?.waitUntil === "function") rt.waitUntil(safe);
+  };
 }

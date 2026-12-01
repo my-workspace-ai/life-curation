@@ -69,9 +69,11 @@ supabase functions serve analyze --env-file supabase/.env.local --no-verify-jwt
 
 ```bash
 supabase secrets set ANTHROPIC_API_KEY=sk-ant-... YOUTUBE_API_KEY=... HIKERAPI_KEY=...
+supabase secrets set ANALYZE_IP_SALT=$(openssl rand -hex 32)   # IP 해시용 HMAC 키 (한 번만. 바꾸면 그날 카운터가 새로 시작)
 supabase db push                                   # 마이그레이션(캐시·호출 제한 테이블) 적용 — 함수보다 먼저
 supabase functions deploy analyze --no-verify-jwt
 ```
+- `ANALYZE_IP_SALT`가 없으면 IP를 HMAC 없이 SHA-256으로 해시하고 시작 로그에 `warn=ANALYZE_IP_SALT 없음`을 남긴다 (동작은 함).
 - **순서: `db push` → `functions deploy`.** 테이블 없이 새 함수가 먼저 뜨면 캐시·한도 호출이 실패해 로그에 `cache=error`·`quota=error`가 남고,
   분석은 한도 없이 계속된다 (fail-open).
 - `SUPABASE_URL`·`SUPABASE_SERVICE_ROLE_KEY`는 Supabase가 Edge Function에 자동으로 넣어 준다. **secrets set 할 필요 없고, 앱에는 절대 넣지 않는다.**
@@ -156,5 +158,14 @@ node --experimental-strip-types --no-warnings --test \
   저장 값은 지도 링크를 붙이기 전 장소 목록이라 지도 규칙이 바뀌어도 캐시를 비울 필요가 없다. 모델·프롬프트·장소 형식을 바꾸면
   `CACHE_VERSION`을 올린다 (모델 ID는 자동 포함). 만료 행은 `analyze_consume_quota` 호출 50번에 한 번꼴로 정리된다.
 - 호출 제한: 캐시 미스 요청만 IP당 시간 10·하루 30, 전체 하루 150 (KST 고정 창). 세 카운터를 한 트랜잭션에서 올리고 하나라도 넘으면
-  아무것도 올리지 않는다. IP 원문은 저장하지 않는다(해시). `x-forwarded-for`는 위조될 수 있어 전체 한도가 비용 상한 역할을 한다.
+  아무것도 올리지 않는다. IP 원문은 저장하지 않는다(`ANALYZE_IP_SALT` HMAC 해시). `x-forwarded-for`는 위조될 수 있어 전체 한도가 비용 상한 역할을 한다.
+  한도 주체는 `rateLimitSubject()` 하나가 정한다 (로그인 도입 시 `user:<uid>`로 교체). 주체 계산·DB 오류는 모두 fail-open.
+- 지연: DB 호출 타임아웃 1.5초. 응답 경로에는 캐시 읽기·한도 두 번만 있고, 캐시 쓰기는 응답 뒤에 돈다
+  (`EdgeRuntime.waitUntil`, 없으면 기다리지 않음). Instagram 최악(수집 20초 + Claude 20초) + 3초 < 앱 타임아웃 45초.
+
+### 알려진 한계 (이번 범위 밖)
+- 전체 한도는 캐시 미스 요청을 센다. 캡션 수집에서 실패해 Claude를 부르지 않은 요청도 1회로 센다 (Claude 호출만 세지 않음).
+- `instagram.com/share/...`·`vm.tiktok.com/...`은 ID를 몰라 정규화 URL이 키라, 같은 게시물이 `/reel/CODE` 키와 따로 캐시된다 (중복 분석 가능).
+- 같은 게시물 동시 요청은 합치지 않는다 — 첫 결과가 캐시되기 전에 온 요청은 각자 분석한다.
+- 로그에 한도 주체(해시) 접두사를 남기지 않아 특정 IP의 요청을 로그로 묶어 보기 어렵다.
 - TikTok oEmbed는 Embed 지원 종료 예고가 있어 응답 형식이 바뀔 수 있음 → `collectors/tiktok.ts`만 교체.

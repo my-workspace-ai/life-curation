@@ -7,6 +7,7 @@ import {
   cacheKey,
   clientIp,
   consumeQuota,
+  defaultBackground,
   hashBucket,
   ipBucket,
   limitMessage,
@@ -168,13 +169,13 @@ test("consumeQuota: 한도까지 허용, 넘으면 종류·메시지·Retry-Afte
   const now = new Date("2026-12-01T01:10:00Z"); // KST 10:10
   const r = req({ "x-forwarded-for": "203.0.113.7" });
   const logs: string[] = [];
-  assert.deepEqual(await consumeQuota(s, await rateLimitSubject(r), limits, now, (l) => logs.push(l)), { ok: true });
-  assert.deepEqual(await consumeQuota(s, await rateLimitSubject(r), limits, now, (l) => logs.push(l)), { ok: true });
-  const third = await consumeQuota(s, await rateLimitSubject(r), limits, now, (l) => logs.push(l));
+  assert.deepEqual(await consumeQuota(s, () => rateLimitSubject(r), limits, now, (l) => logs.push(l)), { ok: true });
+  assert.deepEqual(await consumeQuota(s, () => rateLimitSubject(r), limits, now, (l) => logs.push(l)), { ok: true });
+  const third = await consumeQuota(s, () => rateLimitSubject(r), limits, now, (l) => logs.push(l));
   assert.deepEqual(third, { ok: false, kind: "ip_hour", message: "요청이 너무 많아요. 50분 뒤에 다시 시도해 주세요", retryAfterSeconds: 3000 });
   assert.equal(logs.at(-1), "[analyze] quota=exceeded limit=ip_hour ip_source=x-forwarded-for");
   // 다른 IP는 영향 없음
-  assert.deepEqual(await consumeQuota(s, await rateLimitSubject(req({ "x-forwarded-for": "198.51.100.1" })), limits, now, () => {}), { ok: true });
+  assert.deepEqual(await consumeQuota(s, () => rateLimitSubject(req({ "x-forwarded-for": "198.51.100.1" })), limits, now, () => {}), { ok: true });
   // 저장소에 IP 원문이 남지 않는다
   assert.ok([...s.counters.keys()].every((k) => !k.includes("203.0.113.7")));
 });
@@ -183,8 +184,8 @@ test("consumeQuota: 전체 일일 한도", async () => {
   const s = fakeStore();
   const limits = { ipPerHour: 100, ipPerDay: 100, globalPerDay: 2 };
   const now = new Date();
-  for (const ip of ["1.1.1.1", "2.2.2.2"]) assert.equal((await consumeQuota(s, await rateLimitSubject(req({ "x-forwarded-for": ip })), limits, now, () => {})).ok, true);
-  const res = await consumeQuota(s, await rateLimitSubject(req({ "x-forwarded-for": "3.3.3.3" })), limits, now, () => {});
+  for (const ip of ["1.1.1.1", "2.2.2.2"]) assert.equal((await consumeQuota(s, () => rateLimitSubject(req({ "x-forwarded-for": ip })), limits, now, () => {})).ok, true);
+  const res = await consumeQuota(s, () => rateLimitSubject(req({ "x-forwarded-for": "3.3.3.3" })), limits, now, () => {});
   assert.equal(res.ok, false);
   assert.equal(res.ok === false && res.kind, "global_day");
 });
@@ -193,7 +194,7 @@ test("consumeQuota: 저장소 오류면 허용(fail-open) + 로그", async () =>
   const s = fakeStore();
   s.failWith = new Error("timeout");
   const logs: string[] = [];
-  assert.deepEqual(await consumeQuota(s, await rateLimitSubject(req()), DEFAULT_RATE_LIMITS, new Date(), (l) => logs.push(l)), { ok: true });
+  assert.deepEqual(await consumeQuota(s, () => rateLimitSubject(req()), DEFAULT_RATE_LIMITS, new Date(), (l) => logs.push(l)), { ok: true });
   assert.match(logs[0], /^\[analyze\] quota=error ip_source=none detail=/);
 });
 
@@ -204,4 +205,44 @@ test("rateLimitSubject: ip:<해시> (IPv6는 /64가 같으면 같은 주체), �
   assert.equal(a.id, b.id);
   assert.equal(a.source, "cf-connecting-ip");
   assert.deepEqual(quotaPlan(a.id, DEFAULT_RATE_LIMITS, new Date()).map((p) => p.key.startsWith(`${a.id}:`) || p.kind === "global_day"), [true, true, true]);
+});
+
+test("hashBucket: salt가 있으면 HMAC (salt마다 다르고, salt 없는 SHA-256과도 다름)", async () => {
+  const plain = await hashBucket("203.0.113.7");
+  const a = await hashBucket("203.0.113.7", "salt-a");
+  const b = await hashBucket("203.0.113.7", "salt-b");
+  assert.match(a, /^[0-9a-f]{32}$/);
+  assert.equal(a, await hashBucket("203.0.113.7", "salt-a"));
+  assert.notEqual(a, b);
+  assert.notEqual(a, plain);
+  const subj = await rateLimitSubject(req({ "x-forwarded-for": "203.0.113.7" }), "salt-a");
+  assert.equal(subj.id, `ip:${a}`);
+});
+
+test("consumeQuota: 주체 계산이 예외를 내도 허용(fail-open) + quota=error", async () => {
+  const s = fakeStore();
+  const logs: string[] = [];
+  const res = await consumeQuota(s, async () => { throw new Error("auth lookup failed"); }, DEFAULT_RATE_LIMITS, new Date(), (l) => logs.push(l));
+  assert.deepEqual(res, { ok: true });
+  assert.match(logs[0], /^\[analyze\] quota=error ip_source=unknown detail=/);
+  assert.deepEqual(s.calls, []);
+});
+
+test("defaultBackground: EdgeRuntime.waitUntil이 있으면 넘기고, 없으면 기다리지 않음 + 예외는 로그", async () => {
+  const g = globalThis as { EdgeRuntime?: unknown };
+  const handed: Promise<unknown>[] = [];
+  g.EdgeRuntime = { waitUntil: (p: Promise<unknown>) => handed.push(p) };
+  try {
+    const logs: string[] = [];
+    defaultBackground((l) => logs.push(l))(Promise.reject(new Error("boom")));
+    assert.equal(handed.length, 1);
+    await handed[0];
+    assert.match(logs[0], /^\[analyze\] background=error detail=.*boom/);
+  } finally {
+    delete g.EdgeRuntime;
+  }
+  const logs: string[] = [];
+  defaultBackground((l) => logs.push(l))(Promise.reject(new Error("later")));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(logs.length, 1);
 });

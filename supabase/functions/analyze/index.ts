@@ -14,6 +14,10 @@ const store = createPostgrestStore({
 });
 if (!store) console.log("[analyze] store=off (SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY 없음) → 캐시·호출 제한 꺼짐");
 const limits = rateLimitsFromEnv((name) => Deno.env.get(name));
+const ipSalt = Deno.env.get("ANALYZE_IP_SALT") || undefined;
+if (store && !ipSalt) {
+  console.log("[analyze] warn=ANALYZE_IP_SALT 없음 → IP를 HMAC 없이 SHA-256으로 해시 (supabase secrets set ANALYZE_IP_SALT=$(openssl rand -hex 32))");
+}
 
 Deno.serve((req: Request) =>
   handleAnalyze(req, {
@@ -23,5 +27,6 @@ Deno.serve((req: Request) =>
     hikerapiKey: Deno.env.get("HIKERAPI_KEY"),
     store,
     limits,
+    ipSalt,
   })
 );

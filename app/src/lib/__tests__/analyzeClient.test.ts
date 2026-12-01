@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { describeFailure, isRetryable, placesOf, safeHttpsUrl, safeMapUrl, TIMEOUT_MS, type FailureCode } from '../analyzeClient.ts';
+import { describeFailure, parseRetryAfter, isRetryable, placesOf, safeHttpsUrl, safeMapUrl, TIMEOUT_MS, type FailureCode } from '../analyzeClient.ts';
 
 test('타임아웃은 45초 (백엔드 Claude 20초 + 캡션 수집 10초 + 여유)', () => {
   assert.equal(TIMEOUT_MS, 45_000);
@@ -101,4 +101,23 @@ test('describeFailure: RATE_LIMITED(429) 는 서버 메시지(언제 다시 할�
   assert.equal(d.message, '요청이 너무 많아요. 50분 뒤에 다시 시도해 주세요');
   assert.equal(d.code, 'RATE_LIMITED');
   assert.equal(d.retryable, true);
+});
+
+test('parseRetryAfter: 초 단위 정수만', () => {
+  assert.equal(parseRetryAfter('3000'), 3000);
+  assert.equal(parseRetryAfter(' 60 '), 60);
+  assert.equal(parseRetryAfter(null), undefined);
+  assert.equal(parseRetryAfter(''), undefined);
+  assert.equal(parseRetryAfter('Wed, 21 Oct 2026 07:28:00 GMT'), undefined);
+  assert.equal(parseRetryAfter('-5'), undefined);
+});
+
+test('describeFailure: RATE_LIMITED 는 Retry-After 1시간 이내면 재시도 가능, 더 길면(일일·전체 한도) 불가', () => {
+  const f = (retryAfterSeconds?: number) =>
+    describeFailure({ ok: false, platform: null, error: { code: 'RATE_LIMITED', message: 'm' }, retryAfterSeconds });
+  assert.equal(f(3000).retryable, true);
+  assert.equal(f(3600).retryable, true);
+  assert.equal(f(3601).retryable, false);
+  assert.equal(f(40000).retryable, false);
+  assert.equal(f(undefined).retryable, true);
 });

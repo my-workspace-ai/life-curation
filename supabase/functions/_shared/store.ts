@@ -5,8 +5,8 @@ import type { AnalyzeStore, CacheEntry, QuotaRequest } from "./guard.ts";
 import type { FetchLike } from "./types.ts";
 import { redact } from "./types.ts";
 
-/** DB 호출 타임아웃. 캐시·한도는 부가 기능이라 짧게 잡고, 넘으면 guard.ts가 미스/허용으로 처리한다 */
-export const STORE_TIMEOUT_MS = 3_000;
+/** DB 호출 타임아웃. 캐시 읽기·한도가 응답 경로에 직렬로 있으므로 짧게 (Instagram 최악 40초 + 3초 < 앱 45초). 넘으면 guard.ts가 미스/허용으로 처리 */
+export const STORE_TIMEOUT_MS = 1_500;
 
 export interface PostgrestStoreConfig {
   supabaseUrl: string;

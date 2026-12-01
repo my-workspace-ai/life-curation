@@ -8,8 +8,8 @@ import { fetchInstagramPost } from "../_shared/collectors/instagram.ts";
 import { extractPlaces } from "../_shared/claude.ts";
 import { attachLocation } from "../_shared/places.ts";
 import { withMapLinks } from "../_shared/maps.ts";
-import { DEFAULT_RATE_LIMITS, cacheKey, consumeQuota, rateLimitSubject, readCache, writeCache } from "../_shared/guard.ts";
-import type { AnalyzeStore, CachedAnalysis, RateLimits } from "../_shared/guard.ts";
+import { DEFAULT_RATE_LIMITS, cacheKey, consumeQuota, defaultBackground, rateLimitSubject, readCache, writeCache } from "../_shared/guard.ts";
+import type { AnalyzeStore, Background, CachedAnalysis, RateLimits } from "../_shared/guard.ts";
 import { AnalyzeError, ERROR_STATUS, charLength, safeDetail, truncate } from "../_shared/types.ts";
 import type { CollectedPost, ErrorCode, FetchLike, Place, Platform, PlaceResult } from "../_shared/types.ts";
 
@@ -24,6 +24,10 @@ export interface AnalyzeDeps {
   /** 호출 한도 (기본 DEFAULT_RATE_LIMITS) */
   limits?: RateLimits;
   now?: () => Date;
+  /** IP 해시용 HMAC 키 (ANALYZE_IP_SALT). 없으면 SHA-256 */
+  ipSalt?: string;
+  /** 응답을 막지 않는 작업(캐시 쓰기) 실행기. 기본: EdgeRuntime.waitUntil, 없으면 기다리지 않음. 테스트는 모아 두고 기다린다 */
+  background?: Background;
 }
 
 /** 로그에 남기는 사용자 입력 url·캡션 최대 길이 */
@@ -160,7 +164,7 @@ export async function handleAnalyze(req: Request, deps: AnalyzeDeps): Promise<Re
       }
     }
     if (!outcome) {
-      const quota = await consumeQuota(store, await rateLimitSubject(req), deps.limits ?? DEFAULT_RATE_LIMITS, now(), log);
+      const quota = await consumeQuota(store, () => rateLimitSubject(req, deps.ipSalt), deps.limits ?? DEFAULT_RATE_LIMITS, now(), log);
       if (!quota.ok) return fail("RATE_LIMITED", quota.message, undefined, { "Retry-After": String(quota.retryAfterSeconds) });
     }
   }
@@ -170,7 +174,8 @@ export async function handleAnalyze(req: Request, deps: AnalyzeDeps): Promise<Re
     const fresh = await analyzeFresh(info, deps, log, fail);
     if (fresh instanceof Response) return fresh;
     outcome = fresh;
-    if (store) await writeCache(store, key, info.platform, outcome.data, now(), log);
+    // 캐시 쓰기는 응답을 막지 않는다 (실패해도 로그만)
+    if (store) (deps.background ?? defaultBackground(log))(writeCache(store, key, info.platform, outcome.data, now(), log));
   }
 
   // 8. 응답 — 캐시 적중·새 분석이 같은 경로를 탄다 (응답 직전 후처리는 여기에)

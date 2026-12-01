@@ -80,7 +80,18 @@ export interface AnalyzeFailure {
   ok: false;
   platform: Platform | null;
   error: { code: AnalyzeErrorCode; message: string };
+  /** 앱이 채움: 429 응답의 Retry-After(초). 숫자가 아니거나 없으면 undefined */
+  retryAfterSeconds?: number;
 }
+
+/** Retry-After 헤더(초) → 숫자. HTTP-date 형식 등은 무시 */
+export function parseRetryAfter(v: string | null | undefined): number | undefined {
+  if (!v || !/^\s*\d+\s*$/.test(v)) return undefined;
+  return Number(v.trim());
+}
+
+/** 이보다 오래 기다려야 하는 한도(일일·전체)는 "다시 시도" 버튼을 숨긴다 */
+export const RETRY_AFTER_RETRYABLE_MAX_SECONDS = 3600;
 
 export type AnalyzeResponse = AnalyzeSuccess | AnalyzeFailure;
 
@@ -215,7 +226,9 @@ export async function analyze(url: string): Promise<AnalyzeOutcome> {
       // JSON 이 아님 (게이트웨이 HTML 등) → 아래에서 처리
     }
     if (isAnalyzeResponse(json)) {
-      return json.ok ? normalizeSuccess(json) : json;
+      if (json.ok) return normalizeSuccess(json);
+      const retryAfterSeconds = json.error.code === 'RATE_LIMITED' ? parseRetryAfter(res.headers.get('retry-after')) : undefined;
+      return retryAfterSeconds === undefined ? json : { ...json, retryAfterSeconds };
     }
 
     if (res.status === 401 || res.status === 403) {
@@ -283,10 +296,13 @@ export function describeFailure(failure: AnalyzeFailure | ClientFailure): {
   retryable: boolean;
 } {
   const code = failure.error.code;
+  const retryAfter = 'retryAfterSeconds' in failure ? failure.retryAfterSeconds : undefined;
+  // RATE_LIMITED: 시간 한도(1시간 이내)는 다시 시도 가능, 일일·전체 한도(더 김)는 오늘은 소용없음
+  const longWait = code === 'RATE_LIMITED' && retryAfter !== undefined && retryAfter > RETRY_AFTER_RETRYABLE_MAX_SECONDS;
   return {
     title: ERROR_TITLE[code] ?? '분석하지 못했어요',
     message: failure.error.message,
     code,
-    retryable: isRetryable(code),
+    retryable: isRetryable(code) && !longWait,
   };
 }

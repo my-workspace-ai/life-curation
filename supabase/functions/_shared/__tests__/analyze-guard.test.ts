@@ -18,6 +18,7 @@ function setup(opts: { claude?: () => Response; limits?: AnalyzeDeps["limits"] }
   ]);
   const store = fakeStore();
   const lines: string[] = [];
+  const pending: Promise<unknown>[] = [];
   const d: AnalyzeDeps = {
     fetch: f.fetch,
     anthropicApiKey: "sk-ant-test",
@@ -27,8 +28,15 @@ function setup(opts: { claude?: () => Response; limits?: AnalyzeDeps["limits"] }
     store,
     limits: opts.limits ?? { ipPerHour: 100, ipPerDay: 100, globalPerDay: 100 },
     now: () => new Date("2026-12-01T01:10:00Z"),
+    background: (p) => void pending.push(p),
   };
-  return { d, store, calls: f.calls, lines };
+  /** 응답 + 응답 뒤 작업(캐시 쓰기)까지 기다림 */
+  const call = async (r: Request, dd: AnalyzeDeps = d) => {
+    const res = await handleAnalyze(r, dd);
+    await Promise.all(pending.splice(0));
+    return res;
+  };
+  return { d, store, calls: f.calls, lines, call, pending };
 }
 
 function post(url: string, ip = "203.0.113.7"): Request {
@@ -40,8 +48,8 @@ function post(url: string, ip = "203.0.113.7"): Request {
 }
 
 test("캐시 미스 → 분석 후 저장, 같은 게시물 다른 URL 형식은 외부 호출 없이 같은 결과", async () => {
-  const { d, store, calls, lines } = setup();
-  const first = await handleAnalyze(post("https://youtube.com/shorts/abcdefghijk?si=track"), d);
+  const { call, d, store, calls, lines } = setup();
+  const first = await call(post("https://youtube.com/shorts/abcdefghijk?si=track"), d);
   assert.equal(first.status, 200);
   assert.equal(first.headers.get("x-analyze-cache"), "miss");
   const firstBody = await first.json();
@@ -53,7 +61,7 @@ test("캐시 미스 → 분석 후 저장, 같은 게시물 다른 URL 형식은
   // 캐시에는 지도 링크를 넣지 않는다
   assert.equal("naver_map_url" in saved.payload.places[0], false);
 
-  const second = await handleAnalyze(post("https://youtu.be/abcdefghijk"), d);
+  const second = await call(post("https://youtu.be/abcdefghijk"), d);
   assert.equal(second.status, 200);
   assert.equal(second.headers.get("x-analyze-cache"), "hit");
   assert.equal(calls.length, 2, "캐시 적중은 외부 호출 없음");
@@ -65,9 +73,9 @@ test("캐시 미스 → 분석 후 저장, 같은 게시물 다른 URL 형식은
 });
 
 test("Instagram 위치 태그 좌표도 캐시에서 그대로 (카카오 핀 링크 재생성)", async () => {
-  const { d, calls } = setup();
-  const a = await (await handleAnalyze(post("https://www.instagram.com/reel/Cxyz_1/"), d)).json();
-  const res = await handleAnalyze(post("https://www.instagram.com/p/Cxyz_1/?img_index=1"), d);
+  const { call, d, calls } = setup();
+  const a = await (await call(post("https://www.instagram.com/reel/Cxyz_1/"), d)).json();
+  const res = await call(post("https://www.instagram.com/p/Cxyz_1/?img_index=1"), d);
   assert.equal(res.headers.get("x-analyze-cache"), "hit");
   const b = await res.json();
   assert.equal(calls.filter((c) => /hikerapi/.test(c.url)).length, 1);
@@ -77,10 +85,10 @@ test("Instagram 위치 태그 좌표도 캐시에서 그대로 (카카오 핀 �
 });
 
 test("캐시 적중은 호출 한도를 쓰지 않는다", async () => {
-  const { d, store } = setup({ limits: { ipPerHour: 1, ipPerDay: 100, globalPerDay: 100 } });
-  assert.equal((await handleAnalyze(post("https://www.tiktok.com/@a/video/7300000000000000000"), d)).status, 200);
+  const { call, d, store } = setup({ limits: { ipPerHour: 1, ipPerDay: 100, globalPerDay: 100 } });
+  assert.equal((await call(post("https://www.tiktok.com/@a/video/7300000000000000000"), d)).status, 200);
   for (let i = 0; i < 3; i++) {
-    const res = await handleAnalyze(post("https://www.tiktok.com/@a/video/7300000000000000000?lang=ko"), d);
+    const res = await call(post("https://www.tiktok.com/@a/video/7300000000000000000?lang=ko"), d);
     assert.equal(res.status, 200);
     assert.equal(res.headers.get("x-analyze-cache"), "hit");
   }
@@ -88,10 +96,10 @@ test("캐시 적중은 호출 한도를 쓰지 않는다", async () => {
 });
 
 test("한도 초과 → 429 RATE_LIMITED + Retry-After, 외부 호출 없음", async () => {
-  const { d, calls, lines } = setup({ limits: { ipPerHour: 1, ipPerDay: 100, globalPerDay: 100 } });
-  assert.equal((await handleAnalyze(post("https://youtu.be/aaaaaaaaaaa"), d)).status, 200);
+  const { call, d, calls, lines } = setup({ limits: { ipPerHour: 1, ipPerDay: 100, globalPerDay: 100 } });
+  assert.equal((await call(post("https://youtu.be/aaaaaaaaaaa"), d)).status, 200);
   const before = calls.length;
-  const res = await handleAnalyze(post("https://youtu.be/bbbbbbbbbbb"), d);
+  const res = await call(post("https://youtu.be/bbbbbbbbbbb"), d);
   assert.equal(res.status, 429);
   assert.equal(res.headers.get("retry-after"), "3000");
   assert.equal(res.headers.get("access-control-allow-origin"), "*");
@@ -104,17 +112,17 @@ test("한도 초과 → 429 RATE_LIMITED + Retry-After, 외부 호출 없음", a
   assert.equal(calls.length, before);
   assert.ok(lines.some((l) => l.startsWith("[analyze] error=RATE_LIMITED")));
   // 다른 IP는 통과
-  assert.equal((await handleAnalyze(post("https://youtu.be/bbbbbbbbbbb", "198.51.100.9"), d)).status, 200);
+  assert.equal((await call(post("https://youtu.be/bbbbbbbbbbb", "198.51.100.9"), d)).status, 200);
 });
 
 test("실패는 캐시하지 않는다 (다음 요청은 다시 분석), 한도는 쓴다", async () => {
   let fail = true;
-  const { d, store, calls } = setup({ claude: () => (fail ? new Response("overloaded", { status: 529 }) : claudeResponse(PLACE_JSON)) });
-  const res = await handleAnalyze(post("https://youtu.be/ccccccccccc"), d);
+  const { call, d, store, calls } = setup({ claude: () => (fail ? new Response("overloaded", { status: 529 }) : claudeResponse(PLACE_JSON)) });
+  const res = await call(post("https://youtu.be/ccccccccccc"), d);
   assert.equal(res.status, 502);
   assert.equal(store.cache.size, 0);
   fail = false;
-  const again = await handleAnalyze(post("https://youtu.be/ccccccccccc"), d);
+  const again = await call(post("https://youtu.be/ccccccccccc"), d);
   assert.equal(again.status, 200);
   assert.equal(again.headers.get("x-analyze-cache"), "miss");
   assert.equal(calls.filter((c) => /anthropic/.test(c.url)).length, 2);
@@ -122,26 +130,26 @@ test("실패는 캐시하지 않는다 (다음 요청은 다시 분석), 한도�
 });
 
 test("장소 0개 성공도 캐시한다", async () => {
-  const { d, store } = setup({ claude: () => claudeResponse('{"places":[]}') });
-  assert.equal((await handleAnalyze(post("https://youtu.be/ddddddddddd"), d)).status, 200);
+  const { call, d, store } = setup({ claude: () => claudeResponse('{"places":[]}') });
+  assert.equal((await call(post("https://youtu.be/ddddddddddd"), d)).status, 200);
   assert.deepEqual(store.cache.get("youtube:ddddddddddd")?.payload.places, []);
-  const res = await handleAnalyze(post("https://youtu.be/ddddddddddd"), d);
+  const res = await call(post("https://youtu.be/ddddddddddd"), d);
   assert.equal(res.headers.get("x-analyze-cache"), "hit");
   assert.deepEqual((await res.json()).places, []);
 });
 
 test("잘못된 요청·지원하지 않는 URL은 저장소를 건드리지 않는다", async () => {
-  const { d, store } = setup();
-  assert.equal((await handleAnalyze(post("https://naver.me/abc"), d)).status, 422);
+  const { call, d, store } = setup();
+  assert.equal((await call(post("https://naver.me/abc"), d)).status, 422);
   const bad = new Request("http://localhost/", { method: "POST", body: "{}" });
-  assert.equal((await handleAnalyze(bad, d)).status, 400);
+  assert.equal((await call(bad, d)).status, 400);
   assert.deepEqual(store.calls, []);
 });
 
 test("저장소 장애면 캐시·한도 없이 분석 (fail-open)", async () => {
-  const { d, store, lines } = setup();
+  const { call, d, store, lines } = setup();
   store.failWith = new Error("db down");
-  const res = await handleAnalyze(post("https://youtu.be/eeeeeeeeeee"), d);
+  const res = await call(post("https://youtu.be/eeeeeeeeeee"), d);
   assert.equal(res.status, 200);
   assert.equal(res.headers.get("x-analyze-cache"), "miss");
   assert.ok(lines.some((l) => l.startsWith("[analyze] cache=error op=read")));
@@ -150,8 +158,30 @@ test("저장소 장애면 캐시·한도 없이 분석 (fail-open)", async () =>
 });
 
 test("저장소 없으면 기존 동작 (X-Analyze-Cache: off)", async () => {
-  const { d } = setup();
-  const res = await handleAnalyze(post("https://youtu.be/fffffffffff"), { ...d, store: null });
+  const { call, d } = setup();
+  const res = await call(post("https://youtu.be/fffffffffff"), { ...d, store: null });
   assert.equal(res.status, 200);
   assert.equal(res.headers.get("x-analyze-cache"), "off");
+});
+
+test("캐시 쓰기는 응답을 막지 않는다 (쓰기가 끝나지 않아도 응답)", async () => {
+  const { d, store, pending } = setup();
+  let release!: () => void;
+  store.putCachedAnalysis = () => new Promise<void>((r) => (release = r));
+  const res = await handleAnalyze(post("https://youtu.be/ggggggggggg"), d);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("x-analyze-cache"), "miss");
+  assert.equal(pending.length, 1, "쓰기는 background로 넘어감");
+  release();
+  await Promise.all(pending);
+});
+
+test("ipSalt가 있으면 카운터 키가 HMAC 해시로 바뀐다", async () => {
+  const a = setup();
+  const b = setup();
+  await a.call(post("https://youtu.be/hhhhhhhhhhh"), { ...a.d, ipSalt: "s1" });
+  await b.call(post("https://youtu.be/hhhhhhhhhhh"), { ...b.d, ipSalt: "s2" });
+  const ipKeys = (m: Map<string, number>) => [...m.keys()].filter((k) => k.startsWith("ip:")).sort();
+  assert.equal(ipKeys(a.store.counters).length, 2);
+  assert.notDeepEqual(ipKeys(a.store.counters), ipKeys(b.store.counters));
 });

@@ -50,6 +50,12 @@ supabase secrets set --project-ref "$PROJECT_REF" "${SECRETS[@]}" >/dev/null
 unset ANTHROPIC_API_KEY YOUTUBE_API_KEY HIKERAPI_KEY SECRETS
 echo "저장 완료"
 
+# 호출 제한용 IP 해시 키 (무작위 생성, 화면에 표시 안 함). 이미 있으면 그대로 둔다 (바꾸면 그날 카운터가 새로 시작)
+if ! supabase secrets list --project-ref "$PROJECT_REF" 2>/dev/null | grep -q ANALYZE_IP_SALT; then
+  supabase secrets set --project-ref "$PROJECT_REF" ANALYZE_IP_SALT="$(openssl rand -hex 32)" >/dev/null
+  echo "ANALYZE_IP_SALT 생성·저장 완료"
+fi
+
 say "DB 마이그레이션 적용 (supabase/migrations/ — 캐시·호출 제한 테이블)"
 echo "DB 비밀번호를 물으면 프로젝트를 만들 때 정한 Database password를 입력하세요 (대시보드 → Project Settings → Database에서 재설정 가능)."
 supabase db push
