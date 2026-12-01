@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { buildYoutubeCaption, fetchYoutubeCaption } from "../collectors/youtube.ts";
 import { buildTiktokCaption, fetchTiktokCaption } from "../collectors/tiktok.ts";
-import { buildInstagramCaption, fetchInstagramCaption, nextInstagramUrl } from "../collectors/instagram.ts";
+import { buildInstagramCaption, fetchInstagramPost, nextInstagramUrl, parseTaggedLocation } from "../collectors/instagram.ts";
 import { detectPlatform } from "../platform.ts";
 import { AnalyzeError } from "../types.ts";
 import { fakeFetch, jsonResponse } from "./fake-fetch.ts";
@@ -81,8 +81,8 @@ const LOC = { name: "성수 파스타집", address: "서울 성동구 연무장�
 
 test("Instagram: 키는 x-access-key 헤더로만, shortcode는 code 쿼리로", async () => {
   const { fetch, calls } = fakeFetch([[/api\.hikerapi\.com/, () => jsonResponse({ caption_text: "성수 파스타 🍝", location: null })]]);
-  const caption = await fetchInstagramCaption(igInfo("https://www.instagram.com/reel/C9xYz_1AbC/?igsh=x"), { apiKey: IG_KEY, fetch });
-  assert.equal(caption, "성수 파스타 🍝");
+  const post = await fetchInstagramPost(igInfo("https://www.instagram.com/reel/C9xYz_1AbC/?igsh=x"), { apiKey: IG_KEY, fetch });
+  assert.deepEqual(post, { caption: "성수 파스타 🍝", location: null });
   assert.equal(calls.length, 1);
   const u = new URL(calls[0].url);
   assert.equal(u.origin + u.pathname, "https://api.hikerapi.com/v1/media/by/code");
@@ -114,7 +114,7 @@ test("Instagram: 위치만 있음 / 캡션만 있음 / 둘 다 없음", () => {
 
 async function igError(handler: () => Response | Promise<Response>, opts: { apiKey?: string } = { apiKey: IG_KEY }) {
   const { fetch, calls } = fakeFetch([[/api\.hikerapi\.com/, handler]]);
-  const err = await fetchInstagramCaption(igInfo("https://www.instagram.com/reel/C9xYz_1AbC/"), { apiKey: opts.apiKey, fetch }).catch((e) => e);
+  const err = await fetchInstagramPost(igInfo("https://www.instagram.com/reel/C9xYz_1AbC/"), { apiKey: opts.apiKey, fetch }).catch((e) => e);
   assert.ok(isCaptionFail(err), String(err));
   return { err: err as AnalyzeError, calls };
 }
@@ -172,7 +172,7 @@ test("Instagram: /share/ 리다이렉트로 코드를 얻으면 HTML은 읽지 �
   ]);
   const info = igInfo("https://www.instagram.com/share/reel/TOKEN/");
   assert.equal(info.id, null);
-  assert.equal(await fetchInstagramCaption(info, { apiKey: IG_KEY, fetch }), "성수 파스타");
+  assert.equal((await fetchInstagramPost(info, { apiKey: IG_KEY, fetch })).caption, "성수 파스타");
   assert.deepEqual(calls.map((c) => c.url), [
     "https://www.instagram.com/share/reel/TOKEN/",
     "https://www.instagram.com/share/p/TOKEN2/",
@@ -188,7 +188,7 @@ test("Instagram: /share/ 리다이렉트로 코드를 얻으면 HTML은 읽지 �
 test("Instagram: instagram.com 밖 리다이렉트 / 무한 리다이렉트 / Location 없음 / 200(코드 없음) → 실패, HikerAPI 미호출", async () => {
   const share = (h: () => Response) => fakeFetch([[/instagram\.com/, h]]);
   const run = (f: ReturnType<typeof share>) =>
-    fetchInstagramCaption(igInfo("https://www.instagram.com/share/reel/T/"), { apiKey: IG_KEY, fetch: f.fetch });
+    fetchInstagramPost(igInfo("https://www.instagram.com/share/reel/T/"), { apiKey: IG_KEY, fetch: f.fetch });
 
   const out = share(() => new Response(null, { status: 301, headers: { location: "https://evil.example/reel/ABC/" } }));
   await assert.rejects(run(out), isCaptionFail);
@@ -201,4 +201,23 @@ test("Instagram: instagram.com 밖 리다이렉트 / 무한 리다이렉트 / Lo
   const page = share(() => new Response("<html>login</html>", { status: 200 }));
   await assert.rejects(run(page), isCaptionFail);
   for (const f of [out, loop, noLoc, page]) assert.ok(f.calls.every((c) => !c.url.includes("hikerapi")));
+});
+
+test("Instagram: 위치 태그 → location (이름·주소·도시·좌표)", async () => {
+  const { fetch } = fakeFetch([[/api\.hikerapi\.com/, () => jsonResponse({ caption_text: "캡션", location: LOC })]]);
+  const post = await fetchInstagramPost(igInfo("https://www.instagram.com/p/C9xYz_1AbC/"), { apiKey: IG_KEY, fetch });
+  assert.deepEqual(post.location, { name: "성수 파스타집", address: "서울 성동구 연무장길 12", city: "Seoul", lat: 37.54, lng: 127.05 });
+});
+
+test("parseTaggedLocation: 이름 없음 → null, 빈 문자열 → null, 잘못된 좌표는 둘 다 null", () => {
+  assert.equal(parseTaggedLocation(null), null);
+  assert.equal(parseTaggedLocation([LOC]), null);
+  assert.equal(parseTaggedLocation({ name: " ", lat: 1, lng: 1 }), null);
+  assert.deepEqual(parseTaggedLocation({ name: "A", address: "", city: " " }), { name: "A", address: null, city: null, lat: null, lng: null });
+  assert.deepEqual(parseTaggedLocation({ name: "A", lat: "37.5", lng: "127.0" }), { name: "A", address: null, city: null, lat: 37.5, lng: 127 });
+  for (const [lat, lng] of [[0, 0], [91, 127], [37, 181], [37, null], [NaN, 127], ["", 127], [true, 127]]) {
+    const loc = parseTaggedLocation({ name: "A", lat, lng })!;
+    assert.equal(loc.lat, null, `${lat},${lng}`);
+    assert.equal(loc.lng, null, `${lat},${lng}`);
+  }
 });

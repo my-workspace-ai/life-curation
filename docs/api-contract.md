@@ -23,16 +23,27 @@
   "platform": "youtube | tiktok | instagram",
   "sourceUrl": "정규화된 URL",
   "caption": "수집한 캡션 원문",
-  "result": {
-    "place_name": "string | null",
-    "address": "string | null",
-    "category": "string | null",
-    "recommended_menu": ["string"],
-    "mood": "string | null"
-  }
+  "places": [
+    {
+      "place_name": "string",
+      "address": "string | null",
+      "category": "string | null",
+      "recommended_menu": ["string"],
+      "mood": "string | null",
+      "lat": "number | null",
+      "lng": "number | null"
+    }
+  ],
+  "result": { "...": "deprecated — places[0] (아래 참고)" }
 }
 ```
-캡션에 장소가 없으면 `ok: true`, `result.place_name: null` 로 온다 (실패 처리는 별도 마일스톤, 앱은 그대로 보여주기만).
+- `places`: 캡션에서 찾은 장소들, 캡션 등장 순, **0개 이상 최대 10개**. 장소가 하나면 1개, 없으면 `[]` (`ok: true` 그대로. 실패 처리는 별도 마일스톤).
+  - `place_name`은 항상 문자열 (이름을 특정할 수 없는 장소는 넣지 않는다). 이름이 같은 장소(공백·대소문자·문장부호 무시)는 하나만.
+  - `lat`/`lng`: 게시물 **위치 태그**(현재 Instagram만)의 이름이 `place_name`과 맞는 장소 하나에만 채운다. 그 밖에는 둘 다 `null` (둘 중 하나만 채우지 않음).
+  - 이름 맞춤: 공백·대소문자·문장부호를 무시하고 같으면 최우선, 아니면 한쪽이 다른 쪽을 포함(짧은 쪽 2자 이상). 동점이면 먼저 나온 장소. 맞는 장소가 없으면 장소가 하나뿐이어도 붙이지 않는다.
+  - 맞은 장소의 `address`는 위치 태그 주소로 바꾼다. 태그에 주소가 없고 도시만 있으면 캡션 주소가 없을 때만 도시를 쓴다.
+- `result` (**deprecated**, 2026-12-01 places 도입): 구버전 앱 호환용. `places[0]`의 `place_name·address·category·recommended_menu·mood`(좌표 없음), 장소가 없으면 모든 필드 `null`·메뉴 `[]`. 설치된 앱이 모두 `places`를 읽는 버전으로 바뀌면 제거한다.
+- 앱은 `places`가 없고 `result`만 있는 응답(구버전 서버)도 `result`를 1개짜리 `places`로 바꿔 처리한다.
 
 ## Response 4xx/5xx — 실패
 ```json
@@ -67,7 +78,7 @@
 [analyze] platform=tiktok url=<정규화 URL>
 [analyze] platform=null url="<사용자 입력 url, JSON 문자열, 앞 300자>"   ← 지원하지 않는 URL
 [analyze] caption="<앞 300자, JSON 문자열>" length=<전체 글자 수>
-[analyze] result={...}
+[analyze] places=[...]
 [analyze] error=CAPTION_FETCH_FAILED message=... detail="<외부 응답 본문 등, URL·키 제거, 300자>"
 ```
 `detail`은 있을 때만 붙는다.

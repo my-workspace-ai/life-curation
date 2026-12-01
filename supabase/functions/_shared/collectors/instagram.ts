@@ -3,7 +3,7 @@
 import { detectPlatform } from "../platform.ts";
 import type { PlatformInfo } from "../platform.ts";
 import { AnalyzeError, errorName, redact, safeDetail } from "../types.ts";
-import type { FetchLike } from "../types.ts";
+import type { CollectedPost, FetchLike, TaggedLocation } from "../types.ts";
 
 export interface InstagramDeps {
   apiKey: string | undefined;
@@ -20,10 +20,33 @@ interface HikerLocation {
   name?: unknown;
   address?: unknown;
   city?: unknown;
+  lat?: unknown;
+  lng?: unknown;
 }
 
 function text(v: unknown): string {
   return typeof v === "string" ? v.trim() : "";
+}
+
+/** 유한한 숫자이고 범위 안이면 그 값, 아니면 null. 숫자 문자열도 받는다 */
+function coord(v: unknown, limit: number): number | null {
+  const n = typeof v === "string" && v.trim() !== "" ? Number(v) : v;
+  return typeof n === "number" && Number.isFinite(n) && Math.abs(n) <= limit ? n : null;
+}
+
+/** HikerAPI location → TaggedLocation. 이름이 없으면 null. 좌표는 둘 다 유효하고 (0,0)이 아닐 때만 */
+export function parseTaggedLocation(location: unknown): TaggedLocation | null {
+  if (!location || typeof location !== "object" || Array.isArray(location)) return null;
+  const loc = location as HikerLocation;
+  const name = text(loc.name);
+  if (!name) return null;
+  let lat = coord(loc.lat, 90);
+  let lng = coord(loc.lng, 180);
+  if (lat === null || lng === null || (lat === 0 && lng === 0)) {
+    lat = null;
+    lng = null;
+  }
+  return { name, address: text(loc.address) || null, city: text(loc.city) || null, lat, lng };
 }
 
 /** HikerAPI Media JSON → 캡션. caption_text 뒤에 위치 태그 한 줄을 붙인다. 둘 다 비면 throw */
@@ -98,7 +121,7 @@ export async function resolveShareShortcode(url: string, fetch: FetchLike, signa
   }
 }
 
-export async function fetchInstagramCaption(info: PlatformInfo, deps: InstagramDeps): Promise<string> {
+export async function fetchInstagramPost(info: PlatformInfo, deps: InstagramDeps): Promise<CollectedPost> {
   if (!deps.apiKey) {
     throw new AnalyzeError("CAPTION_FETCH_FAILED", "HIKERAPI_KEY가 설정되지 않음");
   }
@@ -128,5 +151,6 @@ export async function fetchInstagramCaption(info: PlatformInfo, deps: InstagramD
   } catch (e) {
     throw new AnalyzeError("CAPTION_FETCH_FAILED", "Instagram 수집 API 응답 JSON 파싱 실패", safeDetail(e, secrets));
   }
-  return buildInstagramCaption(media);
+  const caption = buildInstagramCaption(media);
+  return { caption, location: parseTaggedLocation((media as { location?: unknown } | null)?.location) };
 }

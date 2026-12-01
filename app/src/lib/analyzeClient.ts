@@ -23,12 +23,21 @@ export interface PlaceResult {
   mood: string | null;
 }
 
+/** places[] 의 한 항목. 좌표는 Instagram 위치 태그와 이름이 맞을 때만 */
+export interface Place extends PlaceResult {
+  lat: number | null;
+  lng: number | null;
+}
+
 export interface AnalyzeSuccess {
   ok: true;
   platform: Platform;
   sourceUrl: string;
   caption: string;
-  result: PlaceResult;
+  /** 캡션에서 찾은 장소들 (0개 이상). 구버전 서버 응답(result만)도 analyze()가 채워 준다 */
+  places: Place[];
+  /** @deprecated 서버 호환용 (places[0]). 화면은 places 를 쓴다 */
+  result?: PlaceResult;
 }
 
 export interface AnalyzeFailure {
@@ -66,12 +75,46 @@ function clientFailure(code: ClientErrorCode, message: string, httpStatus?: numb
   return { ok: false, platform: null, error: { code, message, httpStatus } };
 }
 
+function isObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
 function isAnalyzeResponse(body: unknown): body is AnalyzeResponse {
-  if (typeof body !== 'object' || body === null) return false;
-  const b = body as Record<string, unknown>;
-  if (b.ok === true) return typeof b.result === 'object' && b.result !== null;
-  if (b.ok === false) return typeof b.error === 'object' && b.error !== null;
+  if (!isObject(body)) return false;
+  if (body.ok === true) return Array.isArray(body.places) || isObject(body.result);
+  if (body.ok === false) return isObject(body.error);
   return false;
+}
+
+function str(v: unknown): string | null {
+  return typeof v === 'string' && v.trim() !== '' ? v : null;
+}
+
+function num(v: unknown): number | null {
+  return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
+
+/** 서버 항목 하나 → Place (형식이 어긋난 필드는 null/빈 배열로). place_name 이 없으면 null */
+function toPlace(raw: unknown): Place | null {
+  if (!isObject(raw)) return null;
+  const place_name = str(raw.place_name);
+  if (place_name === null) return null;
+  const menu = Array.isArray(raw.recommended_menu)
+    ? raw.recommended_menu.filter((m): m is string => typeof m === 'string' && m.trim() !== '')
+    : [];
+  let lat = num(raw.lat);
+  let lng = num(raw.lng);
+  if (lat === null || lng === null) lat = lng = null;
+  return { place_name, address: str(raw.address), category: str(raw.category), recommended_menu: menu, mood: str(raw.mood), lat, lng };
+}
+
+/**
+ * 성공 응답의 장소 목록. places 가 있으면 그것을, 없으면(구버전 서버) result 를 1개짜리 목록으로.
+ * 이름 없는 항목은 뺀다 → 화면은 places.length === 0 이면 "장소 없음".
+ */
+export function placesOf(body: { places?: unknown; result?: unknown }): Place[] {
+  const list = Array.isArray(body.places) ? body.places : body.result !== undefined ? [body.result] : [];
+  return list.map(toPlace).filter((p): p is Place => p !== null);
 }
 
 export async function analyze(url: string): Promise<AnalyzeOutcome> {
@@ -106,7 +149,9 @@ export async function analyze(url: string): Promise<AnalyzeOutcome> {
     } catch {
       // JSON 이 아님 (게이트웨이 HTML 등) → 아래에서 처리
     }
-    if (isAnalyzeResponse(json)) return json;
+    if (isAnalyzeResponse(json)) {
+      return json.ok ? { ...json, places: placesOf(json) } : json;
+    }
 
     if (res.status === 401 || res.status === 403) {
       return clientFailure(

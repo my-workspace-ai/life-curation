@@ -10,6 +10,7 @@ import {
   PLATFORM_LABEL,
   type AnalyzeOutcome,
   type AnalyzeSuccess,
+  type Place,
 } from '@/lib/analyzeClient';
 import { extractUrlFromPayloads } from '@/lib/extractUrl';
 import { fontSize, fontWeight, lineHeight, radius, spacing, type Colors } from '@/theme/tokens';
@@ -100,7 +101,7 @@ export default function HandleShare() {
       if (cancelled) return;
       if (res.ok) {
         console.log(`[analyze] platform=${res.platform} url=${res.sourceUrl}`);
-        console.log('[analyze] result=' + JSON.stringify(res.result));
+        console.log('[analyze] places=' + JSON.stringify(res.places));
       } else {
         console.log(`[analyze] error=${res.error.code} message=${res.error.message}`);
       }
@@ -126,7 +127,7 @@ export default function HandleShare() {
           <Text style={styles.muted}>캡션을 분석하고 있어요…</Text>
         </View>
       ) : outcome?.ok ? (
-        <ResultCard data={outcome} />
+        <ResultList data={outcome} />
       ) : failure ? (
         <Message
           tone="error"
@@ -150,26 +151,51 @@ export default function HandleShare() {
   );
 }
 
-function ResultCard({ data }: { data: AnalyzeSuccess }) {
+/** 장소 0개: 안내 + 캡션 / 1개 이상: 요약 줄 + 장소 카드들 + 캡션 */
+function ResultList({ data }: { data: AnalyzeSuccess }) {
   const styles = useThemedStyles(makeStyles);
-  const { result, platform, caption } = data;
+  const { places, platform, caption } = data;
 
-  if (result.place_name === null) {
-    return <Message title="캡션에서 장소를 찾지 못했어요" />;
+  if (places.length === 0) {
+    return (
+      <View style={styles.list}>
+        <Message title="캡션에서 장소를 찾지 못했어요" />
+        <View style={styles.card}>
+          <Caption text={caption} />
+        </View>
+      </View>
+    );
   }
 
-  const menu = Array.isArray(result.recommended_menu) ? result.recommended_menu : [];
+  return (
+    <View style={styles.list}>
+      <View style={styles.summaryRow}>
+        <View style={styles.badge}>
+          <Text style={styles.badgeText}>{PLATFORM_LABEL[platform] ?? platform}</Text>
+        </View>
+        <Text style={styles.summaryText}>장소 {places.length}곳</Text>
+      </View>
+      {places.map((p, i) => (
+        <PlaceCard key={`${i}-${p.place_name}`} place={p} />
+      ))}
+      <View style={styles.card}>
+        <Caption text={caption} />
+      </View>
+    </View>
+  );
+}
+
+function PlaceCard({ place }: { place: Place }) {
+  const styles = useThemedStyles(makeStyles);
+  const menu = place.recommended_menu;
 
   return (
     <View style={styles.card}>
-      <View style={styles.badge}>
-        <Text style={styles.badgeText}>{PLATFORM_LABEL[platform] ?? platform}</Text>
-      </View>
-      <Text style={styles.placeName}>{result.place_name}</Text>
+      <Text style={styles.placeName}>{place.place_name}</Text>
 
-      <Field label="주소" value={result.address} />
-      <Field label="카테고리" value={result.category} />
-      <Field label="분위기" value={result.mood} />
+      <Field label="주소" value={place.address} />
+      <Field label="카테고리" value={place.category} />
+      <Field label="분위기" value={place.mood} />
 
       <View style={styles.field}>
         <Text style={styles.fieldLabel}>추천 메뉴</Text>
@@ -185,8 +211,6 @@ function ResultCard({ data }: { data: AnalyzeSuccess }) {
           <Text style={styles.fieldEmpty}>-</Text>
         )}
       </View>
-
-      <Caption text={caption} />
     </View>
   );
 }
@@ -206,7 +230,7 @@ function Caption({ text }: { text: string }) {
   const [expanded, setExpanded] = useState(false);
   if (!text) return null;
   return (
-    <View style={[styles.field, styles.captionBox]}>
+    <View style={styles.field}>
       <Pressable onPress={() => setExpanded((v) => !v)} accessibilityRole="button" style={styles.captionHeader}>
         <Text style={styles.fieldLabel}>캡션 원문</Text>
         <Text style={styles.toggle}>{expanded ? '접기' : '펼치기'}</Text>
@@ -300,11 +324,9 @@ const makeStyles = (c: Colors) =>
       paddingVertical: spacing.xs,
     },
     chipText: { fontSize: fontSize.body, color: c.textPrimary },
-    captionBox: {
-      borderTopWidth: StyleSheet.hairlineWidth,
-      borderTopColor: c.border,
-      paddingTop: spacing.md,
-    },
+    list: { gap: spacing.lg },
+    summaryRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+    summaryText: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.textSecondary },
     captionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
     toggle: { fontSize: fontSize.caption, color: c.accentText, fontWeight: fontWeight.medium },
     captionText: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textSecondary },

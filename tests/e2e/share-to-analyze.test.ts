@@ -183,6 +183,10 @@ for (const c of SHARE_CASES) {
     assert.equal(typeof r.body.caption, "string");
     assert.deepEqual(Object.keys(r.body.result).sort(), ["address", "category", "mood", "place_name", "recommended_menu"]);
     assert.ok(Array.isArray(r.body.result.recommended_menu));
+    assert.ok(Array.isArray(r.body.places));
+    assert.equal(r.body.places.length, 1);
+    assert.deepEqual(Object.keys(r.body.places[0]).sort(), ["address", "category", "lat", "lng", "mood", "place_name", "recommended_menu"]);
+    assert.equal(r.body.places[0].place_name, r.body.result.place_name);
     // 외부 호출: 캡션 수집 1회 + Claude 1회, 고정 호스트만
     assert.equal(r.calls.length, 2, JSON.stringify(r.calls.map((x) => x.url)));
     assert.ok(r.calls[0].url.includes(c.collectorUrlIncludes), r.calls[0].url);
@@ -193,7 +197,7 @@ for (const c of SHARE_CASES) {
     // 로그 형식 (계약의 로그 절)
     assert.equal(r.logs[0], `[analyze] platform=${c.platform} url=${c.sourceUrl}`);
     assert.match(r.logs[1], /^\[analyze\] caption="/);
-    assert.match(r.logs[2], /^\[analyze\] result=\{/);
+    assert.match(r.logs[2], /^\[analyze\] places=\[/);
   });
 }
 
@@ -392,7 +396,7 @@ const CLAUDE_OUTPUTS: Array<{ name: string; text: string; expect: Record<string,
     expect: { place_name: null, address: null, category: null, recommended_menu: [], mood: null },
   },
   {
-    // parseJsonFromText 가 첫 '{' 부터 균형 잡힌 객체를 꺼내므로 원소 하나짜리 배열은 그 객체로 관대하게 처리됨 (현재 동작 기록)
+    // 최상위 배열도 장소 배열로 받는다
     name: "객체 하나를 배열로 감싼 응답",
     text: '[{"place_name":"A","address":null,"category":null,"recommended_menu":[],"mood":null}]',
     expect: { place_name: "A", address: null, category: null, recommended_menu: [], mood: null },
@@ -409,8 +413,42 @@ for (const c of CLAUDE_OUTPUTS) {
     const r = await shareToAnalyze("https://vt.tiktok.com/ZSkR8aBcD/", { claude: () => claudeText(c.text) });
     assert.equal(r.status, 200, r.raw);
     assert.deepEqual(r.body.result, c.expect);
+    // places: 이름이 있으면 1개 (result와 같은 값 + 좌표 null), 없으면 빈 배열
+    assert.deepEqual(r.body.places, c.expect.place_name === null ? [] : [{ ...c.expect, lat: null, lng: null }]);
   });
 }
+
+test("Claude 출력: 여러 장소 {places:[...]} → places 전부 + result는 첫 장소", async () => {
+  const text = JSON.stringify({
+    places: [
+      { place_name: "기장 카페", address: "부산 기장", category: "카페", recommended_menu: [], mood: "오션뷰" },
+      { place_name: "해운대 암소갈비집", address: "부산 해운대", category: "한식", recommended_menu: ["생갈비"], mood: null },
+      { place_name: "기장 카페", address: null, category: null, recommended_menu: [], mood: null },
+    ],
+  });
+  const r = await shareToAnalyze("https://vt.tiktok.com/ZSkR8aBcD/", { claude: () => claudeText(text) });
+  assert.equal(r.status, 200, r.raw);
+  assert.deepEqual(r.body.places.map((p: { place_name: string }) => p.place_name), ["기장 카페", "해운대 암소갈비집"]);
+  assert.equal(r.body.result.place_name, "기장 카페");
+});
+
+test("Instagram 위치 태그 이름이 장소명과 같으면 그 장소에 태그 주소·좌표", async () => {
+  const r = await shareToAnalyze("https://www.instagram.com/reel/C9xYz_1AbC/?igsh=abc");
+  assert.equal(r.status, 200, r.raw);
+  assert.deepEqual(r.body.places, [
+    {
+      place_name: "성수 파스타집",
+      address: "서울 성동구 연무장길 12",
+      category: "양식",
+      recommended_menu: ["트러플 크림 파스타"],
+      mood: "데이트",
+      lat: 37.54,
+      lng: 127.05,
+    },
+  ]);
+  assert.equal(r.body.result.address, "서울 성동구 연무장길 12");
+  assert.equal("lat" in r.body.result, false);
+});
 
 test(
   "Claude 출력: JSON 뒤 설명문에 중괄호가 있어도 파싱",

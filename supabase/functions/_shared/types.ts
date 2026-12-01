@@ -24,6 +24,27 @@ export interface PlaceResult {
   mood: string | null;
 }
 
+/** 응답 places[] 의 한 항목. PlaceResult + 좌표 (Instagram 위치 태그와 이름이 맞을 때만 채움) */
+export interface Place extends PlaceResult {
+  lat: number | null;
+  lng: number | null;
+}
+
+/** 게시물에 달린 위치 태그 (현재 Instagram만 제공) */
+export interface TaggedLocation {
+  name: string;
+  address: string | null;
+  city: string | null;
+  lat: number | null;
+  lng: number | null;
+}
+
+/** 수집기 결과: Claude에 보낼 캡션 + 구조화된 부가 정보 */
+export interface CollectedPost {
+  caption: string;
+  location: TaggedLocation | null;
+}
+
 /** 외부 호출 주입용 fetch 타입 (테스트에서 가짜 fetch로 대체) */
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 

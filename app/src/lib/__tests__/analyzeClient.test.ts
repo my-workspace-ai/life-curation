@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { describeFailure, isRetryable, TIMEOUT_MS, type FailureCode } from '../analyzeClient.ts';
+import { describeFailure, isRetryable, placesOf, TIMEOUT_MS, type FailureCode } from '../analyzeClient.ts';
 
 test('타임아웃은 45초 (백엔드 Claude 20초 + 캡션 수집 10초 + 여유)', () => {
   assert.equal(TIMEOUT_MS, 45_000);
@@ -33,4 +33,25 @@ test('describeFailure: 원인이 드러나는 제목 + 서버 메시지 유지',
   });
   assert.match(u.title, /지원하지 않는 링크/);
   assert.equal(u.retryable, false);
+});
+
+const R = { place_name: 'A', address: '부산 기장', category: '카페', recommended_menu: ['라떼'], mood: null };
+
+test('placesOf: places 배열 그대로 (좌표 포함)', () => {
+  const places = placesOf({ places: [{ ...R, lat: 35.1, lng: 129.1 }, { ...R, place_name: 'B', lat: null, lng: null }] });
+  assert.deepEqual(places.map((p) => [p.place_name, p.lat, p.lng]), [['A', 35.1, 129.1], ['B', null, null]]);
+});
+
+test('placesOf: 구버전 서버 응답(result만) → 1개, place_name null 이면 0개', () => {
+  assert.deepEqual(placesOf({ result: R }), [{ ...R, lat: null, lng: null }]);
+  assert.deepEqual(placesOf({ result: { ...R, place_name: null } }), []);
+  assert.deepEqual(placesOf({}), []);
+});
+
+test('placesOf: places 가 있으면 result 는 무시, 형식이 어긋난 항목·필드는 걸러냄', () => {
+  const places = placesOf({
+    places: [null, 'x', { place_name: '' }, { place_name: 'C', address: 3, recommended_menu: ['a', 1, ''], lat: 1, lng: 'x' }],
+    result: R,
+  });
+  assert.deepEqual(places, [{ place_name: 'C', address: null, category: null, recommended_menu: ['a'], mood: null, lat: null, lng: null }]);
 });

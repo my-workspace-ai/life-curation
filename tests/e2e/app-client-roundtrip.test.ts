@@ -54,7 +54,8 @@ test("요청 형식: POST {SUPABASE_URL}/functions/v1/analyze + Content-Type·Au
     assert.equal(out.platform, "youtube");
     assert.equal(out.sourceUrl, `https://www.youtube.com/shorts/${YT_ID}`);
     assert.equal(typeof out.caption, "string");
-    assert.equal(out.result.place_name, "성수 파스타집");
+    assert.equal(out.places.length, 1);
+    assert.equal(out.places[0].place_name, "성수 파스타집");
   }
 });
 
@@ -69,13 +70,13 @@ test("CORS: 앱이 보내는 헤더가 Access-Control-Allow-Headers 에 모두 �
   for (const h of ["content-type", "authorization", "apikey"]) assert.ok(allowed.includes(h), h);
 });
 
-test("place_name null 성공도 ok:true 로 그대로 전달", async () => {
+test("장소 없음(place_name null) 성공도 ok:true + places 빈 배열", async () => {
   wireToBackend({
     claude: () => claudeText('{"place_name":null,"address":null,"category":null,"recommended_menu":[],"mood":null}'),
   });
   const out = await client.analyze("https://vt.tiktok.com/ZSkR8aBcD/");
   assert.equal(out.ok, true);
-  if (out.ok) assert.equal(out.result.place_name, null);
+  if (out.ok) assert.deepEqual(out.places, []);
 });
 
 const ERROR_CASES: Array<{ url: string; over: Upstreams; code: string; platform: string | null }> = [
@@ -191,4 +192,35 @@ test("환경변수 없음 → CONFIG_MISSING, 요청 안 보냄", async () => {
     process.env.EXPO_PUBLIC_SUPABASE_URL = saved.u;
     process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY = saved.k;
   }
+});
+
+test("구버전 서버 응답(result만, places 없음)도 앱에서 places 1개로", async () => {
+  globalThis.fetch = (async () =>
+    json({
+      ok: true,
+      platform: "tiktok",
+      sourceUrl: "https://vt.tiktok.com/ZSkR8aBcD/",
+      caption: "c",
+      result: { place_name: "A", address: null, category: null, recommended_menu: [], mood: null },
+    })) as typeof fetch;
+  const out = await client.analyze("https://vt.tiktok.com/ZSkR8aBcD/");
+  assert.equal(out.ok, true);
+  if (out.ok) assert.deepEqual(out.places.map((p) => p.place_name), ["A"]);
+});
+
+test("여러 장소 응답이 앱까지 순서대로", async () => {
+  wireToBackend({
+    claude: () =>
+      claudeText(
+        JSON.stringify({
+          places: [
+            { place_name: "A", address: null, category: null, recommended_menu: [], mood: null },
+            { place_name: "B", address: null, category: null, recommended_menu: [], mood: null },
+          ],
+        }),
+      ),
+  });
+  const out = await client.analyze("https://vt.tiktok.com/ZSkR8aBcD/");
+  assert.equal(out.ok, true);
+  if (out.ok) assert.deepEqual(out.places.map((p) => p.place_name), ["A", "B"]);
 });

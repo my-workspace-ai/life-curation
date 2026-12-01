@@ -58,6 +58,17 @@ test("TikTok 성공: 계약 형식 + 로그 형식", async () => {
     platform: "tiktok",
     sourceUrl: "https://www.tiktok.com/@foodie/video/7300000000000000000",
     caption: "성수 숨은 파스타집 🍝 #성수맛집 #데이트코스",
+    places: [
+      {
+        place_name: "성수 파스타집",
+        address: null,
+        category: "양식",
+        recommended_menu: ["트러플 크림 파스타"],
+        mood: "데이트",
+        lat: null,
+        lng: null,
+      },
+    ],
     result: {
       place_name: "성수 파스타집",
       address: null,
@@ -69,7 +80,7 @@ test("TikTok 성공: 계약 형식 + 로그 형식", async () => {
   assert.deepEqual(lines, [
     "[analyze] platform=tiktok url=https://www.tiktok.com/@foodie/video/7300000000000000000",
     '[analyze] caption="성수 숨은 파스타집 🍝 #성수맛집 #데이트코스" length=25',
-    `[analyze] result=${JSON.stringify(body.result)}`,
+    `[analyze] places=${JSON.stringify(body.places)}`,
   ]);
 });
 
@@ -86,7 +97,7 @@ test("YouTube / Instagram 성공", async () => {
   assert.equal(ig.caption, "성수 파스타\n\n위치 태그: 성수 파스타집 (Seoul)");
 });
 
-test("캡션에 장소 없음 → ok:true, place_name:null", async () => {
+test("캡션에 장소 없음 → ok:true, places:[], result는 null 필드", async () => {
   const { fetch } = fakeFetch([
     [/oembed/, () => jsonResponse({ title: "오늘의 브이로그 #일상" })],
     [/anthropic/, () => claudeResponse('{"place_name":null,"address":null,"category":null,"recommended_menu":[],"mood":"일상"}')],
@@ -94,6 +105,7 @@ test("캡션에 장소 없음 → ok:true, place_name:null", async () => {
   const { d } = deps(fetch);
   const body = await (await handleAnalyze(post({ url: "https://vm.tiktok.com/ZMabc/" }), d)).json();
   assert.equal(body.ok, true);
+  assert.deepEqual(body.places, []);
   assert.equal(body.result.place_name, null);
   assert.deepEqual(body.result.recommended_menu, []);
 });
@@ -175,4 +187,49 @@ test("로그: 사용자 입력 url은 JSON 문자열로 300자까지 (줄바꿈 
   await handleAnalyze(post({ url: "x\n[analyze] result={}" + "a".repeat(500) }), d);
   for (const l of lines) assert.ok(!l.includes("\n"), l);
   assert.ok(lines[0].length < 340, String(lines[0].length));
+});
+
+test("여러 장소: places 순서대로, result는 places[0]", async () => {
+  const many = JSON.stringify({
+    places: [
+      { place_name: "기장 카페", address: "부산 기장", category: "카페", recommended_menu: [], mood: null },
+      { place_name: "해운대 암소갈비집", address: "부산 해운대", category: "한식", recommended_menu: ["생갈비"], mood: null },
+    ],
+  });
+  const { fetch } = fakeFetch([
+    [/oembed/, () => jsonResponse({ title: "부산 맛집 2곳" })],
+    [/anthropic/, () => claudeResponse(many)],
+  ]);
+  const { d } = deps(fetch);
+  const body = await (await handleAnalyze(post({ url: "https://www.tiktok.com/@a/video/1" }), d)).json();
+  assert.deepEqual(body.places.map((p: { place_name: string }) => p.place_name), ["기장 카페", "해운대 암소갈비집"]);
+  assert.deepEqual(body.result, { place_name: "기장 카페", address: "부산 기장", category: "카페", recommended_menu: [], mood: null });
+  assert.equal("lat" in body.result, false);
+});
+
+test("Instagram 위치 태그: 이름이 맞는 장소에 태그 주소·좌표", async () => {
+  const many = JSON.stringify({
+    places: [
+      { place_name: "기장 카페", address: "부산 기장", category: "카페", recommended_menu: [], mood: null },
+      { place_name: "해운대 암소갈비집", address: "부산", category: "한식", recommended_menu: [], mood: null },
+    ],
+  });
+  const { fetch } = fakeFetch([
+    [
+      /api\.hikerapi\.com/,
+      () =>
+        jsonResponse({
+          caption_text: "부산 맛집 2곳",
+          location: { name: "해운대암소갈비집", address: "부산 해운대구 중동2로10번길 32-10", city: "Busan", lat: 35.163, lng: 129.163 },
+        }),
+    ],
+    [/anthropic/, () => claudeResponse(many)],
+  ]);
+  const { d } = deps(fetch);
+  const body = await (await handleAnalyze(post({ url: "https://www.instagram.com/p/ABC123/" }), d)).json();
+  assert.deepEqual(body.places.map((p: { address: string; lat: number | null; lng: number | null }) => [p.address, p.lat, p.lng]), [
+    ["부산 기장", null, null],
+    ["부산 해운대구 중동2로10번길 32-10", 35.163, 129.163],
+  ]);
+  assert.match(body.caption, /위치 태그: 해운대암소갈비집/);
 });

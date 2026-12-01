@@ -4,10 +4,11 @@ import { detectPlatform } from "../_shared/platform.ts";
 import type { PlatformInfo } from "../_shared/platform.ts";
 import { fetchYoutubeCaption } from "../_shared/collectors/youtube.ts";
 import { fetchTiktokCaption } from "../_shared/collectors/tiktok.ts";
-import { fetchInstagramCaption } from "../_shared/collectors/instagram.ts";
-import { extractPlace } from "../_shared/claude.ts";
+import { fetchInstagramPost } from "../_shared/collectors/instagram.ts";
+import { extractPlaces } from "../_shared/claude.ts";
+import { attachLocation } from "../_shared/places.ts";
 import { AnalyzeError, ERROR_STATUS, charLength, safeDetail, truncate } from "../_shared/types.ts";
-import type { ErrorCode, FetchLike, Platform, PlaceResult } from "../_shared/types.ts";
+import type { CollectedPost, ErrorCode, FetchLike, Place, Platform, PlaceResult } from "../_shared/types.ts";
 
 export interface AnalyzeDeps {
   fetch: FetchLike;
@@ -36,7 +37,19 @@ export interface AnalyzeSuccess {
   platform: Platform;
   sourceUrl: string;
   caption: string;
+  /** 캡션에서 찾은 장소들 (0개 이상, 등장 순) */
+  places: Place[];
+  /** @deprecated places[0] 의 PlaceResult 필드 (없으면 모두 null). 구버전 앱 호환용, 앱 재배포 후 제거 */
   result: PlaceResult;
+}
+
+const EMPTY_RESULT: PlaceResult = { place_name: null, address: null, category: null, recommended_menu: [], mood: null };
+
+/** places[0] → 구 계약의 result */
+export function legacyResult(places: Place[]): PlaceResult {
+  const p = places[0];
+  if (!p) return { ...EMPTY_RESULT, recommended_menu: [] };
+  return { place_name: p.place_name, address: p.address, category: p.category, recommended_menu: p.recommended_menu, mood: p.mood };
 }
 
 export interface AnalyzeFailure {
@@ -52,14 +65,14 @@ function json(body: AnalyzeSuccess | AnalyzeFailure, status: number): Response {
   });
 }
 
-export async function collectCaption(info: PlatformInfo, deps: AnalyzeDeps): Promise<string> {
+export async function collectPost(info: PlatformInfo, deps: AnalyzeDeps): Promise<CollectedPost> {
   switch (info.platform) {
     case "youtube":
-      return await fetchYoutubeCaption(info.id ?? "", { apiKey: deps.youtubeApiKey, fetch: deps.fetch });
+      return { caption: await fetchYoutubeCaption(info.id ?? "", { apiKey: deps.youtubeApiKey, fetch: deps.fetch }), location: null };
     case "tiktok":
-      return await fetchTiktokCaption(info.url, { fetch: deps.fetch });
+      return { caption: await fetchTiktokCaption(info.url, { fetch: deps.fetch }), location: null };
     case "instagram":
-      return await fetchInstagramCaption(info, { apiKey: deps.hikerapiKey, fetch: deps.fetch });
+      return await fetchInstagramPost(info, { apiKey: deps.hikerapiKey, fetch: deps.fetch });
   }
 }
 
@@ -106,24 +119,30 @@ export async function handleAnalyze(req: Request, deps: AnalyzeDeps): Promise<Re
   log(`[analyze] platform=${info.platform} url=${info.url}`);
 
   // 3. 캡션 수집
-  let caption: string;
+  let post: CollectedPost;
   try {
-    caption = await collectCaption(info, deps);
+    post = await collectPost(info, deps);
   } catch (e) {
     if (e instanceof AnalyzeError) return fail("CAPTION_FETCH_FAILED", e.message, e.detail);
     return fail("CAPTION_FETCH_FAILED", "캡션 수집 중 오류", safeDetail(e, [deps.youtubeApiKey, deps.hikerapiKey]));
   }
+  const { caption } = post;
   log(`[analyze] caption=${JSON.stringify(truncate(caption, LOG_TEXT_MAX))} length=${charLength(caption)}`);
 
   // 4. Claude 추출
-  let result: PlaceResult;
+  let extracted: PlaceResult[];
   try {
-    result = await extractPlace(caption, { apiKey: deps.anthropicApiKey, fetch: deps.fetch });
+    extracted = await extractPlaces(caption, { apiKey: deps.anthropicApiKey, fetch: deps.fetch });
   } catch (e) {
     if (e instanceof AnalyzeError) return fail("LLM_FAILED", e.message, e.detail);
     return fail("LLM_FAILED", "Claude 처리 중 오류", safeDetail(e, [deps.anthropicApiKey]));
   }
-  log(`[analyze] result=${JSON.stringify(result)}`);
+  // 5. 위치 태그(Instagram) → 이름이 맞는 장소에 주소·좌표
+  const places = attachLocation(extracted, post.location);
+  log(`[analyze] places=${JSON.stringify(places)}`);
 
-  return json({ ok: true, platform: info.platform, sourceUrl: info.url, caption, result }, 200);
+  return json(
+    { ok: true, platform: info.platform, sourceUrl: info.url, caption, places, result: legacyResult(places) },
+    200,
+  );
 }

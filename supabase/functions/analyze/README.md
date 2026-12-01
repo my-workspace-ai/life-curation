@@ -1,6 +1,6 @@
 # analyze (POC)
 
-영상 URL → 플랫폼 판별·정규화 → 캡션 수집 → Claude(`claude-haiku-5-5`)로 장소 정보 추출 → 로그 + JSON 응답.
+영상 URL → 플랫폼 판별·정규화 → 캡션 수집 → Claude(`claude-haiku-5-5`)로 장소 목록 추출(0~10개) → 위치 태그 적용 → 로그 + JSON 응답.
 계약은 [`docs/api-contract.md`](../../../docs/api-contract.md). 계정·키·결제까지 포함한 전체 세팅은 [`docs/setup.md`](../../../docs/setup.md)
 (한 번에 하려면 저장소 루트에서 `bash scripts/setup-backend.sh`).
 
@@ -9,7 +9,8 @@ analyze/index.ts         Deno.serve 진입점 (환경변수 읽어 주입만)
 analyze/handler.ts       handleAnalyze(req, deps) — 검증·CORS·응답·로그
 _shared/platform.ts      URL → youtube/tiktok/instagram + 정규화
 _shared/collectors/      youtube.ts(Data API) · tiktok.ts(oEmbed) · instagram.ts(HikerAPI)
-_shared/claude.ts        Messages API 호출 + JSON 파싱·정규화 (모델 상수 CLAUDE_MODEL)
+_shared/claude.ts        Messages API 호출 + JSON 파싱·정규화 → PlaceResult[] (모델 상수 CLAUDE_MODEL, 상한 MAX_PLACES)
+_shared/places.ts        위치 태그(Instagram) → 이름이 맞는 장소에 주소·좌표 (attachLocation)
 _shared/__tests__/       node:test 단위 테스트 (가짜 fetch)
 ```
 
@@ -90,7 +91,7 @@ curl -i -X POST "$SUPABASE_URL/functions/v1/analyze" \
 ```
 [analyze] platform=tiktok url=https://www.tiktok.com/@user/video/...
 [analyze] caption="성수 숨은 파스타집 🍝 #성수맛집 ..." length=123        ← 앞 300자 + 전체 길이
-[analyze] result={"place_name":"...","address":null,"category":"양식","recommended_menu":["..."],"mood":"..."}
+[analyze] places=[{"place_name":"...","address":null,"category":"양식","recommended_menu":["..."],"mood":"...","lat":null,"lng":null}]
 [analyze] error=CAPTION_FETCH_FAILED message=TikTok oEmbed HTTP 400 detail="..."   ← detail은 로그에만
 [analyze] platform=null url="https://naver.me/..."                       ← 지원하지 않는 URL (JSON 문자열)
 ```
@@ -104,11 +105,14 @@ node --experimental-strip-types --no-warnings --test tests/e2e/*.test.ts 'supaba
 ## 참고
 
 - 모델: `claude-haiku-5-5` (`_shared/claude.ts`의 `CLAUDE_MODEL`). Haiku 5.5는 기본값이 아닌 `temperature`에 400을 반환하므로
-  보내지 않고, 짧은 추출 작업이라 `thinking: {type: "disabled"}`로 thinking 토큰이 `max_tokens`(1024)를 쓰지 않게 한다.
+  보내지 않고, 짧은 추출 작업이라 `thinking: {type: "disabled"}`로 thinking 토큰이 `max_tokens`(2048, 장소 최대 10개 여유)를 쓰지 않게 한다.
+- 프롬프트는 `{"places":[...]}` 형식을 요구한다. 파서는 최상위 배열 `[...]`과 구 형식 단일 객체 `{"place_name":...}`도 받는다.
+  이름 없는 항목·이름 중복(공백·대소문자·문장부호 무시)은 버리고 10개까지 자른다. 응답의 `result`는 구버전 앱 호환용(`places[0]`).
 - Claude 입력 캡션은 6,000자까지 (넘으면 잘렸다고 프롬프트에 표시). 캡션 안의 `<caption>` 태그는 이스케이프.
 - 외부 호출 타임아웃: 캡션 수집 10초(Instagram은 HikerAPI 지연을 고려해 `/share/` 리다이렉트 포함 20초), Claude 20초.
 - Instagram은 HikerAPI `GET /v1/media/by/code?code=<shortcode>`로 `caption_text`와 위치 태그(`location.name`, 주소·도시)를 받는다.
   위치 태그가 있으면 캡션 뒤에 빈 줄을 두고 `위치 태그: 이름 (주소, 도시)` 한 줄을 붙인다. 게시물 페이지 HTML은 로그인 벽 때문에 쓰지 않는다.
+  위치 태그는 구조화해서도 넘겨(`CollectedPost.location`), Claude가 뽑은 장소 중 이름이 맞는 곳에 태그 주소와 좌표(`lat`/`lng`)를 붙인다 (`_shared/places.ts`).
   - shortcode는 `/reel/CODE`·`/p/CODE`에서 꺼낸다. `/share/...` 링크는 instagram.com 리다이렉트를 직접 따라가며(최대 5회)
     Location이 `/reel/CODE`·`/p/CODE`가 되는 순간 그 코드를 쓴다. instagram.com 밖으로 나가거나 코드를 끝내 못 얻으면 실패.
   - 실패 메시지: 크레딧 부족(402) → "Instagram 수집 API 크레딧 부족", 404 → "Instagram 게시물을 찾을 수 없음 (비공개/삭제)",

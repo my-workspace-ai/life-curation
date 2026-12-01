@@ -7,8 +7,12 @@ import {
   CLAUDE_TIMEOUT_MS,
   buildUserContent,
   escapeCaptionTags,
-  extractPlace,
+  MAX_PLACES,
+  SYSTEM_PROMPT,
+  extractPlaces,
+  nameKey,
   normalizePlaceResult,
+  normalizePlaces,
   parseJsonFromText,
 } from "../claude.ts";
 import { AnalyzeError } from "../types.ts";
@@ -33,7 +37,9 @@ test("parseJsonFromText: 균형 잡힌 중괄호 스캔 (뒤 설명문의 중괄
   assert.deepEqual(parseJsonFromText('{"a":1}\n\n참고: {가게명}은 추정입니다.'), { a: 1 });
   assert.deepEqual(parseJsonFromText('{"a":"}{ \\" }"} 뒤 }'), { a: '}{ " }' });
   assert.deepEqual(parseJsonFromText('예시 {틀린 것} 다음이 답: {"a":2}'), { a: 2 });
-  assert.deepEqual(parseJsonFromText('[{"a":3}]'), { a: 3 });
+  assert.deepEqual(parseJsonFromText('[{"a":3}]'), [{ a: 3 }]);
+  assert.deepEqual(parseJsonFromText('[참고] 결과: {"places":[{"a":4}]}'), { places: [{ a: 4 }] });
+  assert.deepEqual(parseJsonFromText('{"places":[{"a":1},{"b":[2,{"c":3}]}]}'), { places: [{ a: 1 }, { b: [2, { c: 3 }] }] });
 });
 
 test("buildUserContent: 6,000자 상한 + 잘림 표시, </caption> 이스케이프", () => {
@@ -68,7 +74,7 @@ test("normalizePlaceResult: 스키마 정규화", () => {
   assert.throws(() => normalizePlaceResult(null), isLlmFail);
 });
 
-test("extractPlace: 요청 형식과 결과", async () => {
+test("extractPlaces: 요청 형식과 결과 (단일 객체 응답도 배열로)", async () => {
   const { fetch, calls } = fakeFetch([
     [
       /api\.anthropic\.com\/v1\/messages/,
@@ -78,8 +84,8 @@ test("extractPlace: 요청 형식과 결과", async () => {
         ),
     ],
   ]);
-  const result = await extractPlace("성수 숨은 파스타집 🍝 #성수맛집", { apiKey: "sk-ant-test", fetch });
-  assert.deepEqual(result, {
+  const result = await extractPlaces("성수 숨은 파스타집 🍝 #성수맛집", { apiKey: "sk-ant-test", fetch });
+  assert.deepEqual(result[0], {
     place_name: "성수 파스타집",
     address: "서울 성동구 연무장길 12",
     category: "양식",
@@ -104,15 +110,62 @@ test("extractPlace: 요청 형식과 결과", async () => {
   assert.match(body.messages[0].content, /성수 숨은 파스타집/);
 });
 
-test("extractPlace: 키 없음 / HTTP 에러 / 빈 content → LLM_FAILED", async () => {
+test("extractPlaces: 키 없음 / HTTP 에러 / 빈 content → LLM_FAILED", async () => {
   const err = fakeFetch([[/anthropic/, () => jsonResponse({ type: "error", error: { type: "overloaded_error" } }, 529)]]);
-  await assert.rejects(extractPlace("c", { apiKey: undefined, fetch: err.fetch }), isLlmFail);
+  await assert.rejects(extractPlaces("c", { apiKey: undefined, fetch: err.fetch }), isLlmFail);
   await assert.rejects(
-    extractPlace("c", { apiKey: "k", fetch: err.fetch }),
+    extractPlaces("c", { apiKey: "k", fetch: err.fetch }),
     (e) => isLlmFail(e) && (e as Error).message === "Claude API HTTP 529" && /overloaded_error/.test((e as AnalyzeError).detail ?? ""),
   );
   const empty = fakeFetch([[/anthropic/, () => jsonResponse({ content: [] })]]);
-  await assert.rejects(extractPlace("c", { apiKey: "k", fetch: empty.fetch }), isLlmFail);
+  await assert.rejects(extractPlaces("c", { apiKey: "k", fetch: empty.fetch }), isLlmFail);
   const notJson = fakeFetch([[/anthropic/, () => claudeResponse("장소를 찾을 수 없습니다.")]]);
-  await assert.rejects(extractPlace("c", { apiKey: "k", fetch: notJson.fetch }), isLlmFail);
+  await assert.rejects(extractPlaces("c", { apiKey: "k", fetch: notJson.fetch }), isLlmFail);
+});
+
+test("SYSTEM_PROMPT: places 배열 형식과 여러 장소 지시", () => {
+  assert.match(SYSTEM_PROMPT, /"places": \[/);
+  assert.match(SYSTEM_PROMPT, new RegExp(`최대 ${MAX_PLACES}개`));
+  assert.match(SYSTEM_PROMPT, /"places": \[\]/);
+  assert.match(SYSTEM_PROMPT, /위치 태그:/);
+  assert.ok(CLAUDE_MAX_TOKENS >= 2048);
+});
+
+const P = (place_name: unknown, extra: Record<string, unknown> = {}) => ({ place_name, address: null, category: null, recommended_menu: [], mood: null, ...extra });
+
+test("normalizePlaces: {places:[...]} / 배열 / 단일 객체(구 형식) / places null", () => {
+  assert.deepEqual(normalizePlaces({ places: [P("A"), P("B", { address: "부산 기장" })] }).map((p) => [p.place_name, p.address]), [["A", null], ["B", "부산 기장"]]);
+  assert.deepEqual(normalizePlaces([P("A")]).map((p) => p.place_name), ["A"]);
+  assert.deepEqual(normalizePlaces(P("A")).map((p) => p.place_name), ["A"]);
+  assert.deepEqual(normalizePlaces(P(null)), []);
+  assert.deepEqual(normalizePlaces({ places: [] }), []);
+  assert.deepEqual(normalizePlaces({ places: null }), []);
+});
+
+test("normalizePlaces: 이름 없는 항목·객체 아닌 항목·이름 중복 제거, MAX_PLACES 상한", () => {
+  const out = normalizePlaces({ places: [P("미상"), null, "A", [P("X")], P(" 해운대 암소갈비 "), P("해운대암소갈비"), P("B"), P({ ko: "C" })] });
+  assert.deepEqual(out.map((p) => p.place_name), ["해운대 암소갈비", "B"]);
+  const many = normalizePlaces({ places: Array.from({ length: MAX_PLACES + 5 }, (_, i) => P(`가게${i}`)) });
+  assert.equal(many.length, MAX_PLACES);
+  assert.equal(many[0].place_name, "가게0");
+});
+
+test("normalizePlaces: places 없는 객체 / 원시값 → LLM_FAILED", () => {
+  assert.throws(() => normalizePlaces({ foo: 1 }), isLlmFail);
+  assert.throws(() => normalizePlaces("A"), isLlmFail);
+  assert.throws(() => normalizePlaces(null), isLlmFail);
+});
+
+test("nameKey: 대소문자·공백·문장부호 무시", () => {
+  assert.equal(nameKey(" Cafe  Onion, 성수! "), "cafeonion성수");
+  assert.equal(nameKey("(본점) 해운대·암소갈비"), "본점해운대암소갈비");
+});
+
+test("extractPlaces: 여러 장소 응답", async () => {
+  const { fetch } = fakeFetch([
+    [/anthropic/, () => claudeResponse(JSON.stringify({ places: [P("A", { recommended_menu: ["x"] }), P("B")] }))],
+  ]);
+  const out = await extractPlaces("부산 맛집 2곳", { apiKey: "k", fetch });
+  assert.deepEqual(out.map((p) => p.place_name), ["A", "B"]);
+  assert.deepEqual(out[0].recommended_menu, ["x"]);
 });
