@@ -1,12 +1,14 @@
-// places 핸들러 본체 (장소 검색·추가·수정). Deno 의존 없음 → Node에서 테스트 가능.
+// places 핸들러 본체 (장소 검색·추가·수정·주변 추천). Deno 의존 없음 → Node에서 테스트 가능.
 // 계약: docs/api-contract.md "장소 편집 — places 함수". 마이그레이션: supabase/migrations/20261202110000_place_editing.sql
 // 사용자 확인은 GET /auth/v1/user(_shared/auth.ts), RPC는 사용자 토큰으로 호출한다 (service_role 미사용).
-// 검색 호출 한도만 analyze와 같은 카운터 저장소(_shared/store.ts, service_role)를 키 접두사를 달리해 쓴다.
+// nearby 조회도 사용자 토큰으로 PostgREST(RLS)를 부른다. 검색 호출 한도(search·nearby 공통)만 analyze와 같은 카운터 저장소(_shared/store.ts, service_role)를 키 접두사를 달리해 쓴다.
 import { AUTH_TIMEOUT_MS, INVALID_TOKEN_CODES, isUuid, userTokenCandidate, verifyUser } from "../_shared/auth.ts";
 import { kstWindows } from "../_shared/guard.ts";
 import type { AnalyzeStore } from "../_shared/guard.ts";
-import { KAKAO_SEARCH_TIMEOUT_MS, KakaoError, SEARCH_RESULTS_MAX, searchKeyword, toSearchResult } from "../_shared/kakao.ts";
-import type { SearchResult } from "../_shared/kakao.ts";
+import { KAKAO_SEARCH_TIMEOUT_MS, KakaoError, SEARCH_RESULTS_MAX, searchCategory, searchKeyword, toNearbySuggestion, toSearchResult } from "../_shared/kakao.ts";
+import type { KakaoCategoryCode, NearbySuggestion, SearchResult } from "../_shared/kakao.ts";
+import { NEARBY_SAVED_RADIUS_M, boundingBox, haversineMeters, mergeSuggestions, pickNearbySaved, toPlaceRow } from "../_shared/nearby.ts";
+import type { NearbyCenter, NearbySaved, PlaceRow } from "../_shared/nearby.ts";
 import { buildMapLinks } from "../_shared/maps.ts";
 import type { MapLinks } from "../_shared/maps.ts";
 import { RPC_TIMEOUT_MS, SAVE_LIMITS } from "../_shared/posts.ts";
@@ -56,7 +58,7 @@ export interface PlacesDeps {
   /** SUPABASE_URL / SUPABASE_ANON_KEY (Edge Functions 자동 주입). 없으면 CONFIG_MISSING */
   supabaseUrl?: string | undefined;
   supabaseAnonKey?: string | undefined;
-  /** KAKAO_REST_API_KEY. 없으면 search만 CONFIG_MISSING */
+  /** KAKAO_REST_API_KEY. 없으면 search는 CONFIG_MISSING, nearby는 suggestions 빈 배열 */
   kakaoRestApiKey?: string | undefined;
   /** 검색 호출 한도 저장소 (_shared/store.ts). 없으면 한도 없음 */
   store?: AnalyzeStore | null;
@@ -102,7 +104,18 @@ export interface PlaceInput {
   lng: number | null;
 }
 
-type Body = { ok: true; results: SearchResult[] } | { ok: true; place: SavedPlace } | { ok: false; error: { code: PlacesErrorCode; message: string } };
+export interface NearbyBody {
+  ok: true;
+  center: { place_name: string; lat: number; lng: number };
+  saved: NearbySaved[];
+  suggestions: NearbySuggestion[];
+}
+
+type Body =
+  | { ok: true; results: SearchResult[] }
+  | { ok: true; place: SavedPlace }
+  | NearbyBody
+  | { ok: false; error: { code: PlacesErrorCode; message: string } };
 
 function json(body: Body, status: number, extraHeaders: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
@@ -351,6 +364,13 @@ async function consumeSearchQuota(store: AnalyzeStore, userId: string, limits: S
   });
 }
 
+/** search·nearby 공통 한도 (같은 버킷, 1회 = 1회). 저장소가 없으면 한도 없음 */
+async function consumeUserQuota(deps: PlacesDeps, userId: string, log: (l: string) => void): Promise<void> {
+  if (!deps.store) return;
+  const now = (deps.now ?? (() => new Date()))();
+  await consumeSearchQuota(deps.store, userId, deps.searchLimits ?? DEFAULT_SEARCH_LIMITS, now, log);
+}
+
 // ---------------------------------------------------------------- 핸들러
 
 export async function handlePlaces(req: Request, deps: PlacesDeps): Promise<Response> {
@@ -429,8 +449,10 @@ async function runPlaces(req: Request, deps: PlacesDeps, log: (l: string) => voi
       log(`[places] updated place=${saved.id}`);
       return json({ ok: true, place: saved }, 200);
     }
+    case "nearby":
+      return await nearby(body, deps, log, userId, ctx);
     default:
-      throw new PlacesFailure("BAD_REQUEST", "action은 search·add·update 중 하나여야 합니다");
+      throw new PlacesFailure("BAD_REQUEST", "action은 search·add·update·nearby 중 하나여야 합니다");
   }
 }
 
@@ -442,10 +464,7 @@ async function search(body: Record<string, unknown>, deps: PlacesDeps, log: (l: 
   const apiKey = deps.kakaoRestApiKey;
   if (!apiKey) throw new PlacesFailure("CONFIG_MISSING", "서버 설정이 없습니다", "KAKAO_REST_API_KEY 없음");
 
-  if (deps.store) {
-    const now = (deps.now ?? (() => new Date()))();
-    await consumeSearchQuota(deps.store, userId, deps.searchLimits ?? DEFAULT_SEARCH_LIMITS, now, log);
-  }
+  await consumeUserQuota(deps, userId, log);
 
   let docs: unknown[];
   try {
@@ -457,4 +476,116 @@ async function search(body: Record<string, unknown>, deps: PlacesDeps, log: (l: 
   const results = docs.map(toSearchResult).filter((r): r is SearchResult => r !== null).slice(0, SEARCH_RESULTS_MAX);
   log(`[places] results=${results.length}`);
   return json({ ok: true, results }, 200);
+}
+
+// ---------------------------------------------------------------- nearby
+
+/** nearby 사각형 조회 상한 (한 사용자의 1km 사각형 안 장소 수. 넘으면 일부만 보고 고른다) */
+export const NEARBY_BOX_ROWS_MAX = 1000;
+const PLACE_ROW_COLUMNS = "id,post_id,place_name,address,category,lat,lng";
+
+/** 사용자 토큰으로 PostgREST GET → 행 배열. 오류는 add/update RPC와 같은 규칙(rpcErrorCode) */
+async function restSelect(ctx: SupabaseCtx, what: string, params: URLSearchParams): Promise<unknown[]> {
+  const secrets = [ctx.token, ctx.anonKey];
+  let res: Response;
+  try {
+    res = await ctx.fetch(`${ctx.url}/rest/v1/places?${params}`, {
+      method: "GET",
+      headers: authHeaders(ctx, { Accept: "application/json" }),
+      signal: AbortSignal.timeout(RPC_TIMEOUT_MS),
+    });
+  } catch (e) {
+    throw new PlacesFailure("SERVICE_UNAVAILABLE", RPC_MESSAGES.SERVICE_UNAVAILABLE, `${what} 호출 실패 (${errorName(e)}): ${safeDetail(e, secrets)}`);
+  }
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    const code = rpcErrorCode(res.status, text);
+    // 조회에서 NOT_FOUND·LIMIT_EXCEEDED가 나올 일은 없다. 입력 형식 오류(22P02 등)도 핸들러가 먼저 막으므로 서버 문제로 본다
+    const mapped: PlacesErrorCode = code === "AUTH_REQUIRED" ? "AUTH_REQUIRED" : "SERVICE_UNAVAILABLE";
+    throw new PlacesFailure(mapped, RPC_MESSAGES[mapped], `${what} HTTP ${res.status}: ${redact(text, secrets)}`);
+  }
+  let parsed: unknown;
+  try {
+    parsed = await res.json();
+  } catch (e) {
+    throw new PlacesFailure("SERVICE_UNAVAILABLE", RPC_MESSAGES.SERVICE_UNAVAILABLE, `${what} 응답 JSON 파싱 실패: ${safeDetail(e, secrets)}`);
+  }
+  if (!Array.isArray(parsed)) throw new PlacesFailure("SERVICE_UNAVAILABLE", RPC_MESSAGES.SERVICE_UNAVAILABLE, `${what} 응답이 배열이 아님`);
+  return parsed;
+}
+
+const rows = (raw: unknown[]): PlaceRow[] => raw.map(toPlaceRow).filter((r): r is PlaceRow => r !== null);
+
+type KakaoOutcome = { ok: true; items: NearbySuggestion[] } | { ok: false; detail: string };
+
+async function nearbyKakao(code: KakaoCategoryCode, center: NearbyCenter, apiKey: string, fetch: FetchLike): Promise<KakaoOutcome> {
+  try {
+    const docs = await searchCategory(code, center, { apiKey, fetch, timeoutMs: KAKAO_SEARCH_TIMEOUT_MS });
+    const items = docs
+      .map((d) => toNearbySuggestion(d, (lat, lng) => haversineMeters(center.lat, center.lng, lat, lng)))
+      .filter((s): s is NearbySuggestion => s !== null);
+    return { ok: true, items };
+  } catch (e) {
+    const detail = e instanceof KakaoError ? `${e.message}${e.detail ? `: ${e.detail}` : ""}` : safeDetail(e, [apiKey]);
+    return { ok: false, detail: redact(`${code} ${detail}`, [apiKey]) };
+  }
+}
+
+async function nearby(body: Record<string, unknown>, deps: PlacesDeps, log: (l: string) => void, userId: string, ctx: SupabaseCtx): Promise<Response> {
+  const placeId = body.placeId;
+  if (!isUuid(placeId)) throw new PlacesFailure("BAD_REQUEST", "placeId(uuid)가 필요합니다");
+  await consumeUserQuota(deps, userId, log);
+
+  // 1. 기준 장소 (RLS + user_id 조건: 남의 것은 없는 것과 같이 404)
+  const centerRaw = await restSelect(ctx, "nearby center", new URLSearchParams({
+    select: PLACE_ROW_COLUMNS,
+    id: `eq.${placeId}`,
+    user_id: `eq.${userId}`,
+    limit: "1",
+  }));
+  const centerRow = rows(centerRaw)[0];
+  if (!centerRow) {
+    if (centerRaw.length > 0) throw new PlacesFailure("SERVICE_UNAVAILABLE", RPC_MESSAGES.SERVICE_UNAVAILABLE, "nearby center 응답 모양이 다름");
+    throw new PlacesFailure("NOT_FOUND", "장소를 찾을 수 없습니다");
+  }
+  if (centerRow.lat === null || centerRow.lng === null) throw new PlacesFailure("BAD_REQUEST", "이 장소에는 좌표가 없어 주변을 찾을 수 없어요 (좌표 없음)");
+  const center: NearbyCenter = { id: centerRow.id, post_id: centerRow.post_id, place_name: centerRow.place_name, lat: centerRow.lat, lng: centerRow.lng };
+
+  // 2. 저장한 근처 장소(사각형) · 같은 게시물 장소 이름 · 카카오 음식점·카페를 병렬로
+  const box = boundingBox(center.lat, center.lng, NEARBY_SAVED_RADIUS_M);
+  const boxParams = new URLSearchParams({ select: PLACE_ROW_COLUMNS, user_id: `eq.${userId}` });
+  boxParams.append("id", `neq.${center.id}`);
+  boxParams.append("post_id", `neq.${center.post_id}`);
+  boxParams.append("lat", `gte.${box.minLat}`);
+  boxParams.append("lat", `lte.${box.maxLat}`);
+  boxParams.append("lng", `gte.${box.minLng}`);
+  boxParams.append("lng", `lte.${box.maxLng}`);
+  boxParams.append("limit", String(NEARBY_BOX_ROWS_MAX));
+  const siblingParams = new URLSearchParams({ select: "place_name", user_id: `eq.${userId}`, post_id: `eq.${center.post_id}` });
+
+  const apiKey = deps.kakaoRestApiKey;
+  const kakaoMissing: KakaoOutcome = { ok: false, detail: "KAKAO_REST_API_KEY 없음" };
+  const [boxRaw, siblingRaw, food, cafe] = await Promise.all([
+    restSelect(ctx, "nearby saved", boxParams),
+    restSelect(ctx, "nearby siblings", siblingParams),
+    apiKey ? nearbyKakao("FD6", center, apiKey, deps.fetch) : Promise.resolve(kakaoMissing),
+    apiKey ? nearbyKakao("CE7", center, apiKey, deps.fetch) : Promise.resolve(kakaoMissing),
+  ]);
+
+  const saved = pickNearbySaved(rows(boxRaw), center);
+  // 추천 제외는 saved 상위 5곳이 아니라 사각형 안 저장 장소 전체 이름으로 한다 (6번째부터 다시 '담기'로 나오지 않게)
+  const placeNames = (raw: unknown[]): string[] =>
+    raw
+      .map((r) => (r && typeof r === "object" ? (r as Record<string, unknown>).place_name : null))
+      .filter((n): n is string => typeof n === "string");
+  const excludeNames = [center.place_name, ...placeNames(boxRaw), ...placeNames(siblingRaw)];
+  const suggestions = mergeSuggestions(food.ok ? food.items : [], cafe.ok ? cafe.items : [], excludeNames);
+
+  const kakaoState = food.ok && cafe.ok ? "ok" : food.ok || cafe.ok ? "partial" : "fail";
+  const failDetail = [food, cafe].filter((o): o is { ok: false; detail: string } => !o.ok).map((o) => o.detail).join(" / ");
+  log(
+    `[places] nearby place=${center.id} saved=${saved.length} suggestions=${suggestions.length} kakao=${kakaoState}` +
+      (failDetail ? ` detail=${JSON.stringify(truncate(redact(failDetail, [apiKey, ctx.token, ctx.anonKey]), LOG_TEXT_MAX))}` : ""),
+  );
+  return json({ ok: true, center: { place_name: center.place_name, lat: center.lat, lng: center.lng }, saved, suggestions }, 200);
 }

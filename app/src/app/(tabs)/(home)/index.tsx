@@ -4,6 +4,7 @@ import { router } from 'expo-router';
 
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
+import { ClipboardSuggestion } from '@/components/ClipboardSuggestion';
 import { displayNameOf, useSession } from '@/lib/auth';
 import { extractFirstUrl } from '@/lib/extractUrl';
 import { authAvailable } from '@/lib/supabase';
@@ -37,6 +38,7 @@ export default function Home() {
   return (
     <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
+        <ClipboardSuggestion />
         <View style={styles.hero}>
           <Text style={styles.title} accessibilityRole="header">
             본 영상 속 장소를{'\n'}한 번에 정리해요
@@ -83,6 +85,12 @@ export default function Home() {
           </Text>
           <Text style={styles.step}>1. YouTube, Instagram, TikTok에서 영상을 열어요</Text>
           <Text style={styles.step}>2. 공유 버튼을 누르고 Life Curation을 선택해요</Text>
+          <Button
+            label="더 빠르게 저장하는 방법"
+            variant="secondary"
+            onPress={() => router.navigate('/settings')}
+            accessibilityHint="공유 목록 즐겨찾기, 링크 복사, 단축어 사용법을 보여 줘요"
+          />
         </Card>
 
         {authAvailable ? (
@@ -96,7 +104,8 @@ export default function Home() {
             <Button
               label={session ? '내 장소 보기' : '카카오로 로그인하고 저장하기'}
               variant="secondary"
-              onPress={() => router.push('/my')}
+              // 같은 탭 묶음 안이라 navigate 로 내 장소 탭으로 바꾼다
+              onPress={() => router.navigate('/my')}
               accessibilityHint="저장한 게시물과 장소 목록으로 이동해요"
             />
           </Card>

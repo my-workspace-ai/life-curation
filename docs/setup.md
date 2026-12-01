@@ -53,7 +53,25 @@ bash scripts/setup-backend.sh
 supabase secrets set ANALYZE_IP_SALT=$(openssl rand -hex 32)   # 처음 한 번만: 호출 제한용 IP 해시 키
 supabase db push                                   # supabase/migrations/ 적용 (처음 한 번은 DB 비밀번호를 물을 수 있음)
 supabase functions deploy analyze --no-verify-jwt
+supabase functions deploy places --no-verify-jwt   # 장소 편집·검색·주변 추천
 ```
+
+장소 검색·좌표 보강·주변 추천에는 카카오 REST API 키가 필요하다. 카카오 개발자 콘솔에서 앱의 **카카오맵 사용 설정을 켜고**(계정당 한 앱만 일간 무료 쿼터를 받는다) 키를 secret으로 넣는다. 키가 없으면 검색은 `CONFIG_MISSING`, 좌표 보강과 주변 추천의 카카오 결과는 건너뛴다.
+```bash
+supabase secrets set KAKAO_REST_API_KEY=<REST API 키>
+```
+
+2026-12-02 기준 마이그레이션은 아래 순서로 적용된다. 함수 배포보다 먼저 적용한다.
+
+| 파일 | 내용 |
+|---|---|
+| `20261201090000_analyze_cache_rate_limit.sql` | 결과 캐시, 호출 제한 |
+| `20261201100000_posts_places.sql` | posts·places, `save_analysis`, thumbnails 버킷 |
+| `20261201110000_posts_places_grants.sql` | posts·places 조회·삭제 권한 |
+| `20261202090000_admin.sql` | 관리자 역할, `analyze_events` |
+| `20261202100000_admin_vip_role.sql` | VIP 역할 |
+| `20261202110000_place_editing.sql` | 장소 추가·수정 RPC, `origin`·`updated_at` |
+| `20261202120000_place_visits.sql` | 가 봤어요(`visited_at`·`visit_note`), `set_place_visit` |
 Project ref와 publishable 키 위치는 스크립트가 안내한다. **secret / service_role 키는 앱에 넣지 않는다.**
 
 ## 5. 내 폰에서 앱 실행

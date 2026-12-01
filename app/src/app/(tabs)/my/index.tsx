@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { router, useFocusEffect } from 'expo-router';
 import { ActivityIndicator, Alert, Linking, Pressable, RefreshControl, StyleSheet, Text, TextInput, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 
 import { Button } from '@/components/Button';
 import { Caption } from '@/components/Caption';
+import { CollectionRow } from '@/components/CollectionRow';
 import { FilterChips } from '@/components/FilterChips';
 import { KakaoLoginButton } from '@/components/KakaoLoginButton';
 import { Message } from '@/components/Message';
@@ -13,23 +14,39 @@ import { PlaceCard } from '@/components/PlaceCard';
 import { PlatformBadge } from '@/components/PlatformBadge';
 import { Thumbnail } from '@/components/Thumbnail';
 import { PLATFORM_LABEL } from '@/lib/analyzeClient';
-import { useIsSuperAdmin } from '@/lib/admin';
-import { displayNameOf, signInWithKakao, signOut, useSession } from '@/lib/auth';
+import { signInWithKakao, useSession } from '@/lib/auth';
+import {
+  buildCollectionCards,
+  refKey,
+  repeatBadgeLabel,
+  repeatCountByRef,
+  repeatedPlaces,
+  type CollectionCard,
+} from '@/lib/collections';
 import { formatSavedDate, selectPostsWithFallback, THUMBNAIL_BUCKET, toSavedPosts, type SavedPost } from '@/lib/myPosts';
-import { categoryOptions, filterPosts, isFiltering, regionOptions } from '@/lib/postFilter';
+import {
+  categoryOptions,
+  filterPosts,
+  isFiltering,
+  isVisited,
+  regionOptions,
+  visitOptions,
+  type VisitStatus,
+} from '@/lib/postFilter';
 import { SUPABASE_URL, supabase } from '@/lib/supabase';
 import { fontSize, fontWeight, lineHeight, radius, size, spacing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
 /**
- * My Page ("내 장소"): 카카오 로그인 / 저장한 게시물 목록·검색·필터·삭제 / 로그아웃.
+ * 내 장소 탭 (/my): 카카오 로그인 안내 / 저장한 게시물 목록·검색·필터·삭제.
+ * 검색창 아래에 묶음 카드 줄(여러 번 본 곳·동네·카테고리·아직 안 간 곳·가 본 곳, lib/collections)을 두고, 누르면 해당 필터를 건다.
+ * 칩 줄: 상태(아직 안 간 곳·가 본 곳) / 카테고리 / 지역. 다녀온 장소는 카드에 "다녀옴" 배지를 단다.
+ * 계정(이름·로그아웃)과 관리자 링크는 설정 탭(/settings)에 있다.
  * posts·places 는 supabase-js 로 직접 읽고 지운다 (RLS: 본인 행만). 계정 삭제는 추후.
  * 게시물을 누르면 /post/[id] (장소 수정·삭제·추가). 돌아오면 다시 읽어 최신으로 보여 준다.
  */
 export default function MyPage() {
   const session = useSession();
-  // 최고 관리자에게만 "관리자" 링크를 보인다 (데이터 권한은 DB 함수가 따로 검사)
-  const isAdmin = useIsSuperAdmin(session);
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
 
@@ -51,7 +68,7 @@ export default function MyPage() {
       </View>
     );
   }
-  return session ? <SavedList userLabel={displayNameOf(session)} userId={session.user.id} isAdmin={isAdmin === true} /> : <LoginPanel />;
+  return session ? <SavedList userId={session.user.id} /> : <LoginPanel />;
 }
 
 function LoginPanel() {
@@ -88,7 +105,7 @@ function LoginPanel() {
   );
 }
 
-function SavedList({ userLabel, userId, isAdmin }: { userLabel: string; userId: string; isAdmin: boolean }) {
+function SavedList({ userId }: { userId: string }) {
   const { scheme, colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const [posts, setPosts] = useState<SavedPost[] | null>(null);
@@ -97,6 +114,12 @@ function SavedList({ userLabel, userId, isAdmin }: { userLabel: string; userId: 
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<string | null>(null);
   const [region, setRegion] = useState<string | null>(null);
+  const [visit, setVisit] = useState<VisitStatus | null>(null);
+  // "여러 번 본 곳" 묶음 필터 (RepeatedPlace.key)
+  const [repeatKey, setRepeatKey] = useState<string | null>(null);
+  // 지우는 중인 게시물: 화면(날아가는 카드)용 상태와 중복 삭제 방지용 ref
+  const [removingIds, setRemovingIds] = useState<ReadonlySet<string>>(() => new Set());
+  const deletingRef = useRef<Set<string>>(new Set());
 
   const load = useCallback(async () => {
     if (!supabase) return;
@@ -115,7 +138,8 @@ function SavedList({ userLabel, userId, isAdmin }: { userLabel: string; userId: 
       return;
     }
     setError(null);
-    setPosts(toSavedPosts(data, SUPABASE_URL));
+    // 지우는 중인 게시물은 서버에 아직 있어도 다시 보여 주지 않는다
+    setPosts(toSavedPosts(data, SUPABASE_URL).filter((p) => !deletingRef.current.has(p.id)));
   }, []);
 
   useEffect(() => {
@@ -131,19 +155,38 @@ function SavedList({ userLabel, userId, isAdmin }: { userLabel: string; userId: 
 
   const categories = useMemo(() => categoryOptions(posts ?? []), [posts]);
   const regions = useMemo(() => regionOptions(posts ?? []), [posts]);
+  const visits = useMemo(() => visitOptions(posts ?? []), [posts]);
+  // 장소가 모두 사라지면 상태 칩도 없으니 전체로 되돌린다
+  const activeVisit = visit !== null && visits.length > 0 ? visit : null;
   // 고른 칩이 목록에서 사라지면(장소 삭제 등) 전체로 되돌린다
   const activeCategory = category !== null && categories.some((o) => o.label === category) ? category : null;
   const activeRegion = region !== null && regions.some((o) => o.label === region) ? region : null;
-  const filter = { query, category: activeCategory, region: activeRegion };
-  const visible = useMemo(
-    () => (posts ? filterPosts(posts, { query, category: activeCategory, region: activeRegion }) : []),
-    [posts, query, activeCategory, activeRegion],
-  );
-  const filtering = isFiltering(filter);
+  const repeats = useMemo(() => repeatedPlaces(posts ?? []), [posts]);
+  const repeatCounts = useMemo(() => repeatCountByRef(repeats), [repeats]);
+  const collectionCards = useMemo(() => buildCollectionCards(posts ?? []), [posts]);
+  // 고른 묶음이 사라지면(게시물 삭제 등) 필터를 푼다
+  const activeRepeat = repeatKey !== null ? (repeats.find((r) => r.key === repeatKey) ?? null) : null;
+  const filter = { query, category: activeCategory, region: activeRegion, visit: activeVisit };
+  const visible = useMemo(() => {
+    if (!posts) return [];
+    const filtered = filterPosts(posts, { query, category: activeCategory, region: activeRegion, visit: activeVisit });
+    if (!activeRepeat) return filtered;
+    const ids = new Set(activeRepeat.postIds);
+    return filtered.filter((p) => ids.has(p.id));
+  }, [posts, query, activeCategory, activeRegion, activeVisit, activeRepeat]);
+  const filtering = isFiltering(filter) || activeRepeat !== null;
   const clearFilter = () => {
     setQuery('');
     setCategory(null);
     setRegion(null);
+    setVisit(null);
+    setRepeatKey(null);
+  };
+  const onSelectCollection = (card: CollectionCard) => {
+    if (card.kind === 'repeat') setRepeatKey(card.repeatKey);
+    else if (card.kind === 'region') setRegion(card.region);
+    else if (card.kind === 'visit') setVisit(card.status);
+    else setCategory(card.category);
   };
 
   const onRefresh = async () => {
@@ -158,32 +201,55 @@ function SavedList({ userLabel, userId, isAdmin }: { userLabel: string; userId: 
       {
         text: '삭제',
         style: 'destructive',
-        onPress: async () => {
-          if (!supabase) return;
-          // 목록에서 먼저 빼서 카드가 바로 사라지게 한다. 실패하면 서버 상태로 되돌린다
-          setPosts((prev) => (prev ? prev.filter((p) => p.id !== post.id) : prev));
-          const { error: e } = await supabase.from('posts').delete().eq('id', post.id);
-          if (e) {
-            console.log(`[my] delete error=${e.message}`);
-            Alert.alert('삭제하지 못했어요', e.message);
-            await load();
-            return;
-          }
-          if (post.thumbnailPath) {
-            // 파일 삭제 실패는 목록에 영향 없음 (고아 파일은 로그만)
-            const { error: se } = await supabase.storage.from(THUMBNAIL_BUCKET).remove([post.thumbnailPath]);
-            if (se) console.log(`[my] thumbnail remove error=${se.message}`);
-          }
-        },
+        // 누르는 즉시 서버에서 지우고, 카드는 날아간 뒤 onCardRemoved 가 목록에서 뺀다
+        onPress: () => void startDelete(post),
       },
     ]);
   };
 
-  const onSignOut = () => {
-    Alert.alert('로그아웃할까요?', '저장한 장소는 다시 로그인하면 볼 수 있어요.', [
-      { text: '취소', style: 'cancel' },
-      { text: '로그아웃', style: 'destructive', onPress: () => void signOut() },
-    ]);
+  const setRemoving = (id: string, on: boolean) =>
+    setRemovingIds((prev) => {
+      const next = new Set(prev);
+      if (on) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+
+  const startDelete = async (post: SavedPost) => {
+    if (!supabase || deletingRef.current.has(post.id)) return; // 같은 게시물을 두 번 지우지 않는다
+    deletingRef.current.add(post.id);
+    setRemoving(post.id, true);
+    const { error: e } = await supabase.from('posts').delete().eq('id', post.id);
+    if (e) {
+      console.log(`[my] delete error=${e.message}`);
+      // 카드를 제자리로 돌리고 서버 상태로 다시 읽는다
+      deletingRef.current.delete(post.id);
+      setRemoving(post.id, false);
+      Alert.alert('삭제하지 못했어요', '잠시 뒤 다시 시도해 주세요.');
+      await load();
+      return;
+    }
+    // 성공: 카드는 계속 날아가고, 끝나면 onCardRemoved 가 목록에서 뺀다
+    deletingRef.current.delete(post.id);
+    if (post.thumbnailPath) {
+      // 파일 삭제 실패는 목록에 영향 없음 (고아 파일은 로그만)
+      const { error: se } = await supabase.storage.from(THUMBNAIL_BUCKET).remove([post.thumbnailPath]);
+      if (se) console.log(`[my] thumbnail remove error=${se.message}`);
+    }
+  };
+
+  /**
+   * 카드가 날아간 뒤 목록에서만 뺀다 (서버 삭제는 startDelete 가 이미 시작했다).
+   * 서버 삭제가 실패하면 startDelete 가 다시 읽어 되살린다.
+   */
+  const onCardRemoved = (id: string) => {
+    setPosts((prev) => (prev ? prev.filter((p) => p.id !== id) : prev));
+    setRemovingIds((prev) => {
+      if (!prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
   };
 
   const openPost = (post: SavedPost, add = false) => {
@@ -206,6 +272,30 @@ function SavedList({ userLabel, userId, isAdmin }: { userLabel: string; userId: 
           accessibilityLabel="저장한 장소 검색, 장소 이름·주소·캡션"
           style={styles.searchInput}
         />
+        {/* 검색·필터 중에는 숨긴다 (묶음은 처음 열었을 때 한눈에 보는 용도) */}
+        {filtering ? null : <CollectionRow cards={collectionCards} onSelect={onSelectCollection} />}
+        {activeRepeat ? (
+          <View style={styles.repeatFilter}>
+            <Text style={styles.repeatFilterText} numberOfLines={2}>
+              {activeRepeat.name} · {repeatBadgeLabel(activeRepeat.count)}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`${activeRepeat.name} 묶음 보기 해제, 전체 게시물 보기`}
+              onPress={() => setRepeatKey(null)}
+              hitSlop={spacing.sm}
+              style={({ pressed }) => [styles.repeatFilterClear, pressed && styles.pressed]}
+            >
+              <Text style={styles.repeatFilterClearText}>전체 보기</Text>
+            </Pressable>
+          </View>
+        ) : null}
+        <FilterChips
+          title="방문"
+          options={visits}
+          selected={visits.find((o) => o.value === activeVisit)?.label ?? null}
+          onSelect={(label) => setVisit(visits.find((o) => o.label === label)?.value ?? null)}
+        />
         <FilterChips title="카테고리" options={categories} selected={activeCategory} onSelect={setCategory} />
         <FilterChips title="지역" options={regions} selected={activeRegion} onSelect={setRegion} />
         {filtering ? (
@@ -216,27 +306,6 @@ function SavedList({ userLabel, userId, isAdmin }: { userLabel: string; userId: 
       </View>
     ) : null;
 
-  const header = (
-    <View style={styles.headerRow}>
-      <View style={styles.flexShrink}>
-        <Text style={styles.metaLabel}>카카오 계정</Text>
-        <Text style={styles.userName} numberOfLines={1}>
-          {userLabel}
-        </Text>
-      </View>
-      <View style={styles.headerLinks}>
-        {isAdmin ? (
-          <Pressable accessibilityRole="button" accessibilityLabel="관리자 화면" onPress={() => router.push('/admin')} hitSlop={spacing.sm} style={styles.linkButton}>
-            <Text style={styles.link}>관리자</Text>
-          </Pressable>
-        ) : null}
-        <Pressable accessibilityRole="button" accessibilityLabel="로그아웃" onPress={onSignOut} hitSlop={spacing.sm} style={styles.linkButton}>
-          <Text style={styles.link}>로그아웃</Text>
-        </Pressable>
-      </View>
-    </View>
-  );
-
   return (
     <Animated.FlatList
       style={styles.flex}
@@ -245,19 +314,21 @@ function SavedList({ userLabel, userId, isAdmin }: { userLabel: string; userId: 
       contentContainerStyle={styles.listContent}
       data={visible}
       keyExtractor={(p) => p.id}
+      extraData={removingIds}
       keyboardShouldPersistTaps="handled"
       keyboardDismissMode="on-drag"
       renderItem={({ item }) => (
-        <AnimatedCard>
-          <PostCard post={item} onOpen={() => openPost(item)} onAddPlace={() => openPost(item, true)} onDelete={() => onDelete(item)} />
+        <AnimatedCard removing={removingIds.has(item.id)} onRemoved={() => onCardRemoved(item.id)}>
+          <PostCard post={item} repeatCounts={repeatCounts} onOpen={() => openPost(item)} onAddPlace={() => openPost(item, true)} onDelete={() => onDelete(item)} />
         </AnimatedCard>
       )}
       ListHeaderComponent={
-        <View style={styles.listHeader}>
-          {header}
-          {error ? <Message tone="error" title="저장한 장소를 불러오지 못했어요" body={error} /> : null}
-          {filters}
-        </View>
+        error || filters ? (
+          <View style={styles.listHeader}>
+            {error ? <Message tone="error" title="저장한 장소를 불러오지 못했어요" body={error} /> : null}
+            {filters}
+          </View>
+        ) : undefined
       }
       ListEmptyComponent={
         posts !== null && posts.length > 0 ? (
@@ -280,13 +351,19 @@ function SavedList({ userLabel, userId, isAdmin }: { userLabel: string; userId: 
   );
 }
 
+/** 내 장소 카드의 다녀온 장소 배지 */
+const VISITED_BADGE = { label: '다녀옴', a11yLabel: '다녀온 장소' } as const;
+
 function PostCard({
   post,
+  repeatCounts,
   onOpen,
   onAddPlace,
   onDelete,
 }: {
   post: SavedPost;
+  /** refKey(postId, index) → 이 장소를 본 게시물 수 (2 이상만) */
+  repeatCounts: Map<string, number>;
   onOpen: () => void;
   onAddPlace: () => void;
   onDelete: () => void;
@@ -331,9 +408,21 @@ function PostCard({
         </View>
       ) : null}
 
-      {post.places.map((p, i) => (
-        <PlaceCard key={p.id ?? `${i}-${p.place_name}`} place={p} index={numbered ? i + 1 : null} variant="inline" />
-      ))}
+      {post.places.map((p, i) => {
+        const seen = repeatCounts.get(refKey(post.id, i));
+        return (
+          <PlaceCard
+            key={p.id ?? `${i}-${p.place_name}`}
+            place={p}
+            index={numbered ? i + 1 : null}
+            variant="inline"
+            badge={[
+              isVisited(p) ? { label: VISITED_BADGE.label, tone: 'accent' as const, a11yLabel: VISITED_BADGE.a11yLabel } : null,
+              seen ? repeatBadgeLabel(seen) : null,
+            ]}
+          />
+        );
+      })}
 
       <View style={styles.postActions}>
         {post.sourceUrl ? (
@@ -364,7 +453,6 @@ const makeStyles = (c: Colors) =>
   StyleSheet.create({
     flex: { flex: 1, backgroundColor: c.background },
     flex1: { flex: 1 },
-    flexShrink: { flexShrink: 1, gap: spacing.xs },
     padded: { padding: spacing.xl, gap: spacing.lg },
     centerFill: { alignItems: 'center', justifyContent: 'center' },
     centerBlock: { alignItems: 'center', paddingVertical: spacing.xxl },
@@ -380,26 +468,24 @@ const makeStyles = (c: Colors) =>
     },
     title: { fontSize: fontSize.title, lineHeight: lineHeight.title, fontWeight: fontWeight.bold, color: c.textPrimary },
     muted: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textSecondary },
-    headerRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      gap: spacing.md,
-      backgroundColor: c.surfaceMuted,
-      borderRadius: radius.lg,
-      paddingHorizontal: spacing.lg,
-      paddingVertical: spacing.md,
-    },
     metaLabel: { fontSize: fontSize.caption, color: c.textTertiary },
-    userName: { fontSize: fontSize.bodyLarge, fontWeight: fontWeight.semibold, color: c.textPrimary },
-    headerLinks: { flexDirection: 'row', alignItems: 'center', gap: spacing.lg },
-    linkButton: { paddingVertical: spacing.xs },
-    link: { fontSize: fontSize.body, fontWeight: fontWeight.medium, color: c.accentText },
     sourceRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
     pressed: { opacity: 0.6 },
     chevron: { fontSize: fontSize.caption, fontWeight: fontWeight.semibold, color: c.accentText },
     emptyPlaces: { gap: spacing.md, backgroundColor: c.surfaceMuted, borderRadius: radius.md, padding: spacing.lg },
     filters: { gap: spacing.md },
+    repeatFilter: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.md,
+      backgroundColor: c.surfaceMuted,
+      borderRadius: radius.md,
+      paddingVertical: spacing.sm,
+      paddingLeft: spacing.md,
+    },
+    repeatFilterText: { flex: 1, fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.textPrimary },
+    repeatFilterClear: { minHeight: size.minTouch, justifyContent: 'center', paddingHorizontal: spacing.md },
+    repeatFilterClearText: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.accentText },
     searchInput: {
       minHeight: size.minTouch,
       backgroundColor: c.surfaceMuted,

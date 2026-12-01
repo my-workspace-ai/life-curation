@@ -1,8 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
+import * as Haptics from 'expo-haptics';
+import Animated, { FadeIn } from 'react-native-reanimated';
 import { useIncomingShare } from 'expo-sharing';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
+import { SaveBookmark, staggeredEntering } from '@/components/Bookmark';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
 import { Caption } from '@/components/Caption';
@@ -12,28 +16,37 @@ import { PlatformBadge } from '@/components/PlatformBadge';
 import { Thumbnail } from '@/components/Thumbnail';
 import { analyze, describeFailure, PLATFORM_LABEL, TIMEOUT_MS, type AnalyzeOutcome, type AnalyzeSuccess } from '@/lib/analyzeClient';
 import { authDeps } from '@/lib/auth';
+import { rememberAnalyzedLink } from '@/lib/clipboardLink';
 import { analyzeWithAuth } from '@/lib/analyzeWithAuth';
+import { LINK_SOURCE, shortLinkLabel } from '@/lib/analyzeDeepLink';
 import { extractUrlFromPayloads } from '@/lib/extractUrl';
 import { withNetworkRetry } from '@/lib/networkRetry';
 import { saveNoticeOf, type SaveNotice } from '@/lib/saveNotice';
 import { authAvailable } from '@/lib/supabase';
-import { fontSize, fontWeight, lineHeight, radius, size, skeletonWidth, spacing, timing, type Colors } from '@/theme/tokens';
+import { bookmark, fontSize, fontWeight, lineHeight, momentMotion, radius, size, skeletonWidth, spacing, timing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
 /**
  * 공유 수신 화면.
  * - 다른 앱에서 공유 → +native-intent.ts 가 /handle-share?shareAt=... 로 라우팅 → useIncomingShare 로 payload 수신
  * - 화면이 떠 있는 동안 새 공유가 오면(shareAt 변경 또는 앱 복귀) payload 를 다시 읽어 새 URL 로 재분석
- * - 홈의 테스트 입력 → ?url= 파라미터로 진입
+ * - 홈의 테스트 입력·복사한 링크 카드 → ?url= 파라미터로 진입, 바로 분석
+ * - 단축어 딥링크(lifecuration://analyze) → ?url=&source=link 로 진입. 웹페이지·다른 앱도 이 링크를 열 수 있으므로
+ *   바로 분석하지 않고 확인 카드("장소 찾기")를 누른 뒤에 분석한다 (사용자 모르게 저장·비용이 생기지 않게)
  * - 로그인 상태면 사용자 토큰으로 호출 → 백엔드가 자동 저장 (AUTH_INVALID 처리는 analyzeWithAuth.ts)
+ * - 홈·내 장소로 갈 때는 dismissTo 로 아래에 깔린 탭으로 돌아간다 (push 하면 탭 묶음이 하나 더 쌓인다)
+ * - 저장 순간: 새로 저장했으면 요약 카드에 책갈피가 꽂히고 "기억해 둘게요" + 성공 햅틱, 이미 저장한 게시물이면 옅은 책갈피만.
+ *   장소 카드는 차례로 떠오른다. iOS '동작 줄이기'면 Reanimated 가 움직임을 건너뛴다
  */
 export default function HandleShare() {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const params = useLocalSearchParams<{ url?: string; shareAt?: string }>();
+  const params = useLocalSearchParams<{ url?: string; shareAt?: string; source?: string }>();
   const { sharedPayloads, clearSharedPayloads, refreshSharePayloads } = useIncomingShare();
 
   const [targetUrl, setTargetUrl] = useState<string | null>(null);
+  // 딥링크로 들어와 확인을 기다리는 링크
+  const [confirmUrl, setConfirmUrl] = useState<string | null>(null);
   const [noUrlFound, setNoUrlFound] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -50,15 +63,25 @@ export default function HandleShare() {
     }
     console.log(`[handle-share] url=${url} (${source})`);
     currentUrl.current = url;
+    setConfirmUrl(null);
+    // 홈의 "복사한 링크" 카드가 이미 찾아본 링크인지 알 수 있게 기억해 둔다
+    void rememberAnalyzedLink(AsyncStorage, url);
     setNoUrlFound(false);
     setTargetUrl(url);
   };
 
-  // 홈에서 직접 입력한 URL
+  // 홈에서 직접 입력한 URL은 바로, 딥링크로 온 URL은 확인 카드부터
   useEffect(() => {
-    if (typeof params.url === 'string' && params.url) acceptUrl(params.url, 'manual');
+    if (typeof params.url !== 'string' || !params.url) return;
+    if (params.source === LINK_SOURCE) {
+      if (params.url === currentUrl.current) return; // 이미 이 링크 결과를 보고 있다
+      console.log(`[handle-share] confirm url=${params.url} (link)`);
+      setConfirmUrl(params.url);
+      return;
+    }
+    acceptUrl(params.url, 'manual');
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [params.url]);
+  }, [params.url, params.source]);
 
   // 다른 앱에서 공유된 payload
   useEffect(() => {
@@ -73,6 +96,7 @@ export default function HandleShare() {
     } else {
       console.log('[handle-share] error=NO_URL_IN_PAYLOAD');
       currentUrl.current = null;
+      setConfirmUrl(null);
       setTargetUrl(null);
       setOutcome(null);
       setNoUrlFound(true);
@@ -130,7 +154,16 @@ export default function HandleShare() {
 
   return (
     <ScrollView style={styles.flex} contentContainerStyle={styles.container}>
-      {loading ? (
+      {confirmUrl && !loading ? (
+        <ConfirmLinkCard
+          url={confirmUrl}
+          onConfirm={() => acceptUrl(confirmUrl, 'link')}
+          onCancel={() => {
+            setConfirmUrl(null);
+            router.dismissTo('/');
+          }}
+        />
+      ) : loading ? (
         <AnalyzingView />
       ) : outcome?.ok ? (
         <ResultList data={outcome} notice={notice} />
@@ -147,13 +180,38 @@ export default function HandleShare() {
         <Message title="공유된 링크를 기다리고 있어요" body="영상 앱에서 공유 버튼을 누르고 Life Curation을 선택하세요." />
       )}
 
-      {loading ? null : (
+      {loading || confirmUrl ? null : (
         <View style={styles.actions}>
           {failure?.retryable && targetUrl ? <Button label="다시 시도" onPress={() => setAttempt((n) => n + 1)} /> : null}
-          <Button label="다른 영상 분석하기" variant="secondary" onPress={() => router.replace('/')} />
+          <Button label="다른 영상 분석하기" variant="secondary" onPress={() => router.dismissTo('/')} />
         </View>
       )}
     </ScrollView>
+  );
+}
+
+/** 딥링크(단축어 등)로 열렸을 때: 어떤 링크인지 보여 주고 누르면 분석한다 */
+function ConfirmLinkCard({ url, onConfirm, onCancel }: { url: string; onConfirm: () => void; onCancel: () => void }) {
+  const styles = useThemedStyles(makeStyles);
+  const label = shortLinkLabel(url);
+  return (
+    <Card style={styles.confirmCard}>
+      <Text style={styles.summaryTitle} accessibilityRole="header">
+        이 링크에서 장소를 찾을까요?
+      </Text>
+      <Text style={styles.confirmLink} numberOfLines={1} accessibilityLabel={`링크 ${label}`}>
+        {label}
+      </Text>
+      <Text style={styles.muted}>찾은 장소는 로그인돼 있으면 내 장소에 저장돼요.</Text>
+      <View style={styles.confirmActions}>
+        <View style={styles.confirmAction}>
+          <Button label="취소" variant="secondary" onPress={onCancel} accessibilityHint="홈으로 돌아가요" />
+        </View>
+        <View style={styles.confirmAction}>
+          <Button label="장소 찾기" onPress={onConfirm} accessibilityHint="이 링크의 캡션에서 장소를 찾아요" />
+        </View>
+      </View>
+    </Card>
   );
 }
 
@@ -234,13 +292,13 @@ function SaveNoticeRow({ notice }: { notice: SaveNotice }) {
         </View>
         <Text style={styles.noticeText}>{notice.text}</Text>
         {ok ? (
-          <Pressable accessibilityRole="link" onPress={() => router.push('/my')} style={styles.noticeLink}>
+          <Pressable accessibilityRole="link" onPress={() => router.dismissTo('/my')} style={styles.noticeLink}>
             <Text style={styles.link}>내 장소 보기</Text>
           </Pressable>
         ) : null}
       </View>
       {notice.kind === 'login' ? (
-        <Button label="카카오로 로그인하고 저장하기" variant="secondary" onPress={() => router.push('/my')} />
+        <Button label="카카오로 로그인하고 저장하기" variant="secondary" onPress={() => router.dismissTo('/my')} />
       ) : null}
     </View>
   );
@@ -258,16 +316,52 @@ function ResultList({ data, notice }: { data: AnalyzeSuccess; notice: SaveNotice
       {places.length === 0 ? (
         <Message title="캡션에서 장소를 찾지 못했어요" body="가게 이름이 캡션이 아닌 영상·사진 속에만 있으면 찾지 못할 수 있어요." />
       ) : (
-        places.map((p, i) => <PlaceCard key={`${i}-${p.place_name}`} place={p} index={numbered ? i + 1 : null} />)
+        places.map((p, i) => (
+          <Animated.View key={`${i}-${p.place_name}`} entering={staggeredEntering(i)}>
+            <PlaceCard place={p} index={numbered ? i + 1 : null} />
+          </Animated.View>
+        ))
       )}
+      <AddPlaceAction postId={data.saved?.postId ?? null} empty={places.length === 0} canLogin={notice?.kind === 'login'} />
     </View>
   );
+}
+
+/** 장소를 못 찾았거나 빠진 장소가 있을 때 직접 추가. 저장된 게시물이면 상세에서 추가 시트를 바로 연다 */
+function AddPlaceAction({ postId, empty, canLogin }: { postId: string | null; empty: boolean; canLogin: boolean }) {
+  const styles = useThemedStyles(makeStyles);
+  if (postId) {
+    const open = () => router.push({ pathname: '/post/[id]', params: { id: postId, add: '1' } });
+    return empty ? (
+      <Button label="장소 직접 추가하기" onPress={open} accessibilityHint="가게 이름으로 검색하거나 직접 입력해서 추가해요" />
+    ) : (
+      <Pressable accessibilityRole="button" onPress={open} hitSlop={spacing.sm} style={styles.noticeLink}>
+        <Text style={styles.link}>빠진 장소 추가하기</Text>
+      </Pressable>
+    );
+  }
+  if (empty && canLogin) {
+    return <Button label="로그인하고 장소 추가하기" variant="secondary" onPress={() => router.dismissTo('/my')} />;
+  }
+  return null;
 }
 
 function SummaryCard({ data, notice }: { data: AnalyzeSuccess; notice: SaveNotice | null }) {
   const styles = useThemedStyles(makeStyles);
   const { platform, places, caption, thumbnailUrl, sourceUrl } = data;
   const platformLabel = PLATFORM_LABEL[platform] ?? platform;
+  // 저장 순간 연출: 새로 저장 = strong, 이미 저장 = weak, 그 밖(비로그인·실패) = 없음
+  const moment = notice?.kind === 'saved' ? 'strong' : notice?.kind === 'existing' ? 'weak' : null;
+
+  // 화면에 결과가 처음 뜰 때 한 번만 (결과마다 SummaryCard 가 새로 그려진다)
+  useEffect(() => {
+    if (moment === 'strong') {
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
+    } else if (moment === 'weak') {
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const openSource = () => {
     Linking.openURL(sourceUrl).catch((e) => console.log(`[handle-share] source open failed: ${String(e)}`));
@@ -275,13 +369,23 @@ function SummaryCard({ data, notice }: { data: AnalyzeSuccess; notice: SaveNotic
 
   return (
     <Card>
+      {moment ? <SaveBookmark strength={moment} /> : null}
       <View style={styles.sourceRow}>
         <Thumbnail uri={thumbnailUrl} label={`${platformLabel} 게시물 썸네일`} />
-        <View style={styles.sourceInfo}>
+        <View style={[styles.sourceInfo, moment ? styles.besideBookmark : null]}>
           <PlatformBadge platform={platform} />
           <Text style={styles.summaryTitle} accessibilityRole="header">
             {places.length > 0 ? `장소 ${places.length}곳을 찾았어요` : '장소를 찾지 못했어요'}
           </Text>
+          {moment === 'strong' ? (
+            <Animated.Text
+              entering={FadeIn.duration(momentMotion.fadeMs).delay(momentMotion.phraseDelayMs)}
+              style={styles.momentText}
+              accessibilityLiveRegion="polite"
+            >
+              기억해 둘게요
+            </Animated.Text>
+          ) : null}
           {sourceUrl ? (
             <Pressable
               accessibilityRole="link"
@@ -341,8 +445,14 @@ const makeStyles = (c: Colors) =>
     noticeLink: { minHeight: size.minTouch, justifyContent: 'center' },
     sourceRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
     sourceInfo: { flex: 1, gap: spacing.xs, alignItems: 'flex-start' },
+    besideBookmark: { paddingRight: bookmark.save.width },
+    momentText: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.accentText },
     summaryTitle: { fontSize: fontSize.title, lineHeight: lineHeight.title, fontWeight: fontWeight.bold, color: c.textPrimary },
     sourceLink: { minHeight: size.minTouch, justifyContent: 'center' },
     link: { fontSize: fontSize.body, fontWeight: fontWeight.medium, color: c.accentText },
     actions: { gap: spacing.sm },
+    confirmCard: { gap: spacing.sm },
+    confirmLink: { fontSize: fontSize.body, fontWeight: fontWeight.medium, color: c.textPrimary },
+    confirmActions: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.xs },
+    confirmAction: { flex: 1 },
   });

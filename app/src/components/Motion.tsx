@@ -1,6 +1,8 @@
-import { useEffect, type ReactNode } from 'react';
-import type { StyleProp, ViewStyle } from 'react-native';
+import { useEffect, useRef, type ReactNode } from 'react';
+import { useWindowDimensions, type StyleProp, type ViewStyle } from 'react-native';
+import { scheduleOnRN } from 'react-native-worklets';
 import Animated, {
+  Easing,
   interpolateColor,
   LinearTransition,
   useAnimatedStyle,
@@ -47,10 +49,78 @@ export const cardLayout = LinearTransition.springify()
   .stiffness(motion.spring.stiffness)
   .mass(motion.spring.mass);
 
-/** 목록의 카드 하나를 감싸 추가·삭제·위치 이동을 애니메이션한다 */
-export function AnimatedCard({ children, style }: { children: ReactNode; style?: StyleProp<ViewStyle> }) {
+/**
+ * 목록의 카드 하나를 감싸 추가·삭제·위치 이동을 애니메이션한다.
+ * removing 이 true 가 되면 오른쪽으로 기울며 날아간 뒤 onRemoved 를 부른다
+ * (FlatList 셀 안에서는 exiting 이 안정적으로 돌지 않아 직접 움직인다).
+ * - 서버 삭제는 부른 쪽이 확인 즉시 시작한다. onRemoved 는 화면 목록에서 빼는 일만 한다.
+ * - onRemoved 는 애니메이션이 끊겨도(finished=false) 날아가기 한 번에 한 번만 부른다.
+ *   날아가는 도중 카드가 사라지면(필터·화면 이탈) 그때 부른다. 부른 쪽은 아직 지우는 중인지 확인하고 반영한다.
+ * - removing 이 false 로 돌아오면(삭제 실패) 제자리로 되돌린다.
+ */
+export function AnimatedCard({
+  children,
+  style,
+  removing = false,
+  onRemoved,
+}: {
+  children: ReactNode;
+  style?: StyleProp<ViewStyle>;
+  removing?: boolean;
+  onRemoved?: () => void;
+}) {
+  const { width } = useWindowDimensions();
+  const progress = useSharedValue(0);
+  // 최신 콜백 (매 렌더 새로 만들어진다)
+  const onRemovedRef = useRef(onRemoved);
+  onRemovedRef.current = onRemoved;
+  // 이번 날아가기에서 onRemoved 를 불렀는지. 날아가는 중이 아니면 null
+  const flight = useRef<{ done: boolean } | null>(null);
+
+  useEffect(() => {
+    if (!removing) {
+      if (flight.current) {
+        // 삭제가 취소됐다: 끊긴 애니메이션 완료가 와도 무시하고 제자리로
+        flight.current.done = true;
+        flight.current = null;
+        progress.value = withTiming(0, { duration: motion.exitMs });
+      }
+      return;
+    }
+    const current = { done: false };
+    flight.current = current;
+    const finish = () => {
+      if (current.done) return;
+      current.done = true;
+      onRemovedRef.current?.();
+    };
+    progress.value = withTiming(1, { duration: motion.flyAwayMs, easing: Easing.in(Easing.cubic) }, () => {
+      scheduleOnRN(finish);
+    });
+  }, [removing, progress]);
+
+  // 날아가는 도중 언마운트되면 완료로 친다
+  useEffect(
+    () => () => {
+      const current = flight.current;
+      if (current && !current.done) {
+        current.done = true;
+        onRemovedRef.current?.();
+      }
+    },
+    [],
+  );
+
+  const flyStyle = useAnimatedStyle(() => ({
+    opacity: 1 - progress.value,
+    transform: [
+      { translateX: progress.value * width * motion.flyAwayDistance },
+      { rotate: `${progress.value * motion.flyAwayRotateDeg}deg` },
+    ],
+  }));
+
   return (
-    <Animated.View entering={cardEntering} exiting={cardExiting} layout={cardLayout} style={style}>
+    <Animated.View entering={cardEntering} exiting={cardExiting} layout={cardLayout} style={[style, flyStyle]}>
       {children}
     </Animated.View>
   );

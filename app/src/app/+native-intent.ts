@@ -6,7 +6,11 @@
  * 카카오 로그인 콜백 `lifecuration://auth-callback?code=...` 은 openAuthSessionAsync 가 직접 받아 처리한다.
  * 같은 딥링크가 라우터로도 들어오면(Android 등) 없는 화면(+not-found)으로 가지 않게 /my 로 보낸다.
  * code 는 넘기지 않는다 (세션 교환은 auth.ts 한 곳에서만).
+ *
+ * 단축어용 `lifecuration://analyze?url=<인코딩된 URL>` 은 분석 화면(/handle-share?url=&source=link)으로 보내고,
+ * 분석 화면이 확인 카드를 누른 뒤에 분석한다. 링크가 비었거나 잘못됐거나 지원 플랫폼이 아니면 홈으로 (lib/analyzeDeepLink.ts).
  */
+import { analyzeDeepLinkTarget } from '@/lib/analyzeDeepLink';
 import { isAuthCallbackPath } from '@/lib/authCallback';
 
 export async function redirectSystemPath({
@@ -16,6 +20,8 @@ export async function redirectSystemPath({
   initial: boolean;
 }): Promise<string> {
   if (isAuthCallbackPath(path)) return '/my';
+  const analyzeTarget = analyzeDeepLinkTarget(path);
+  if (analyzeTarget) return analyzeTarget;
   try {
     if (new URL(path).hostname === 'expo-sharing') {
       // 매번 다른 파라미터를 붙여, handle-share 가 이미 떠 있어도 새 공유가 들어왔음을 알 수 있게 한다

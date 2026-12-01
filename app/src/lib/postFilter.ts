@@ -103,12 +103,49 @@ export function regionOptions(posts: readonly SavedPost[]): FilterOption[] {
   return optionsFrom(posts, (p) => regionOf(p.address));
 }
 
+/** 다녀온 장소인지 (visitedAt 이 있으면) */
+export function isVisited(place: Pick<SavedPost['places'][number], 'visitedAt'>): boolean {
+  return typeof place.visitedAt === 'string' && place.visitedAt !== '';
+}
+
+/** 가 봤어요 상태 필터 값 (null·undefined = 전체) */
+export type VisitStatus = 'unvisited' | 'visited';
+
+export const VISIT_STATUS_LABEL: Record<VisitStatus, string> = {
+  unvisited: '아직 안 간 곳',
+  visited: '가 본 곳',
+};
+
+function matchesVisit(place: SavedPost['places'][number], visit: VisitStatus | null): boolean {
+  if (visit === null) return true;
+  return visit === 'visited' ? isVisited(place) : !isVisited(place);
+}
+
+export interface VisitOption extends FilterOption {
+  value: VisitStatus;
+}
+
+/**
+ * 상태 칩 (아직 안 간 곳 → 가 본 곳 순 고정). count = 그 상태의 장소가 하나라도 있는 게시물 수.
+ * 장소가 하나도 없으면 빈 배열 (칩 줄을 숨긴다).
+ */
+export function visitOptions(posts: readonly SavedPost[]): VisitOption[] {
+  if (!posts.some((p) => p.places.length > 0)) return [];
+  return (['unvisited', 'visited'] as const).map((value) => ({
+    value,
+    label: VISIT_STATUS_LABEL[value],
+    count: posts.filter((p) => p.places.some((pl) => matchesVisit(pl, value))).length,
+  }));
+}
+
 export interface PostFilter {
   query?: string;
   /** 선택한 카테고리 칩 (null·undefined = 전체) */
   category?: string | null;
   /** 선택한 지역 칩 (null·undefined = 전체) */
   region?: string | null;
+  /** 가 봤어요 상태 (null·undefined = 전체) */
+  visit?: VisitStatus | null;
 }
 
 /** 대소문자·공백 차이를 무시한 비교용 */
@@ -118,18 +155,22 @@ function normalize(s: string): string {
 
 /**
  * 조건에 맞는 게시물만 (순서 유지).
- * - 카테고리·지역: 두 조건을 **한 장소가 함께** 만족해야 한다 (예: "서울 송파구"의 "카페"). 장소 0곳 게시물은 빠진다.
+ * - 카테고리·지역·상태: 세 조건을 **한 장소가 함께** 만족해야 한다 (예: "서울 송파구"의 아직 안 간 "카페"). 장소 0곳 게시물은 빠진다.
  * - 검색어: 캡션이나 아무 장소의 이름·주소에 들어 있으면 된다 (공백·대소문자 무시).
  */
 export function filterPosts(posts: readonly SavedPost[], filter: PostFilter): SavedPost[] {
   const q = normalize(filter.query ?? '');
   const category = filter.category ?? null;
   const region = filter.region ?? null;
+  const visit = filter.visit ?? null;
 
   return posts.filter((post) => {
-    if (category !== null || region !== null) {
+    if (category !== null || region !== null || visit !== null) {
       const hit = post.places.some(
-        (p) => (category === null || categoryOf(p.category) === category) && (region === null || regionOf(p.address) === region),
+        (p) =>
+          (category === null || categoryOf(p.category) === category) &&
+          (region === null || regionOf(p.address) === region) &&
+          matchesVisit(p, visit),
       );
       if (!hit) return false;
     }
@@ -141,5 +182,10 @@ export function filterPosts(posts: readonly SavedPost[], filter: PostFilter): Sa
 
 /** 필터가 하나라도 걸려 있는지 ("조건에 맞는 게시물 없음" 안내용) */
 export function isFiltering(filter: PostFilter): boolean {
-  return (filter.query ?? '').trim() !== '' || (filter.category ?? null) !== null || (filter.region ?? null) !== null;
+  return (
+    (filter.query ?? '').trim() !== '' ||
+    (filter.category ?? null) !== null ||
+    (filter.region ?? null) !== null ||
+    (filter.visit ?? null) !== null
+  );
 }

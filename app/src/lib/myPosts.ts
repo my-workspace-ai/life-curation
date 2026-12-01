@@ -9,29 +9,49 @@ export const THUMBNAIL_BUCKET = 'thumbnails';
 const POST_COLUMNS = 'id, source_url, source_platform, caption, thumbnail_path, thumbnail_source_url, created_at';
 const PLACE_COLUMNS = 'id, position, place_name, address, category, recommended_menu, mood, lat, lng, naver_map_url, kakao_map_url';
 
-/** supabase-js select 문 (places 는 position 순으로 다시 정렬한다). origin·updated_at 은 장소 편집 마이그레이션(20261202110000) 이후 컬럼 */
-export const POSTS_SELECT = `${POST_COLUMNS}, places(${PLACE_COLUMNS}, origin, updated_at)`;
+/**
+ * supabase-js select 문 (places 는 position 순으로 다시 정렬한다).
+ * origin·updated_at 은 장소 편집 마이그레이션(20261202110000), visited_at·visit_note 는 가 봤어요 마이그레이션(20261202120000) 이후 컬럼
+ */
+export const POSTS_SELECT = `${POST_COLUMNS}, places(${PLACE_COLUMNS}, origin, updated_at, visited_at, visit_note)`;
 
-/** 장소 편집 마이그레이션 전 서버용 (origin·updated_at 없음) */
+/** 가 봤어요 마이그레이션 전 서버용 (visited_at·visit_note 없음) */
+export const POSTS_SELECT_NO_VISITS = `${POST_COLUMNS}, places(${PLACE_COLUMNS}, origin, updated_at)`;
+
+/** 장소 편집 마이그레이션 전 서버용 (origin·updated_at·visited_at·visit_note 없음) */
 export const POSTS_SELECT_LEGACY = `${POST_COLUMNS}, places(${PLACE_COLUMNS})`;
+
+const EDITING_COLUMN = /\b(origin|updated_at)\b/;
+const VISIT_COLUMN = /\b(visited_at|visit_note)\b/;
+const MISSING = /does not exist|could not find/i;
 
 /** select 실패가 "컬럼 없음"(마이그레이션 전 서버) 때문인지. PostgreSQL 42703 = undefined_column */
 export function isMissingColumnError(error: unknown): boolean {
   if (!isObject(error)) return false;
   if (error.code === '42703') return true;
   const message = typeof error.message === 'string' ? error.message : '';
-  return /\b(origin|updated_at)\b/.test(message) && /does not exist|could not find/i.test(message);
+  return (EDITING_COLUMN.test(message) || VISIT_COLUMN.test(message)) && MISSING.test(message);
+}
+
+/** 없는 컬럼이 장소 편집 마이그레이션 컬럼(origin·updated_at)이라고 메시지에 적혀 있는지 */
+function mentionsEditingColumn(error: unknown): boolean {
+  return isObject(error) && typeof error.message === 'string' && EDITING_COLUMN.test(error.message);
 }
 
 type SelectResult = { data: unknown; error: { message: string; code?: string } | null };
 
 /**
- * 새 select 문으로 조회하고, 컬럼이 없어 실패하면 기존 컬럼만으로 한 번 더 조회한다.
+ * 새 select 문으로 조회하고, 컬럼이 없어 실패하면 더 적은 컬럼으로 다시 조회한다.
+ * - origin·updated_at 이 없다고 하면 바로 기존 컬럼(LEGACY)으로
+ * - 그 밖의 컬럼 없음(visited_at·visit_note 등)이면 가 봤어요 컬럼만 빼고(NO_VISITS), 그래도 없으면 LEGACY 로
  * `run` 은 select 문을 받아 supabase-js 쿼리를 실행하는 함수 (테스트에서는 가짜).
  */
 export async function selectPostsWithFallback(run: (select: string) => PromiseLike<SelectResult>): Promise<SelectResult> {
   const first = await run(POSTS_SELECT);
   if (!first.error || !isMissingColumnError(first.error)) return first;
+  if (mentionsEditingColumn(first.error)) return run(POSTS_SELECT_LEGACY);
+  const second = await run(POSTS_SELECT_NO_VISITS);
+  if (!second.error || !isMissingColumnError(second.error)) return second;
   return run(POSTS_SELECT_LEGACY);
 }
 
@@ -43,6 +63,13 @@ export interface SavedPlace extends Place {
   /** 'ai' = 분석으로 찾음, 'user' = 사용자가 추가·수정. 마이그레이션 전 서버면 null */
   origin: PlaceOrigin | null;
   updatedAt: string | null;
+  /**
+   * 다녀온 시각(ISO). null = 아직 안 감. 가 봤어요 마이그레이션 전 서버면 null.
+   * toSavedPlace 는 항상 채운다 (선택 필드인 것은 테스트·다른 화면에서 만든 객체와의 호환 때문)
+   */
+  visitedAt?: string | null;
+  /** 한 줄 기록. 없으면 null */
+  visitNote?: string | null;
 }
 
 /** places 행(또는 places 함수 응답의 place) → SavedPlace. 이름이 없으면 null */
@@ -54,6 +81,8 @@ export function toSavedPlace(raw: unknown): SavedPlace | null {
     id: typeof raw.id === 'string' && raw.id !== '' ? raw.id : null,
     origin: raw.origin === 'ai' || raw.origin === 'user' ? raw.origin : null,
     updatedAt: typeof raw.updated_at === 'string' ? raw.updated_at : null,
+    visitedAt: typeof raw.visited_at === 'string' && raw.visited_at !== '' ? raw.visited_at : null,
+    visitNote: typeof raw.visit_note === 'string' && raw.visit_note.trim() !== '' ? raw.visit_note : null,
   };
 }
 

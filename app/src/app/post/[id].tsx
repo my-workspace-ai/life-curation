@@ -1,32 +1,59 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { ActivityIndicator, Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import { AccessibilityInfo, ActivityIndicator, Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import * as Haptics from 'expo-haptics';
 import { LayoutAnimationConfig } from 'react-native-reanimated';
 
+import { VisitBookmark } from '@/components/Bookmark';
 import { Button } from '@/components/Button';
 import { Message } from '@/components/Message';
 import { AnimatedCard, AnimatedLayout, HighlightFrame } from '@/components/Motion';
+import { NearbySheet } from '@/components/NearbySheet';
 import { PlaceCard } from '@/components/PlaceCard';
 import { PlaceEditorSheet, type SubmitError } from '@/components/PlaceEditorSheet';
 import { PlatformBadge } from '@/components/PlatformBadge';
 import { Thumbnail } from '@/components/Thumbnail';
+import { VisitSection, type VisitComposer, type VisitNotice } from '@/components/VisitSection';
 import { PLATFORM_LABEL } from '@/lib/analyzeClient';
 import { authDeps, useSession } from '@/lib/auth';
+import { canShowNearby } from '@/lib/nearby';
 import { formatSavedDate, selectPostsWithFallback, toSavedPosts, type SavedPlace, type SavedPost } from '@/lib/myPosts';
-import { describePlacesFailure, LIMITS, placesClient, withPlacesAuth, type PlaceInput, type PlacesFailure } from '@/lib/placesClient';
+import {
+  describePlacesFailure,
+  LIMITS,
+  placeInputFromSearchResult,
+  placesClient,
+  withPlacesAuth,
+  type NearbySuggestion,
+  type PlaceInput,
+  type PlacesFailure,
+} from '@/lib/placesClient';
+import {
+  checkVisitNote,
+  describeVisitError,
+  isVisited,
+  setPlaceVisit,
+  visitOf,
+  withVisit,
+  type VisitOutcome,
+} from '@/lib/placeVisit';
 import { SUPABASE_URL, supabase } from '@/lib/supabase';
-import { fontSize, fontWeight, lineHeight, radius, spacing, type Colors } from '@/theme/tokens';
+import { fontSize, fontWeight, lineHeight, radius, size, spacing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
 /** 요약 카드에 보여 줄 캡션 앞부분 */
 const CAPTION_PREVIEW_LINES = 3;
 
 type Editor = { mode: 'add' } | { mode: 'edit'; place: SavedPlace };
+/** 주변 보기의 기준 장소 (좌표가 있는 저장된 장소) */
+type NearbyTarget = { placeId: string; placeName: string };
 
 /**
  * 게시물 상세 (My Page 에서 진입): 요약 + 장소 목록(수정·삭제) + 장소 추가.
  * 조회·삭제는 supabase-js 직접(RLS), 추가·수정·검색은 places 함수 (docs/api-contract.md).
  * 쿼리 `add=1` 이면 열자마자 추가 시트를 연다 (My Page 의 "장소 추가" 안내에서 진입).
+ * 좌표가 있는 장소는 "주변 보기" 시트(places nearby)를 연다. 검색으로 좌표 있는 장소를 추가하면 그 카드 아래에 한 줄 안내를 띄운다.
+ * "가 봤어요"는 rpc/set_place_visit 를 supabase-js 로 직접 부른다. 화면을 먼저 바꾸고 실패하면 되돌린다.
  */
 export default function PostScreen() {
   const params = useLocalSearchParams<{ id: string; add?: string }>();
@@ -43,6 +70,22 @@ export default function PostScreen() {
   const [autoAddDone, setAutoAddDone] = useState(params.add !== '1');
   // 방금 수정한 장소: 카드 테두리를 잠깐 강조한다 (key 가 바뀔 때마다 다시 강조)
   const [highlight, setHighlight] = useState<{ id: string; key: number } | null>(null);
+  // 지우는 중인 장소: 화면(날아가는 카드)용 상태와 중복 삭제 방지용 ref
+  const [removingIds, setRemovingIds] = useState<ReadonlySet<string>>(() => new Set());
+  const deletingRef = useRef<Set<string>>(new Set());
+  const router = useRouter();
+  const [nearby, setNearby] = useState<NearbyTarget | null>(null);
+  const [nearbyKey, setNearbyKey] = useState(0);
+  // 방금 추가한 장소: 카드 아래에 "근처 가 볼 만한 곳도 볼까요?" (시트는 자동으로 띄우지 않는다)
+  const [nearbyHint, setNearbyHint] = useState<NearbyTarget | null>(null);
+  // 주변 보기 시트에서 담은 장소가 있으면 시트를 닫을 때 목록을 다시 읽는다.
+  // 시트를 닫은 뒤에 담기 요청이 끝나면 그때 바로 다시 읽는다 (nearbyOpenRef 로 판단)
+  const nearbyAddedRef = useRef(false);
+  const nearbyOpenRef = useRef(false);
+  // 가 봤어요: 요청 중인 장소, 한 줄 기록 입력칸(한 번에 하나), 카드 아래 안내
+  const [visitBusy, setVisitBusy] = useState<ReadonlySet<string>>(() => new Set());
+  const [composer, setComposer] = useState<({ placeId: string } & VisitComposer) | null>(null);
+  const [visitNotice, setVisitNotice] = useState<({ placeId: string } & VisitNotice) | null>(null);
 
   const load = useCallback(async () => {
     if (!supabase || !postId) return;
@@ -56,7 +99,9 @@ export default function PostScreen() {
       return;
     }
     setError(null);
-    setPost(toSavedPosts(data, SUPABASE_URL)[0] ?? null);
+    const next = toSavedPosts(data, SUPABASE_URL)[0] ?? null;
+    // 지우는 중인 장소는 서버에 아직 있어도 다시 보여 주지 않는다
+    setPost(next && deletingRef.current.size > 0 ? { ...next, places: next.places.filter((p) => !p.id || !deletingRef.current.has(p.id)) } : next);
   }, [postId]);
 
   // 처음 열 때와 다른 화면에서 돌아올 때마다 최신으로
@@ -69,6 +114,23 @@ export default function PostScreen() {
   const openEditor = (e: Editor) => {
     setEditorKey((k) => k + 1);
     setEditor(e);
+  };
+
+  const openNearby = (target: NearbyTarget) => {
+    setNearbyHint(null);
+    nearbyAddedRef.current = false;
+    nearbyOpenRef.current = true;
+    setNearbyKey((k) => k + 1);
+    setNearby(target);
+  };
+
+  const closeNearby = () => {
+    nearbyOpenRef.current = false;
+    setNearby(null);
+    if (nearbyAddedRef.current) {
+      nearbyAddedRef.current = false;
+      void load();
+    }
   };
 
   useEffect(() => {
@@ -147,11 +209,31 @@ export default function PostScreen() {
     }
     setEditor(null);
     await load();
+    if (target.mode === 'add') {
+      setNearbyHint(canShowNearby(r.place) ? { placeId: r.place.id as string, placeName: r.place.place_name ?? '이 장소' } : null);
+    }
     if (target.mode === 'edit' && target.place.id) {
       const id = target.place.id;
       setHighlight((h) => ({ id, key: (h?.key ?? 0) + 1 }));
     }
     return null;
+  };
+
+  const onAddSuggestion = async (s: NearbySuggestion) => {
+    const r = await withPlacesAuth((t) => placesClient.add(post.id, placeInputFromSearchResult(s), t), authDeps);
+    if (!r.ok) {
+      console.log(`[post] nearby add error=${r.error.code}`);
+      return toSubmitError(r);
+    }
+    // 시트가 열려 있으면 닫을 때 다시 읽고, 이미 닫혔으면 지금 다시 읽는다
+    if (nearbyOpenRef.current) nearbyAddedRef.current = true;
+    else void load();
+    return null;
+  };
+
+  const onOpenNearbyPost = (targetPostId: string) => {
+    closeNearby();
+    router.push({ pathname: '/post/[id]', params: { id: targetPostId } });
   };
 
   const onDeletePlace = (place: SavedPlace) => {
@@ -162,19 +244,135 @@ export default function PostScreen() {
       {
         text: '삭제',
         style: 'destructive',
-        onPress: async () => {
-          if (!supabase) return;
-          // 목록에서 먼저 빼서 카드가 바로 사라지게 한다. 실패하면 서버 상태로 되돌린다
-          setPost((prev) => (prev ? { ...prev, places: prev.places.filter((x) => x.id !== placeId) } : prev));
-          const { error: e } = await supabase.from('places').delete().eq('id', placeId);
-          if (e) {
-            console.log(`[post] place delete error=${e.message}`);
-            Alert.alert('삭제하지 못했어요', e.message);
-          }
-          await load();
+        // 누르는 즉시 서버에서 지우고, 카드는 날아간 뒤 onPlaceCardRemoved 가 목록에서 뺀다
+        onPress: () => void startDeletePlace(placeId),
+      },
+    ]);
+  };
+
+  const setRemoving = (placeId: string, on: boolean) =>
+    setRemovingIds((prev) => {
+      if (prev.has(placeId) === on) return prev;
+      const next = new Set(prev);
+      if (on) next.add(placeId);
+      else next.delete(placeId);
+      return next;
+    });
+
+  const startDeletePlace = async (placeId: string) => {
+    if (!supabase || deletingRef.current.has(placeId)) return; // 같은 장소를 두 번 지우지 않는다
+    deletingRef.current.add(placeId);
+    setRemoving(placeId, true);
+    setNearbyHint((h) => (h && h.placeId === placeId ? null : h));
+    const { error: e } = await supabase.from('places').delete().eq('id', placeId);
+    deletingRef.current.delete(placeId);
+    if (e) {
+      console.log(`[post] place delete error=${e.message}`);
+      // 카드를 제자리로 돌리고 서버 상태로 다시 읽는다
+      setRemoving(placeId, false);
+      Alert.alert('삭제하지 못했어요', '잠시 뒤 다시 시도해 주세요.');
+      await load();
+    }
+    // 성공: 카드는 계속 날아가고, 끝나면 onPlaceCardRemoved 가 목록에서 뺀다
+  };
+
+  /** 카드가 날아간 뒤 목록에서만 뺀다 (서버 삭제는 startDeletePlace 가 이미 시작했다) */
+  const onPlaceCardRemoved = (placeId: string) => {
+    setPost((prev) => (prev ? { ...prev, places: prev.places.filter((x) => x.id !== placeId) } : prev));
+    setRemoving(placeId, false);
+  };
+
+  const markBusy = (placeId: string, on: boolean) =>
+    setVisitBusy((prev) => {
+      const next = new Set(prev);
+      if (on) next.add(placeId);
+      else next.delete(placeId);
+      return next;
+    });
+
+  /**
+   * 방문 상태를 바꾼다: 화면을 먼저 바꾸고 → RPC → 응답 행으로 맞추거나, 실패하면 되돌린다.
+   * 장소가 없어졌으면(not_found) 목록을 다시 읽는다. 안내는 부른 쪽이 정한다.
+   */
+  const changeVisit = async (place: SavedPlace, visited: boolean, note: string | null): Promise<VisitOutcome> => {
+    const placeId = place.id as string;
+    const before = visitOf(place);
+    markBusy(placeId, true);
+    setPost((prev) =>
+      prev
+        ? withVisit(prev, placeId, visited ? { visitedAt: before.visitedAt ?? new Date().toISOString(), visitNote: note } : { visitedAt: null, visitNote: null })
+        : prev,
+    );
+    const r = await setPlaceVisit((fn, args) => (supabase ? supabase.rpc(fn, args) : Promise.reject(new Error('no client'))), placeId, visited, note);
+    markBusy(placeId, false);
+    if (r.ok) {
+      setPost((prev) => (prev ? withVisit(prev, placeId, r.visit) : prev));
+      return r;
+    }
+    console.log(`[post] visit error=${r.kind}`);
+    setPost((prev) => (prev ? withVisit(prev, placeId, before) : prev));
+    if (r.kind === 'not_found') void load();
+    return r;
+  };
+
+  const showVisitNotice = (placeId: string, kind: Parameters<typeof describeVisitError>[0]) =>
+    setVisitNotice({ placeId, ...describeVisitError(kind) });
+
+  const onToggleVisit = (place: SavedPlace) => {
+    if (!place.id || visitBusy.has(place.id)) return;
+    const placeId = place.id;
+    setVisitNotice(null);
+    if (!isVisited(place)) {
+      void changeVisit(place, true, null).then((r) => {
+        if (!r.ok) return showVisitNotice(placeId, r.kind);
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
+        AccessibilityInfo.announceForAccessibility('다녀온 곳으로 표시했어요');
+        setComposer({ placeId, error: null, saving: false });
+      });
+      return;
+    }
+    Alert.alert('다녀온 기록을 지울까요?', place.visitNote ? '남긴 한 줄 기록도 함께 지워져요.' : undefined, [
+      { text: '취소', style: 'cancel' },
+      {
+        text: '지우기',
+        style: 'destructive',
+        onPress: () => {
+          setComposer((c) => (c && c.placeId === placeId ? null : c));
+          void changeVisit(place, false, null).then((r) => {
+            if (!r.ok) showVisitNotice(placeId, r.kind);
+          });
         },
       },
     ]);
+  };
+
+  const onSubmitNote = (place: SavedPlace, text: string) => {
+    if (!place.id) return;
+    const placeId = place.id;
+    const check = checkVisitNote(text);
+    if (!check.ok) {
+      setComposer({ placeId, error: check.message, saving: false });
+      return;
+    }
+    // 바뀐 게 없으면 요청하지 않고 닫는다
+    if (check.note === (place.visitNote ?? null)) {
+      setComposer(null);
+      return;
+    }
+    setComposer({ placeId, error: null, saving: true });
+    void changeVisit(place, true, check.note).then((r) => {
+      if (r.ok) {
+        setComposer((c) => (c && c.placeId === placeId ? null : c));
+        return;
+      }
+      if (r.kind === 'bad_request' || r.kind === 'retry') {
+        const d = describeVisitError(r.kind);
+        setComposer((c) => (c && c.placeId === placeId ? { placeId, error: d.message, saving: false } : c));
+        return;
+      }
+      setComposer((c) => (c && c.placeId === placeId ? null : c));
+      showVisitNotice(placeId, r.kind);
+    });
   };
 
   return (
@@ -183,6 +381,8 @@ export default function PostScreen() {
       <ScrollView
         style={styles.flex}
         contentContainerStyle={styles.content}
+        keyboardShouldPersistTaps="handled"
+        automaticallyAdjustKeyboardInsets
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.accent} colors={[colors.accent]} />}
       >
         {error ? <Message tone="error" title="최신 내용을 불러오지 못했어요" body={error} /> : null}
@@ -212,14 +412,45 @@ export default function PostScreen() {
           ) : null}
 
           {post.places.map((p, i) => (
-            <AnimatedCard key={p.id ?? `${i}-${p.place_name}`} style={styles.placeBlock}>
+            <AnimatedCard
+              key={p.id ?? `${i}-${p.place_name}`}
+              style={styles.placeBlock}
+              removing={!!p.id && removingIds.has(p.id)}
+              onRemoved={() => p.id && onPlaceCardRemoved(p.id)}
+            >
               <HighlightFrame highlightKey={highlight && highlight.id === p.id ? highlight.key : 0}>
                 <PlaceCard place={p} index={post.places.length > 1 ? i + 1 : null} />
+                {p.id ? <VisitBookmark visited={isVisited(p)} /> : null}
               </HighlightFrame>
+              {p.id ? (
+                <VisitSection
+                  place={p}
+                  busy={visitBusy.has(p.id)}
+                  composer={composer && composer.placeId === p.id ? composer : null}
+                  notice={visitNotice && visitNotice.placeId === p.id ? visitNotice : null}
+                  onToggle={() => onToggleVisit(p)}
+                  onOpenComposer={() => p.id && setComposer({ placeId: p.id, error: null, saving: false })}
+                  onSubmitNote={(text) => onSubmitNote(p, text)}
+                  onSkipNote={() => setComposer(null)}
+                  onDismissNotice={() => setVisitNotice(null)}
+                />
+              ) : null}
               {p.id ? (
                 <View style={styles.placeActions}>
                   {p.origin === 'user' ? <Text style={styles.meta}>직접 고친 장소</Text> : <View />}
                   <View style={styles.actionButtons}>
+                    {canShowNearby(p) ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={`${p.place_name} 주변 보기`}
+                        accessibilityHint="근처에 저장한 장소와 가 볼 만한 곳을 보여 줘요"
+                        onPress={() => openNearby({ placeId: p.id as string, placeName: p.place_name ?? '이 장소' })}
+                        hitSlop={spacing.sm}
+                        style={styles.textButton}
+                      >
+                        <Text style={styles.link}>주변 보기</Text>
+                      </Pressable>
+                    ) : null}
                     <Pressable
                       accessibilityRole="button"
                       accessibilityLabel={`${p.place_name} 수정`}
@@ -239,6 +470,29 @@ export default function PostScreen() {
                       <Text style={styles.deleteText}>삭제</Text>
                     </Pressable>
                   </View>
+                </View>
+              ) : null}
+              {nearbyHint && p.id === nearbyHint.placeId ? (
+                <View style={styles.hint}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`근처 가 볼 만한 곳도 볼까요? ${nearbyHint.placeName} 주변 보기`}
+                    onPress={() => openNearby(nearbyHint)}
+                    style={({ pressed }) => [styles.hintMain, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.hintText} numberOfLines={1}>
+                      근처 가 볼 만한 곳도 볼까요?
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="주변 보기 안내 닫기"
+                    onPress={() => setNearbyHint(null)}
+                    hitSlop={spacing.sm}
+                    style={styles.hintClose}
+                  >
+                    <Text style={styles.hintCloseText}>닫기</Text>
+                  </Pressable>
                 </View>
               ) : null}
             </AnimatedCard>
@@ -267,6 +521,19 @@ export default function PostScreen() {
           onClose={() => setEditor(null)}
           onSubmit={onSubmit}
           search={(q) => withPlacesAuth((t) => placesClient.search(q, t), authDeps)}
+        />
+      ) : null}
+
+      {nearby ? (
+        <NearbySheet
+          key={nearbyKey}
+          visible
+          placeName={nearby.placeName}
+          capacity={Math.max(0, LIMITS.placesPerPost - post.places.length)}
+          load={() => withPlacesAuth((t) => placesClient.nearby(nearby.placeId, t), authDeps)}
+          onAdd={onAddSuggestion}
+          onOpenPost={onOpenNearbyPost}
+          onClose={closeNearby}
         />
       ) : null}
     </>
@@ -298,4 +565,19 @@ const makeStyles = (c: Colors) =>
     textButton: { paddingVertical: spacing.sm, paddingHorizontal: spacing.sm },
     link: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.accentText },
     deleteText: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.danger },
+    pressed: { opacity: 0.6 },
+    hint: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
+      minHeight: size.minTouch,
+      paddingLeft: spacing.lg,
+      paddingRight: spacing.md,
+      borderRadius: radius.md,
+      backgroundColor: c.accentMuted,
+    },
+    hintMain: { flex: 1, minHeight: size.minTouch, justifyContent: 'center' },
+    hintText: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.accentOnMuted },
+    hintClose: { paddingVertical: spacing.sm, paddingHorizontal: spacing.sm },
+    hintCloseText: { fontSize: fontSize.caption, fontWeight: fontWeight.semibold, color: c.accentOnMuted },
   });

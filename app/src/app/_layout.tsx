@@ -1,36 +1,78 @@
-import { useEffect } from 'react';
-import { Stack } from 'expo-router';
+import { useEffect, useRef } from 'react';
+import { Linking } from 'react-native';
+import { router, Stack, ThemeProvider, usePathname, useRootNavigationState } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import * as SystemUI from 'expo-system-ui';
 
-import { fontWeight } from '@/theme/tokens';
+import { shouldShowOnboarding } from '@/lib/onboarding';
+import { readOnboardingState } from '@/lib/onboardingStorage';
+import { useColorSchemePreferenceReady } from '@/theme/appearance';
+import { useNavigationTheme, useStackScreenOptions } from '@/theme/navigation';
 import { useTheme } from '@/theme/useTheme';
+
+/**
+ * 루트 Stack: 하단 탭(홈·내 장소·설정) 위에 분석 결과·게시물·관리자 화면을 쌓는다.
+ * 공유 딥링크로 /handle-share 가 바로 열려도 아래에 탭이 깔리도록 탭 그룹을 기준 화면(anchor)으로 둔다.
+ */
+export const unstable_settings = { anchor: '(tabs)' };
 
 export default function RootLayout() {
   const { scheme, colors } = useTheme();
+  const navigationTheme = useNavigationTheme();
+  const screenOptions = useStackScreenOptions();
+  // 저장해 둔 화면 모드를 읽기 전에는 그리지 않는다 (첫 화면이 다른 모드로 깜빡이지 않게)
+  const ready = useColorSchemePreferenceReady();
+  useFirstLaunchOnboarding(ready);
 
   // 루트 뷰 배경도 모드에 맞춰 화면 전환·키보드 뒤로 흰 배경이 비치지 않게 한다
   useEffect(() => {
     SystemUI.setBackgroundColorAsync(colors.background).catch(() => {});
   }, [colors.background]);
 
+  if (!ready) return null;
+
   return (
-    <>
+    <ThemeProvider value={navigationTheme}>
       <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
-      <Stack
-        screenOptions={{
-          headerStyle: { backgroundColor: colors.chrome },
-          headerTintColor: colors.textPrimary,
-          headerTitleStyle: { fontWeight: fontWeight.semibold, color: colors.textPrimary },
-          headerShadowVisible: false,
-          contentStyle: { backgroundColor: colors.background },
-        }}
-      >
-        <Stack.Screen name="index" options={{ title: 'Life Curation' }} />
+      <Stack screenOptions={screenOptions}>
+        <Stack.Screen name="(tabs)" options={{ headerShown: false, title: '홈' }} />
         <Stack.Screen name="handle-share" options={{ title: '분석 결과' }} />
-        <Stack.Screen name="my" options={{ title: '내 장소' }} />
+        <Stack.Screen name="post/[id]" options={{ title: '게시물' }} />
         <Stack.Screen name="admin" options={{ title: '관리자' }} />
+        <Stack.Screen
+          name="onboarding"
+          options={{ headerShown: false, presentation: 'fullScreenModal', title: '처음 안내', gestureEnabled: false }}
+        />
       </Stack>
-    </>
+    </ThemeProvider>
   );
+}
+
+/** 이번 실행에 첫 실행 안내를 판정했는지 (개발 중 다시 그려져도 한 번만) */
+let onboardingDecided = false;
+
+/**
+ * 첫 실행이면 홈 위에 안내(/onboarding)를 띄운다.
+ * 어떤 딥링크(공유·단축어·로그인 콜백·게시물·내 장소 등)로 처음 열렸든 그 화면을 먼저 보여 주고 안내는 다음 실행으로 미룬다
+ * (완료 플래그를 저장하지 않으므로 다음 실행에 다시 판정). 플래그를 못 읽으면 띄우지 않는다.
+ */
+function useFirstLaunchOnboarding(enabled: boolean) {
+  const navigationKey = useRootNavigationState()?.key;
+  const pathname = usePathname();
+  const pathnameRef = useRef(pathname);
+  pathnameRef.current = pathname;
+
+  useEffect(() => {
+    if (!enabled || !navigationKey || onboardingDecided) return;
+    onboardingDecided = true;
+    void (async () => {
+      const [state, initialUrl] = await Promise.all([
+        readOnboardingState(),
+        Linking.getInitialURL().catch(() => null),
+      ]);
+      if (shouldShowOnboarding({ state, initialUrl, pathname: pathnameRef.current })) {
+        router.push('/onboarding');
+      }
+    })();
+  }, [enabled, navigationKey]);
 }

@@ -12,7 +12,7 @@ const store = createPostgrestStore({
 });
 if (!store) console.log("[places] store=off (SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY 없음) → 검색 호출 한도 꺼짐");
 const kakaoRestApiKey = Deno.env.get("KAKAO_REST_API_KEY") || undefined;
-if (!kakaoRestApiKey) console.log("[places] warn=KAKAO_REST_API_KEY 없음 → search는 CONFIG_MISSING");
+if (!kakaoRestApiKey) console.log("[places] warn=KAKAO_REST_API_KEY 없음 → search는 CONFIG_MISSING, nearby는 추천 없이 응답");
 
 Deno.serve((req: Request) =>
   handlePlaces(req, {

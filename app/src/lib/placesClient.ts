@@ -54,6 +54,40 @@ export interface PlaceInput {
 export type SearchOutcome = { ok: true; results: SearchResult[] } | PlacesFailure;
 export type PlaceOutcome = { ok: true; place: SavedPlace } | PlacesFailure;
 
+/** nearby 기준 장소 */
+export interface NearbyCenter {
+  place_name: string;
+  lat: number;
+  lng: number;
+}
+
+/** nearby `saved` 한 개: 같은 사용자가 다른 게시물에 저장한 근처 장소 */
+export interface NearbySaved {
+  id: string;
+  post_id: string;
+  place_name: string;
+  address: string | null;
+  category: string | null;
+  lat: number | null;
+  lng: number | null;
+  /** 기준 장소에서의 거리(m). 없거나 이상하면 null (거리 표시만 숨긴다) */
+  distance_m: number | null;
+}
+
+/** nearby `suggestions` 한 개: 카카오 카테고리 검색 결과 + 거리 */
+export interface NearbySuggestion extends SearchResult {
+  distance_m: number | null;
+}
+
+export interface NearbyResult {
+  /** 형식이 어긋나면 null (화면은 지금 보고 있는 장소 이름을 쓴다) */
+  center: NearbyCenter | null;
+  saved: NearbySaved[];
+  suggestions: NearbySuggestion[];
+}
+
+export type NearbyOutcome = ({ ok: true } & NearbyResult) | PlacesFailure;
+
 /** 입력 상한 (계약: 저장과 같음) */
 export const LIMITS = {
   query: 100,
@@ -117,6 +151,50 @@ export function toSearchResult(raw: unknown): SearchResult | null {
   let lng = num(raw.lng);
   if (lat === null || lng === null) lat = lng = null;
   return { place_name, address: str(raw.address), category: str(raw.category), lat, lng };
+}
+
+function distance(v: unknown): number | null {
+  const n = num(v);
+  return n !== null && n >= 0 ? n : null;
+}
+
+/** nearby `saved` 한 개 → NearbySaved. 게시물로 이동해야 하므로 id·post_id·이름이 없으면 null */
+export function toNearbySaved(raw: unknown): NearbySaved | null {
+  if (!isObject(raw)) return null;
+  const base = toSearchResult(raw);
+  const id = str(raw.id);
+  const post_id = str(raw.post_id);
+  if (base === null || id === null || post_id === null) return null;
+  return { id, post_id, ...base, distance_m: distance(raw.distance_m) };
+}
+
+/** nearby `suggestions` 한 개 → NearbySuggestion. 이름이 없으면 null */
+export function toNearbySuggestion(raw: unknown): NearbySuggestion | null {
+  if (!isObject(raw)) return null;
+  const base = toSearchResult(raw);
+  if (base === null) return null;
+  return { ...base, distance_m: distance(raw.distance_m) };
+}
+
+function toNearbyCenter(raw: unknown): NearbyCenter | null {
+  if (!isObject(raw)) return null;
+  const place_name = str(raw.place_name);
+  const lat = num(raw.lat);
+  const lng = num(raw.lng);
+  return place_name !== null && lat !== null && lng !== null ? { place_name, lat, lng } : null;
+}
+
+/**
+ * nearby 성공 본문 → NearbyResult. `saved`·`suggestions`가 배열이 아니면 null (INVALID_RESPONSE).
+ * 항목 하나가 어긋나면 그 항목만 뺀다 (search 와 같은 기준).
+ */
+export function parseNearbyBody(body: Record<string, unknown>): NearbyResult | null {
+  if (!Array.isArray(body.saved) || !Array.isArray(body.suggestions)) return null;
+  return {
+    center: toNearbyCenter(body.center),
+    saved: body.saved.map(toNearbySaved).filter((x): x is NearbySaved => x !== null),
+    suggestions: body.suggestions.map(toNearbySuggestion).filter((x): x is NearbySuggestion => x !== null),
+  };
 }
 
 type Parsed = { kind: 'ok'; body: Record<string, unknown> } | { kind: 'fail'; failure: PlacesFailure };
@@ -225,6 +303,14 @@ export function createPlacesClient(config: PlacesConfig) {
     },
     async update(placeId: string, place: PlaceInput, accessToken: string | null): Promise<PlaceOutcome> {
       return placeOutcome(await call({ action: 'update', placeId, place }, accessToken, true));
+    },
+    /** 주변 추천 (읽기만 하므로 네트워크 오류는 짧게 다시 보낸다) */
+    async nearby(placeId: string, accessToken: string | null): Promise<NearbyOutcome> {
+      const r = await call({ action: 'nearby', placeId }, accessToken, true);
+      if (r.kind === 'fail') return r.failure;
+      const parsed = parseNearbyBody(r.body);
+      if (parsed === null) return failure('INVALID_RESPONSE', '예상하지 못한 응답 형식이에요 (saved·suggestions).');
+      return { ok: true, ...parsed };
     },
   };
 }

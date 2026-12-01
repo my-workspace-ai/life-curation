@@ -1,0 +1,140 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  ONBOARDING_DONE_KEY,
+  ONBOARDING_SAMPLE_URL,
+  isLaunchDeepLink,
+  isTaskLaunchLink,
+  loadOnboardingState,
+  pageIndexFromOffset,
+  parseOnboardingFlag,
+  sampleAnalyzePath,
+  shouldShowOnboarding,
+} from '../onboarding.ts';
+
+test('플래그: 값이 있으면 완료, 없거나 빈 값이면 아직', () => {
+  assert.equal(parseOnboardingFlag('1'), 'done');
+  assert.equal(parseOnboardingFlag('true'), 'done');
+  for (const raw of [null, undefined, '', '  ', 1, {}]) {
+    assert.equal(parseOnboardingFlag(raw), 'pending', `raw=${JSON.stringify(raw)}`);
+  }
+});
+
+test('플래그 읽기: 저장소 키로 읽는다', async () => {
+  const keys: string[] = [];
+  const state = await loadOnboardingState({
+    getItem: async (k) => {
+      keys.push(k);
+      return null;
+    },
+  });
+  assert.equal(state, 'pending');
+  assert.deepEqual(keys, [ONBOARDING_DONE_KEY]);
+  assert.equal(ONBOARDING_DONE_KEY, 'onboarding.v1.done');
+});
+
+test('플래그 읽기: 완료값이면 done', async () => {
+  assert.equal(await loadOnboardingState({ getItem: async () => '1' }), 'done');
+});
+
+test('플래그 읽기: 실패하면 unknown (안내를 건너뛴다)', async () => {
+  const state = await loadOnboardingState({
+    getItem: async () => {
+      throw new Error('storage broken');
+    },
+  });
+  assert.equal(state, 'unknown');
+  assert.equal(shouldShowOnboarding({ state, initialUrl: null, pathname: '/' }), false);
+});
+
+test('하던 일을 잇는 링크: 공유·단축어·로그인 콜백·분석 화면', () => {
+  for (const url of [
+    'lifecuration://expo-sharing?dataUrl=lifecurationShareKey',
+    'lifecuration://analyze?url=https%3A%2F%2Fyoutu.be%2Fabc',
+    'lifecuration://auth-callback?code=xyz',
+    '/handle-share?url=https%3A%2F%2Fyoutu.be%2Fabc',
+    'lifecuration:///handle-share?shareAt=1',
+  ]) {
+    assert.equal(isTaskLaunchLink(url), true, url);
+  }
+});
+
+test('아이콘 실행·개발 빌드 실행 링크는 하던 일이 아니다', () => {
+  for (const url of [
+    null,
+    undefined,
+    '',
+    '  ',
+    'lifecuration://',
+    'exp+lifecuration://expo-development-client/?url=http%3A%2F%2F192.168.0.2%3A8081',
+    'lifecuration://my',
+  ]) {
+    assert.equal(isTaskLaunchLink(url), false, String(url));
+  }
+});
+
+test('첫 실행 + 아이콘으로 열고 홈이면 안내를 띄운다', () => {
+  assert.equal(shouldShowOnboarding({ state: 'pending', initialUrl: null, pathname: '/' }), true);
+  assert.equal(shouldShowOnboarding({ state: 'pending', initialUrl: null, pathname: null }), true);
+});
+
+test('이미 봤으면 띄우지 않는다', () => {
+  assert.equal(shouldShowOnboarding({ state: 'done', initialUrl: null, pathname: '/' }), false);
+});
+
+test('공유·단축어로 처음 열렸으면 이번엔 띄우지 않는다 (다음 실행에)', () => {
+  assert.equal(
+    shouldShowOnboarding({ state: 'pending', initialUrl: 'lifecuration://expo-sharing?x=1', pathname: '/' }),
+    false,
+  );
+  assert.equal(
+    shouldShowOnboarding({
+      state: 'pending',
+      initialUrl: 'lifecuration://analyze?url=https://youtu.be/abc',
+      pathname: '/handle-share',
+    }),
+    false,
+  );
+});
+
+test('게시물·내 장소 같은 다른 딥링크로 처음 열려도 그 화면을 가리지 않는다 (pathname 이 아직 / 여도)', () => {
+  for (const url of [
+    'lifecuration://post/abc',
+    'lifecuration://my',
+    'lifecuration://settings',
+    'lifecuration:///post/abc?add=1',
+    'lifecuration://',
+  ]) {
+    assert.equal(isLaunchDeepLink(url), true, url);
+    assert.equal(shouldShowOnboarding({ state: 'pending', initialUrl: url, pathname: '/' }), false, url);
+  }
+});
+
+test('아이콘 실행·개발 빌드 실행 링크는 딥링크로 보지 않는다', () => {
+  for (const url of [null, undefined, '', '  ', 'exp+lifecuration://expo-development-client/?url=http%3A%2F%2F192.168.0.2%3A8081']) {
+    assert.equal(isLaunchDeepLink(url), false, String(url));
+    assert.equal(shouldShowOnboarding({ state: 'pending', initialUrl: url, pathname: '/' }), true, String(url));
+  }
+});
+
+test('링크를 못 읽어도 이미 다른 화면이면 띄우지 않는다', () => {
+  assert.equal(shouldShowOnboarding({ state: 'pending', initialUrl: null, pathname: '/handle-share' }), false);
+  assert.equal(shouldShowOnboarding({ state: 'pending', initialUrl: null, pathname: '/my' }), false);
+});
+
+test('예시 링크 경로: 분석 화면에 인코딩해 넘긴다', () => {
+  const path = sampleAnalyzePath();
+  assert.equal(path, `/handle-share?url=${encodeURIComponent(ONBOARDING_SAMPLE_URL)}`);
+  assert.equal(new URLSearchParams(path.split('?')[1]).get('url'), ONBOARDING_SAMPLE_URL);
+});
+
+test('스크롤 위치 → 장 번호', () => {
+  assert.equal(pageIndexFromOffset(0, 390), 0);
+  assert.equal(pageIndexFromOffset(390, 390), 1);
+  assert.equal(pageIndexFromOffset(780, 390), 2);
+  assert.equal(pageIndexFromOffset(600, 390), 2);
+  assert.equal(pageIndexFromOffset(-50, 390), 0);
+  assert.equal(pageIndexFromOffset(5000, 390), 2);
+  assert.equal(pageIndexFromOffset(100, 0), 0);
+  assert.equal(pageIndexFromOffset(Number.NaN, 390), 0);
+});

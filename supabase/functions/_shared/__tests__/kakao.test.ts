@@ -2,7 +2,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  KAKAO_CATEGORY_URL,
   KAKAO_KEYWORD_URL,
+  categorySearchUrl,
+  searchCategory,
+  toNearbySuggestion,
   KakaoError,
   geocodePlaces,
   keywordSearchUrl,
@@ -185,6 +189,52 @@ test("searchKeyword: HTTP 오류·형식 오류·네트워크 오류 → KakaoEr
       return true;
     });
   }
+});
+
+// ---- 카테고리 검색 (주변 추천) ----
+
+test("searchCategory: URL(x=경도·y=위도·radius 800·거리순·size 15), 키는 헤더에만, 타임아웃 signal", async () => {
+  const { fetch, calls } = fakeFetch([[/dapi\.kakao\.com/, () => jsonResponse({ documents: [doc({ distance: "120" })], meta: {} })]]);
+  const docs = await searchCategory("CE7", { lat: 37.544, lng: 127.056 }, { apiKey: KEY, fetch });
+  assert.equal(docs.length, 1);
+  assert.equal(calls[0].url, `${KAKAO_CATEGORY_URL}?category_group_code=CE7&x=127.056&y=37.544&radius=800&sort=distance&size=15`);
+  assert.ok(!calls[0].url.includes(KEY));
+  assert.equal((calls[0].init?.headers as Record<string, string>).Authorization, `KakaoAK ${KEY}`);
+  assert.ok(calls[0].init?.signal instanceof AbortSignal);
+  assert.match(categorySearchUrl("FD6", 1, 2, 800, 99), /category_group_code=FD6&x=2&y=1&radius=800&sort=distance&size=15$/);
+});
+
+test("searchCategory: 오류 → KakaoError(키 없음), 3초 타임아웃으로 끊김", async () => {
+  for (const h of [
+    () => jsonResponse({ message: `denied ${KEY}` }, 401),
+    () => jsonResponse({ nope: 1 }),
+    () => Promise.reject(new TypeError(`fail https://dapi.kakao.com/?k=${KEY}`)),
+  ]) {
+    await assert.rejects(searchCategory("FD6", { lat: 1, lng: 2 }, { apiKey: KEY, fetch: fakeFetch([[/kakao/, h]]).fetch }), (e: unknown) => {
+      assert.ok(e instanceof KakaoError);
+      assert.match(e.message, /카테고리/);
+      assert.ok(!e.message.includes(KEY) && !(e.detail ?? "").includes(KEY));
+      return true;
+    });
+  }
+  // AbortSignal.timeout 타이머는 이벤트 루프를 붙잡지 않으므로(unref) 테스트 동안 루프를 살려 둔다
+  const keepAlive = setTimeout(() => {}, 2000);
+  try {
+    const t0 = Date.now();
+    await assert.rejects(searchCategory("FD6", { lat: 1, lng: 2 }, { apiKey: KEY, fetch: (_u, init) => hang(init), timeoutMs: 30 }), KakaoError);
+    assert.ok(Date.now() - t0 < 1000);
+  } finally {
+    clearTimeout(keepAlive);
+  }
+});
+
+test("toNearbySuggestion: SearchResult + distance_m(정수), distance 없으면 좌표로 계산", () => {
+  assert.deepEqual(toNearbySuggestion(doc({ distance: "120.6" }), () => 999), {
+    place_name: "성수 파스타집", address: "서울 성동구 연무장길 1", category: "이탈리안", lat: 37.544, lng: 127.056, distance_m: 121,
+  });
+  assert.equal(toNearbySuggestion(doc({ distance: "" }), () => 42.4)?.distance_m, 42);
+  assert.equal(toNearbySuggestion(doc({ distance: "abc" }), () => 7)?.distance_m, 7);
+  assert.equal(toNearbySuggestion({ place_name: "좌표 없음", distance: "1" }, () => 0), null);
 });
 
 // ---- 좌표 보강 ----

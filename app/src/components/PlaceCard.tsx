@@ -6,6 +6,22 @@ import type { Place } from '@/lib/analyzeClient';
 import { fontSize, fontWeight, lineHeight, radius, size, spacing, type Colors } from '@/theme/tokens';
 import { useThemedStyles } from '@/theme/useTheme';
 
+/** 카테고리 옆 작은 배지. tone="accent" 는 다녀온 장소처럼 내 기록을 드러낼 때 (accentMuted 채움) */
+export interface PlaceBadge {
+  label: string;
+  tone?: 'neutral' | 'accent';
+  /** 화면 낭독기용 (없으면 label) */
+  a11yLabel?: string;
+}
+
+function toBadges(badge: string | PlaceBadge | ReadonlyArray<string | PlaceBadge | null> | null): PlaceBadge[] {
+  if (badge === null) return [];
+  const list = Array.isArray(badge) ? badge : [badge];
+  return list
+    .filter((b): b is string | PlaceBadge => b !== null && b !== '')
+    .map((b) => (typeof b === 'string' ? { label: b } : b));
+}
+
 /**
  * 장소 카드 (결과 화면·My Page 공용).
  * - variant="card": 단독 카드 (결과 화면)
@@ -18,15 +34,19 @@ export function PlaceCard({
   place,
   index,
   variant = 'card',
+  badge = null,
 }: {
   place: Place;
   index: number | null;
   variant?: 'card' | 'inline';
+  /** 카테고리 옆 작은 배지 (예: 내 장소의 "다녀옴"·"영상 3개에서 본 곳"). 여러 개면 순서대로 */
+  badge?: string | PlaceBadge | ReadonlyArray<string | PlaceBadge | null> | null;
 }) {
   const styles = useThemedStyles(makeStyles);
   const inline = variant === 'inline';
   const menu = place.recommended_menu;
   const name = place.place_name ?? '이름 없는 장소';
+  const badges = toBadges(badge);
 
   const body = (
     <>
@@ -46,9 +66,23 @@ export function PlaceCard({
       </View>
 
       <View style={styles.meta}>
-        {place.category ? (
-          <View style={styles.chip} accessible accessibilityLabel={`카테고리: ${place.category}`}>
-            <Text style={styles.chipText}>{place.category}</Text>
+        {place.category || badges.length > 0 ? (
+          <View style={styles.chips}>
+            {place.category ? (
+              <View style={styles.chip} accessible accessibilityLabel={`카테고리: ${place.category}`}>
+                <Text style={styles.chipText}>{place.category}</Text>
+              </View>
+            ) : null}
+            {badges.map((b) => (
+              <View
+                key={b.label}
+                style={b.tone === 'accent' ? styles.chipAccent : styles.chip}
+                accessible
+                accessibilityLabel={b.a11yLabel ?? b.label}
+              >
+                <Text style={b.tone === 'accent' ? styles.badgeTextAccent : styles.badgeText}>{b.label}</Text>
+              </View>
+            ))}
           </View>
         ) : null}
         <Text style={place.address ? styles.address : styles.empty} accessibilityLabel={`주소: ${place.address ?? '없음'}`}>
@@ -161,6 +195,14 @@ const makeStyles = (c: Colors) =>
       paddingVertical: spacing.xs,
     },
     chipText: { fontSize: fontSize.caption, fontWeight: fontWeight.medium, color: c.textSecondary },
+    badgeText: { fontSize: fontSize.caption, fontWeight: fontWeight.semibold, color: c.textPrimary },
+    chipAccent: {
+      backgroundColor: c.accentMuted,
+      borderRadius: radius.pill,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.xs,
+    },
+    badgeTextAccent: { fontSize: fontSize.caption, fontWeight: fontWeight.semibold, color: c.accentOnMuted },
     mapRow: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.xs },
     mapButton: { flex: 1 },
   });

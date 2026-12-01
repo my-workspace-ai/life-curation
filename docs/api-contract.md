@@ -190,10 +190,26 @@
 | `AUTH_REQUIRED` | 401 | 사용자 토큰이 없거나 검증 실패. RPC 401·403은 토큰 오류 코드(GoTrue `bad_jwt`·`session_not_found`·`session_expired`·`user_not_found`, PostgREST `PGRST301`~`PGRST303`)일 때만 |
 | `NOT_FOUND` | 404 | 게시물·장소가 없거나 본인 것이 아님 |
 | `LIMIT_EXCEEDED` | 409 | 게시물당 장소 20개 초과 |
-| `RATE_LIMITED` | 429 | 사용자당 `search` 시간 60회·하루 300회 초과 (`Retry-After` 헤더) |
+| `RATE_LIMITED` | 429 | 사용자당 `search`·`nearby` 합산 시간 60회·하루 300회 초과 (`Retry-After` 헤더). 한도는 요청 형식 검증 뒤, 기준 장소 조회 전에 차감하므로 404·좌표 없음 응답도 1회로 센다 |
 | `SEARCH_FAILED` | 502 | 카카오 검색 실패·시간 초과(3초) |
 | `CONFIG_MISSING` | 500 | `KAKAO_REST_API_KEY` 등 서버 설정 없음 |
 | `SERVICE_UNAVAILABLE` | 503 | auth 서버·PostgREST 장애, 게이트웨이 키 오류(`Invalid API key`), RPC 5xx·네트워크 오류. 서버 설정 문제로 앱이 로그아웃하지 않도록 401과 구분한다 |
+
+### 주변 추천 — `nearby` action (2026-12-02 추가)
+요청 `{ "action": "nearby", "placeId": "<uuid>" }` → 성공 `{ "ok": true, "center": { "place_name", "lat", "lng" }, "saved": [NearbySaved], "suggestions": [SearchResult & { "distance_m" }] }`.
+- 기준 장소는 사용자 본인의 `places` 행이어야 하고 좌표가 있어야 한다. 없거나 남의 것이면 404 `NOT_FOUND`, 좌표가 없으면 400 `BAD_REQUEST`(message에 좌표 없음).
+- `saved`: 같은 사용자가 저장한 다른 장소 중 기준점에서 1km 안에 있는 것, 가까운 순 최대 5개. 같은 게시물의 장소와 기준 장소 자신은 뺀다. `NearbySaved` = `{ "id", "post_id", "place_name", "address", "category", "lat", "lng", "distance_m" }`. 조회는 사용자 토큰으로 PostgREST를 호출하고(RLS), 위경도 사각형으로 먼저 거른 뒤 거리를 계산한다.
+- `suggestions`: 카카오 로컬 카테고리 검색(`GET https://dapi.kakao.com/v2/local/search/category.json`, `x`=경도, `y`=위도, `radius=800`, `sort=distance`)을 음식점(`FD6`)과 카페(`CE7`)로 각각 한 번 호출한다. 결과 중 이름이 기준 장소나 `saved`, 같은 게시물의 장소와 일치하는 것(좌표 보강의 이름 정규화 기준)은 빼고, 음식점과 카페를 번갈아 섞어 가까운 순으로 최대 6개를 돌려준다. 형식은 `SearchResult`에 `distance_m`(정수, 카카오 `distance`)를 더한 것이다.
+- 카카오 호출 하나가 실패하면 나머지 결과만으로 응답한다. 둘 다 실패하거나 `KAKAO_REST_API_KEY`가 없으면 `saved`만 채우고 `suggestions`는 빈 배열로 200을 돌려준다(장애 시에도 저장한 근처 장소는 보이게, `nearby`는 `CONFIG_MISSING`을 쓰지 않는다). 시간 상한은 카카오 호출 각 3초.
+- 섞는 방식: 음식점과 카페를 각각 거리순으로 세운 뒤 순번마다 하나씩 번갈아 놓는다(같은 순번이면 가까운 쪽 먼저). 그래서 전체 목록이 엄격한 거리순은 아니다.
+- 사각형 조회는 최대 1,000행까지 읽고, 같은 게시물 장소 이름은 거리와 관계없이 따로 조회해 제외한다.
+- 호출 한도는 `search`와 같은 사용자당 시간 60회·하루 300회를 함께 쓴다(`nearby` 1회 = 1회).
+- 추천 장소를 담을 때 앱은 기존 `add`를 쓴다(게시물은 지금 보고 있는 게시물, `origin = 'user'`).
+
+### 가 봤어요 + 한 줄 기록 (2026-12-02 추가, 마이그레이션 `20261202120000_place_visits.sql`)
+- `places`에 `visited_at timestamptz`(null = 아직 안 감), `visit_note text`(null 허용, 앞뒤 공백 뺀 1~200자) 추가.
+- 앱은 함수를 거치지 않고 supabase-js로 `rpc/set_place_visit(p_place_id uuid, p_visited boolean, p_note text)`를 부른다. security definer, `set search_path = ''`, 소유자 = `auth.uid()` 검증(아니면 예외 `NOT_FOUND`, errcode `P0002`), `p_note`는 앞뒤 공백 문자(탭·줄바꿈·CR·유니코드 공백 포함)를 지운 뒤 빈 문자열이면 null, 200자(코드 포인트) 초과면 예외 `BAD_REQUEST`(errcode `22023`). `p_visited = true`면 `visited_at`을 기존 값이 있으면 유지, 없으면 `now()`로 두고 `visit_note`를 p_note로 바꾼다. `false`면 `visited_at`·`visit_note`를 모두 null로. `updated_at = now()`. 반환은 바뀐 `public.places` 행. `authenticated`에게만 실행 권한.
+- My Page·상세 조회의 `places` select에 `visited_at`, `visit_note`를 더한다. 마이그레이션 전 서버에서는 기존 대체 조회(`selectPostsWithFallback`)가 컬럼 없음(42703)을 처리한다.
 
 ### DB (마이그레이션 `20261202110000_place_editing.sql`)
 - `places`에 `origin text not null default 'ai' check (origin in ('ai', 'user'))`, `updated_at timestamptz not null default now()` 추가. 함수로 추가·수정한 장소는 `origin = 'user'`.

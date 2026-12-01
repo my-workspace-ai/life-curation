@@ -159,6 +159,12 @@ export const motion = {
   enterOffset: 12,
   /** 사라질 때 줄어드는 비율 */
   exitScale: 0.94,
+  /** 삭제한 카드가 오른쪽으로 날아가는 시간 (ms) */
+  flyAwayMs: 320,
+  /** 날아가는 거리 (화면 너비 대비 배수) */
+  flyAwayDistance: 1.1,
+  /** 날아가며 기우는 각도 (deg) */
+  flyAwayRotateDeg: 8,
   /** 수정 직후 카드 강조가 사라지는 시간 (ms) */
   highlightMs: 900,
   /** 남은 카드가 자리를 옮길 때의 스프링 (살짝 감속, 튕김 없음) */
@@ -180,3 +186,91 @@ export const lineHeight = {
 
 export const tokens = { palettes, getColors, spacing, size, radius, fontSize, fontWeight, lineHeight, skeletonWidth, timing, motion };
 export default tokens;
+
+/** 내 장소 상단 묶음 카드 줄 (components/CollectionRow.tsx) */
+export const collectionCard = {
+  /** 카드 너비. 다음 카드가 살짝 보여 가로로 넘길 수 있음을 알린다 */
+  width: 168,
+  /** 카드 최소 높이 */
+  minHeight: 84,
+} as const;
+
+/** 고정폭 글꼴 (설정 탭의 딥링크 주소처럼 그대로 옮겨 적는 글자). 플랫폼별로 Platform.select 로 고른다 */
+export const monoFontFamily = {
+  ios: 'Menlo',
+  android: 'monospace',
+} as const;
+
+/** 짧은 확인 표시 시간 (ms). 예: "복사했어요" */
+export const feedbackTiming = {
+  copiedMs: 2000,
+} as const;
+
+/**
+ * 책갈피 표시 (components/Bookmark.tsx). 색은 accent(새로 저장·다녀옴) / accentMuted(이미 저장)를 쓴다.
+ * - visit: 게시물 상세의 다녀온 장소 카드 오른쪽 위
+ * - save: 분석 결과 요약 카드 오른쪽 위 (저장 순간)
+ */
+export const bookmark = {
+  visit: { width: 14, height: 22, notch: 5 },
+  save: { width: 18, height: 28, notch: 6 },
+} as const;
+
+/**
+ * 와우 모먼트 모션 (저장 순간·가 봤어요). 0.5초 안에 끝낸다.
+ * iOS '동작 줄이기'를 켜면 Reanimated 기본값(ReduceMotion.System)으로 애니메이션을 건너뛰고 끝 상태만 보인다.
+ */
+export const momentMotion = {
+  /** 책갈피가 위에서 꽂히는 시간 (ms) */
+  dropMs: 360,
+  /** 꽂히기 전 위로 떠 있는 거리 (pt) */
+  dropOffset: 28,
+  /** 이미 저장한 게시물: 제자리에서 옅게 나타나는 시간 (ms) */
+  fadeMs: 220,
+  /** "기억해 둘게요" 문구가 책갈피 뒤에 나타나기까지 (ms) */
+  phraseDelayMs: 200,
+  /** 다녀옴 책갈피가 접히듯 내려오는 시간 (ms). 앞 60% 동안 살짝 길게 내려왔다가 제자리로 */
+  foldMs: 300,
+  /** 접힐 때 살짝 더 내려오는 비율 */
+  foldOvershoot: 1.15,
+  /** 결과 장소 카드가 차례로 떠오르는 간격 (ms) */
+  staggerMs: 70,
+  /** 간격을 더하는 최대 카드 수 (그 뒤 카드는 같이 나타난다) */
+  staggerMax: 5,
+} as const;
+
+/** 한 줄 기록 입력칸 최소 높이 */
+export const visitNoteInput = {
+  minHeight: 44,
+} as const;
+
+/**
+ * 첫 실행 안내 (app/onboarding.tsx). 그림은 이미지 없이 면과 책갈피로 그린다.
+ * 등장 모션은 iOS '동작 줄이기'를 켜면 건너뛰고 끝 상태만 보인다.
+ */
+export const onboarding = {
+  /** 그림 영역 높이 */
+  illustrationHeight: 200,
+  /** 피드 카드(세로 영상) 크기. 가운데 카드만 크게 */
+  feedCard: { width: 64, height: 112 },
+  feedCardFocus: { width: 88, height: 152 },
+  /** 공유 시트 그림의 손잡이 */
+  sheetHandle: { width: 40, height: 4 },
+  /** 공유 시트 그림의 앱 아이콘 지름 */
+  shareIcon: 44,
+  /** 장소 카드 그림 너비 */
+  placeCardWidth: 240,
+  /** 장소 카드 그림의 썸네일 크기 (9:16에 가까운 세로형) */
+  placeThumb: { width: 54, height: 72 },
+  /** 그림 속 책갈피 */
+  ribbon: { width: 16, height: 26, notch: 6 },
+  /** 진행 점 지름 / 현재 장 점 너비 */
+  dot: 8,
+  dotActiveWidth: 20,
+  /** 등장 시간 (ms), 아래에서 올라오는 거리 (pt), 요소 사이 지연 (ms) */
+  revealMs: 280,
+  revealOffset: 16,
+  revealStaggerMs: 90,
+  /** 책갈피가 위에서 꽂히는 거리 (pt) */
+  ribbonDrop: 20,
+} as const;

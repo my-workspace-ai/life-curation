@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { categoryOptions, filterPosts, isFiltering, regionOf, regionOptions } from '../postFilter.ts';
+import { categoryOptions, filterPosts, isFiltering, isVisited, regionOf, regionOptions, visitOptions } from '../postFilter.ts';
 import type { SavedPlace, SavedPost } from '../myPosts.ts';
 
 const place = (name: string, address: string | null, category: string | null): SavedPlace => ({
@@ -107,4 +107,67 @@ test('isFiltering', () => {
   assert.equal(isFiltering({ category: '카페' }), true);
   assert.equal(isFiltering({ region: '서울 송파구' }), true);
   assert.equal(isFiltering({ query: 'a' }), true);
+});
+
+const visited = (p: SavedPlace, visitedAt = '2026-12-01T10:00:00Z'): SavedPlace => ({ ...p, visitedAt });
+
+const visitPosts = [
+  post('v1', '성수 카페 둘', [
+    visited(place('카페 갔음', '서울 성동구 1', '카페')),
+    place('식당 안감', '서울 성동구 2', '한식'),
+  ]),
+  post('v2', '부산', [visited(place('횟집 갔음', '부산 해운대구 1', '회'))]),
+  post('v3', '송파', [place('카페 안감', '서울 송파구 1', '카페')]),
+  post('v4', '장소 없음', []),
+];
+
+test('isVisited: visitedAt 이 있을 때만', () => {
+  assert.equal(isVisited({ visitedAt: '2026-12-01T10:00:00Z' }), true);
+  assert.equal(isVisited({ visitedAt: null }), false);
+  assert.equal(isVisited({ visitedAt: '' }), false);
+  assert.equal(isVisited({}), false);
+});
+
+test('filterPosts: 상태 — 조건에 맞는 장소가 하나라도 있으면 보인다, 장소 0곳은 빠진다', () => {
+  assert.deepEqual(filterPosts(visitPosts, { visit: 'visited' }).map((p) => p.id), ['v1', 'v2']);
+  assert.deepEqual(filterPosts(visitPosts, { visit: 'unvisited' }).map((p) => p.id), ['v1', 'v3']);
+  assert.deepEqual(filterPosts(visitPosts, { visit: null }).map((p) => p.id), ['v1', 'v2', 'v3', 'v4']);
+});
+
+test('filterPosts: 상태도 카테고리·지역과 같은 장소 하나가 함께 만족해야 한다', () => {
+  // v1 은 카페를 다녀왔고 한식은 안 갔다 → "아직 안 간 카페"에는 들지 않는다
+  assert.deepEqual(filterPosts(visitPosts, { visit: 'unvisited', category: '카페' }).map((p) => p.id), ['v3']);
+  assert.deepEqual(filterPosts(visitPosts, { visit: 'visited', category: '카페' }).map((p) => p.id), ['v1']);
+  assert.deepEqual(filterPosts(visitPosts, { visit: 'visited', region: '서울 성동구' }).map((p) => p.id), ['v1']);
+  assert.deepEqual(filterPosts(visitPosts, { visit: 'visited', region: '서울 송파구' }).map((p) => p.id), []);
+  assert.deepEqual(
+    filterPosts(visitPosts, { visit: 'unvisited', region: '서울 성동구', category: '한식' }).map((p) => p.id),
+    ['v1'],
+  );
+});
+
+test('filterPosts: 상태와 검색어는 따로 적용된다', () => {
+  assert.deepEqual(filterPosts(visitPosts, { visit: 'visited', query: '부산' }).map((p) => p.id), ['v2']);
+  assert.deepEqual(filterPosts(visitPosts, { visit: 'unvisited', query: '부산' }).map((p) => p.id), []);
+});
+
+test('visitOptions: 상태별 게시물 수, 장소가 없으면 빈 배열', () => {
+  assert.deepEqual(
+    visitOptions(visitPosts).map((o) => [o.value, o.label, o.count]),
+    [
+      ['unvisited', '아직 안 간 곳', 2],
+      ['visited', '가 본 곳', 2],
+    ],
+  );
+  assert.deepEqual(visitOptions([]), []);
+  assert.deepEqual(visitOptions([post('x', '', [])]), []);
+  assert.deepEqual(
+    visitOptions([post('x', '', [place('A', null, null)])]).map((o) => o.count),
+    [1, 0],
+  );
+});
+
+test('isFiltering: 상태만 걸어도 필터 중', () => {
+  assert.equal(isFiltering({ visit: 'visited' }), true);
+  assert.equal(isFiltering({ visit: null }), false);
 });

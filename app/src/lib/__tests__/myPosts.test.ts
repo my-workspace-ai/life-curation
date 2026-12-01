@@ -5,6 +5,7 @@ import {
   isMissingColumnError,
   POSTS_SELECT,
   POSTS_SELECT_LEGACY,
+  POSTS_SELECT_NO_VISITS,
   selectPostsWithFallback,
   thumbnailPublicUrl,
   toSavedPost,
@@ -200,4 +201,70 @@ test('selectPostsWithFallback: 컬럼이 없을 때만 기존 컬럼으로 다�
   const used3: string[] = [];
   await selectPostsWithFallback(async (select) => (used3.push(select), { data: [], error: null }));
   assert.deepEqual(used3, [POSTS_SELECT]);
+});
+
+test('select 문: 새 문만 visited_at·visit_note 포함, 중간 문은 origin·updated_at 까지', () => {
+  for (const col of ['visited_at', 'visit_note']) {
+    assert.ok(POSTS_SELECT.includes(col), col);
+    assert.ok(!POSTS_SELECT_NO_VISITS.includes(col), col);
+    assert.ok(!POSTS_SELECT_LEGACY.includes(col), col);
+  }
+  assert.ok(POSTS_SELECT_NO_VISITS.includes('origin'));
+  assert.ok(POSTS_SELECT_NO_VISITS.includes('updated_at'));
+});
+
+test('selectPostsWithFallback: 가 봤어요 컬럼만 없으면 그 컬럼만 빼고 다시 조회', async () => {
+  const used: string[] = [];
+  const r = await selectPostsWithFallback(async (select) => {
+    used.push(select);
+    return select === POSTS_SELECT
+      ? { data: null, error: { code: '42703', message: 'column places_1.visited_at does not exist' } }
+      : { data: [{ id: 'x' }], error: null };
+  });
+  assert.deepEqual(used, [POSTS_SELECT, POSTS_SELECT_NO_VISITS]);
+  assert.equal(r.error, null);
+});
+
+test('selectPostsWithFallback: 컬럼 이름 없는 42703 이 두 번이면 기존 컬럼까지 내려간다', async () => {
+  const used: string[] = [];
+  const r = await selectPostsWithFallback(async (select) => {
+    used.push(select);
+    return select === POSTS_SELECT_LEGACY ? { data: [], error: null } : { data: null, error: { code: '42703', message: 'undefined column' } };
+  });
+  assert.deepEqual(used, [POSTS_SELECT, POSTS_SELECT_NO_VISITS, POSTS_SELECT_LEGACY]);
+  assert.equal(r.error, null);
+
+  // 중간 조회가 다른 이유로 실패하면 그 결과를 그대로 돌려준다
+  const used2: string[] = [];
+  const r2 = await selectPostsWithFallback(async (select) => {
+    used2.push(select);
+    return select === POSTS_SELECT
+      ? { data: null, error: { code: '42703', message: 'column places_1.visit_note does not exist' } }
+      : { data: null, error: { code: '42501', message: 'permission denied' } };
+  });
+  assert.deepEqual(used2, [POSTS_SELECT, POSTS_SELECT_NO_VISITS]);
+  assert.equal(r2.error?.code, '42501');
+});
+
+test('isMissingColumnError: visited_at·visit_note 없음 메시지도', () => {
+  assert.equal(isMissingColumnError({ message: 'column places_1.visit_note does not exist' }), true);
+  assert.equal(isMissingColumnError({ message: "Could not find the 'visited_at' column" }), true);
+});
+
+test('toSavedPost: 장소 visitedAt·visitNote (없거나 빈 기록이면 null)', () => {
+  const p = toSavedPost(
+    row({
+      places: [
+        place(0, 'A', { id: 'pl-1', visited_at: '2026-12-02T00:00:00Z', visit_note: '라떼가 진했어요' }),
+        place(1, 'B', { id: 'pl-2', visited_at: '2026-12-02T00:00:00Z', visit_note: '   ' }),
+        place(2, 'C'),
+      ],
+    }),
+    BASE,
+  )!;
+  assert.equal(p.places[0].visitedAt, '2026-12-02T00:00:00Z');
+  assert.equal(p.places[0].visitNote, '라떼가 진했어요');
+  assert.equal(p.places[1].visitNote, null);
+  assert.equal(p.places[2].visitedAt, null);
+  assert.equal(p.places[2].visitNote, null);
 });

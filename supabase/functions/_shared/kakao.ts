@@ -58,33 +58,83 @@ export function keywordSearchUrl(query: string, size: number): string {
 }
 
 /** 키워드 검색 → documents 배열 (원본). 네트워크 오류·타임아웃·비 2xx·형식 오류는 KakaoError */
-export async function searchKeyword(query: string, opts: KakaoSearchOptions): Promise<unknown[]> {
+export function searchKeyword(query: string, opts: KakaoSearchOptions): Promise<unknown[]> {
+  return kakaoDocuments(keywordSearchUrl(query, opts.size ?? SEARCH_RESULTS_MAX), "카카오 검색", opts);
+}
+
+/** 카카오 로컬 GET → documents 배열. 키는 Authorization 헤더에만 싣는다 */
+async function kakaoDocuments(url: string, what: string, opts: KakaoSearchOptions): Promise<unknown[]> {
   const secrets = [opts.apiKey];
   const timeout = AbortSignal.timeout(opts.timeoutMs ?? KAKAO_SEARCH_TIMEOUT_MS);
   const signal = opts.signal ? AbortSignal.any([timeout, opts.signal]) : timeout;
   let res: Response;
   try {
-    res = await opts.fetch(keywordSearchUrl(query, opts.size ?? SEARCH_RESULTS_MAX), {
+    res = await opts.fetch(url, {
       method: "GET",
       headers: { Authorization: `KakaoAK ${opts.apiKey}`, Accept: "application/json" },
       signal,
     });
   } catch (e) {
-    throw new KakaoError(`카카오 검색 호출 실패 (${errorName(e)})`, safeDetail(e, secrets));
+    throw new KakaoError(`${what} 호출 실패 (${errorName(e)})`, safeDetail(e, secrets));
   }
   if (!res.ok) {
     const text = await res.text().catch(() => "");
-    throw new KakaoError(`카카오 검색 HTTP ${res.status}`, redact(text, secrets));
+    throw new KakaoError(`${what} HTTP ${res.status}`, redact(text, secrets));
   }
   let body: unknown;
   try {
     body = await res.json();
   } catch (e) {
-    throw new KakaoError("카카오 검색 응답 JSON 파싱 실패", safeDetail(e, secrets));
+    throw new KakaoError(`${what} 응답 JSON 파싱 실패`, safeDetail(e, secrets));
   }
   const docs = (body as { documents?: unknown } | null)?.documents;
-  if (!Array.isArray(docs)) throw new KakaoError("카카오 검색 응답에 documents 배열이 없음");
+  if (!Array.isArray(docs)) throw new KakaoError(`${what} 응답에 documents 배열이 없음`);
   return docs;
+}
+
+// ---------------------------------------------------------------- 카테고리 검색 (주변 추천)
+
+export const KAKAO_CATEGORY_URL = "https://dapi.kakao.com/v2/local/search/category.json";
+/** 음식점·카페 (카카오 category_group_code) */
+export type KakaoCategoryCode = "FD6" | "CE7";
+/** 주변 추천 카테고리 검색 반경 (m, 계약) */
+export const NEARBY_KAKAO_RADIUS_M = 800;
+
+/** 계약 nearby suggestions 항목: SearchResult + 카카오 distance(m, 정수) */
+export interface NearbySuggestion extends SearchResult {
+  distance_m: number;
+}
+
+/** 카테고리 검색 요청 URL (x=경도, y=위도, 거리순). 키는 헤더로만 */
+export function categorySearchUrl(code: KakaoCategoryCode, lat: number, lng: number, radiusM = NEARBY_KAKAO_RADIUS_M, size = KAKAO_SIZE_MAX): string {
+  const n = Math.max(1, Math.min(KAKAO_SIZE_MAX, Math.floor(size)));
+  const params = new URLSearchParams({
+    category_group_code: code,
+    x: String(lng),
+    y: String(lat),
+    radius: String(Math.round(radiusM)),
+    sort: "distance",
+    size: String(n),
+  });
+  return `${KAKAO_CATEGORY_URL}?${params}`;
+}
+
+/** 카테고리 검색 → documents 배열 (원본, 거리순). 실패는 KakaoError (기본 타임아웃 3초) */
+export function searchCategory(code: KakaoCategoryCode, center: { lat: number; lng: number }, opts: KakaoSearchOptions): Promise<unknown[]> {
+  return kakaoDocuments(categorySearchUrl(code, center.lat, center.lng, NEARBY_KAKAO_RADIUS_M, opts.size ?? KAKAO_SIZE_MAX), "카카오 카테고리 검색", opts);
+}
+
+/**
+ * 카테고리 검색 document → NearbySuggestion. distance(문자열 m)가 없거나 숫자가 아니면
+ * fallbackDistance(좌표로 계산한 값)를 쓴다. 이름·좌표가 없으면 null.
+ */
+export function toNearbySuggestion(doc: unknown, fallbackDistance: (lat: number, lng: number) => number): NearbySuggestion | null {
+  const r = toSearchResult(doc);
+  if (!r) return null;
+  const raw = (doc as Record<string, unknown>).distance;
+  const n = typeof raw === "number" ? raw : typeof raw === "string" && raw.trim() !== "" ? Number(raw) : NaN;
+  const distance = Number.isFinite(n) && n >= 0 ? n : fallbackDistance(r.lat, r.lng);
+  return { ...r, distance_m: Math.round(distance) };
 }
 
 function nonEmpty(v: unknown): string | null {
