@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { Message } from '@/components/Message';
 import { useSession } from '@/lib/auth';
-import { USAGE_DAYS, USERS_PAGE, loadAdminDashboard, useIsSuperAdmin, type AdminDashboard } from '@/lib/admin';
+import { USAGE_DAYS, USERS_PAGE, loadAdminDashboard, setUserRole, useIsSuperAdmin, type AdminDashboard } from '@/lib/admin';
 import {
   COST_RATES,
   PLAN_PRICES_KRW,
@@ -15,7 +15,7 @@ import {
   parsePercentInput,
   simulateRevenue,
 } from '@/lib/adminCost';
-import { formatMonthDay, summarizeUsage, type AdminUser, type DailyUsage } from '@/lib/adminData';
+import { ROLE_LABEL, formatMonthDay, nextRole, summarizeUsage, type AdminUser, type DailyUsage } from '@/lib/adminData';
 import { fontSize, fontWeight, lineHeight, radius, spacing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
@@ -50,10 +50,10 @@ export default function AdminPage() {
       </View>
     );
   }
-  return <Dashboard />;
+  return <Dashboard myUserId={session?.user.id ?? null} />;
 }
 
-function Dashboard() {
+function Dashboard({ myUserId }: { myUserId: string | null }) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const [tab, setTab] = useState<Tab>('users');
@@ -113,7 +113,7 @@ function Dashboard() {
           </View>
         )
       ) : tab === 'users' ? (
-        <UsersTab data={data} />
+        <UsersTab data={data} myUserId={myUserId} onChanged={load} />
       ) : tab === 'usage' ? (
         <UsageTab data={data} />
       ) : (
@@ -165,9 +165,37 @@ function Card({ title, tag, children }: { title?: string; tag?: string; children
 
 // ---------------------------------------------------------------- 회원
 
-function UsersTab({ data }: { data: AdminDashboard }) {
+function UsersTab({ data, myUserId, onChanged }: { data: AdminDashboard; myUserId: string | null; onChanged: () => Promise<void> }) {
   const styles = useThemedStyles(makeStyles);
   const o = data.overview;
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  // 일반 ↔ VIP 전환. VIP는 가격 정책 도입 뒤 최고 등급 플랜을 결제 없이 쓴다 (DB my_plan() = premium)
+  const onPressUser = (u: AdminUser) => {
+    const to = nextRole(u, myUserId);
+    if (!to || busyId) return;
+    const name = u.nickname ?? '이 회원';
+    const title = to === 'vip' ? `${name}님을 VIP로 지정할까요?` : `${name}님의 VIP를 해제할까요?`;
+    const body =
+      to === 'vip'
+        ? '가격 정책이 도입되면 최고 등급 플랜을 결제 없이 쓸 수 있어요.'
+        : '일반 회원으로 돌아가요. 유료 플랜이 생기면 결제가 필요해요.';
+    Alert.alert(title, body, [
+      { text: '취소', style: 'cancel' },
+      {
+        text: to === 'vip' ? 'VIP 지정' : 'VIP 해제',
+        style: to === 'vip' ? 'default' : 'destructive',
+        onPress: async () => {
+          setBusyId(u.userId);
+          const r = await setUserRole(u.userId, to);
+          if (r.ok) await onChanged();
+          else Alert.alert('역할을 바꾸지 못했어요', r.message);
+          setBusyId(null);
+        },
+      },
+    ]);
+  };
+
   return (
     <>
       <View style={styles.kpis}>
@@ -176,36 +204,50 @@ function UsersTab({ data }: { data: AdminDashboard }) {
         <Kpi value={`+${formatInt(o?.newUsers7d ?? 0)}`} label="7일 가입" />
       </View>
       <Card>
-        {data.users.length === 0 ? <Text style={styles.note}>회원이 없어요.</Text> : data.users.map((u) => <UserRow key={u.userId} user={u} />)}
+        {data.users.length === 0 ? <Text style={styles.note}>회원이 없어요.</Text> : data.users.map((u) => (
+            <UserRow key={u.userId} user={u} editable={nextRole(u, myUserId) !== null} busy={busyId === u.userId} onPress={() => onPressUser(u)} />
+          ))}
       </Card>
       <Text style={styles.note}>
-        마지막 로그인 순 · 최대 {USERS_PAGE}명 · 저장 게시물 {formatInt(o?.totalPosts ?? 0)}개 · 장소 {formatInt(o?.totalPlaces ?? 0)}곳
+        회원을 누르면 VIP를 지정하거나 해제해요 · 마지막 로그인 순 · 최대 {USERS_PAGE}명 · 저장 게시물 {formatInt(o?.totalPosts ?? 0)}개 · 장소 {formatInt(o?.totalPlaces ?? 0)}곳
       </Text>
     </>
   );
 }
 
-function UserRow({ user }: { user: AdminUser }) {
+function UserRow({ user, editable, busy, onPress }: { user: AdminUser; editable: boolean; busy: boolean; onPress: () => void }) {
   const styles = useThemedStyles(makeStyles);
+  const { colors } = useTheme();
   const joined = formatMonthDay(user.createdAt);
   const seen = formatMonthDay(user.lastSignInAt);
   return (
-    <View style={styles.row}>
+    <Pressable
+      accessibilityRole={editable ? 'button' : undefined}
+      accessibilityLabel={`${user.nickname ?? '이름 없음'}, ${ROLE_LABEL[user.role]}`}
+      accessibilityHint={editable ? (user.role === 'vip' ? 'VIP를 해제합니다' : 'VIP로 지정합니다') : undefined}
+      disabled={!editable || busy}
+      onPress={onPress}
+      style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+    >
       <View style={styles.rowMain}>
         <View style={styles.inline}>
           <Text style={styles.rowTitle} numberOfLines={1}>
             {user.nickname ?? '이름 없음'}
           </Text>
-          {user.isSuperAdmin ? <Text style={styles.tag}>super_admin</Text> : null}
+          {user.role !== 'user' ? <Text style={styles.tag}>{ROLE_LABEL[user.role]}</Text> : null}
         </View>
         <Text style={styles.rowSub} numberOfLines={1}>
           {[user.emailMasked, joined ? `${joined} 가입` : null, seen ? `${seen} 로그인` : null].filter(Boolean).join(' · ')}
         </Text>
       </View>
-      <Text style={styles.rowValue}>
-        저장 {formatInt(user.postCount)} · 분석 {formatInt(user.analyses30d)}
-      </Text>
-    </View>
+      {busy ? (
+        <ActivityIndicator color={colors.accent} accessibilityLabel="역할 바꾸는 중" />
+      ) : (
+        <Text style={styles.rowValue}>
+          저장 {formatInt(user.postCount)} · 분석 {formatInt(user.analyses30d)}
+        </Text>
+      )}
+    </Pressable>
   );
 }
 
@@ -389,6 +431,7 @@ const makeStyles = (c: Colors) =>
       borderBottomWidth: StyleSheet.hairlineWidth,
       borderBottomColor: c.border,
     },
+    pressed: { opacity: 0.6 },
     rowMain: { flex: 1, gap: 2 },
     inline: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, flexShrink: 1 },
     rowTitle: { fontSize: fontSize.body, color: c.textPrimary, flexShrink: 1 },

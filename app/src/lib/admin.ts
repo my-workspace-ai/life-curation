@@ -9,6 +9,7 @@ import type { Session } from '@supabase/supabase-js';
 import type { MonthUsage } from './adminCost';
 import {
   adminErrorMessage,
+  roleChangeErrorMessage,
   toAdminUsers,
   toDailyUsage,
   toMonthUsage,
@@ -42,6 +43,17 @@ export function useIsSuperAdmin(session: Session | null | undefined): boolean | 
   if (!supabase || session === null) return false;
   if (session === undefined) return undefined;
   return state?.userId === userId ? state.value : undefined;
+}
+
+/** 회원 역할을 user ↔ vip 로 바꾼다 (DB 함수가 최고 관리자·대상 제한을 검사) */
+export async function setUserRole(userId: string, role: 'user' | 'vip'): Promise<{ ok: true } | { ok: false; message: string }> {
+  if (!supabase) return { ok: false, message: '앱 설정(Supabase 주소·키)이 비어 있어요.' };
+  const { error } = await supabase.rpc('admin_set_user_role', { p_user_id: userId, p_role: role });
+  if (error) {
+    console.log(`[admin] set role error code=${error.code} message=${error.message}`);
+    return { ok: false, message: roleChangeErrorMessage(error) };
+  }
+  return { ok: true };
 }
 
 export interface AdminDashboard {

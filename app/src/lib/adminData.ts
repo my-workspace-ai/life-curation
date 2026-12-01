@@ -4,10 +4,20 @@
  */
 import type { MonthUsage } from './adminCost.ts';
 
+/** user < vip(결제 없이 최고 플랜) < super_admin. 앱에서 바꿀 수 있는 건 user ↔ vip 뿐이다 */
+export type UserRole = 'user' | 'vip' | 'super_admin';
+
+export const ROLE_LABEL: Record<UserRole, string> = { user: '일반', vip: 'VIP', super_admin: '최고 관리자' };
+
+export function toRole(v: unknown): UserRole {
+  return v === 'vip' || v === 'super_admin' ? v : 'user';
+}
+
 export interface AdminUser {
   userId: string;
   nickname: string | null;
   emailMasked: string | null;
+  role: UserRole;
   isSuperAdmin: boolean;
   createdAt: string | null;
   lastSignInAt: string | null;
@@ -64,6 +74,7 @@ export function toAdminUsers(data: unknown): AdminUser[] {
       userId: r.user_id as string,
       nickname: str(r.nickname),
       emailMasked: str(r.email_masked),
+      role: toRole(r.role),
       isSuperAdmin: r.role === 'super_admin',
       createdAt: str(r.created_at),
       lastSignInAt: str(r.last_sign_in_at),
@@ -150,6 +161,20 @@ export function summarizeUsage(days: DailyUsage[]): UsageSummary {
 export function formatMonthDay(v: string | null): string | null {
   const m = v?.match(/^\d{4}-(\d{2})-(\d{2})/);
   return m ? `${m[1]}/${m[2]}` : null;
+}
+
+/** 앱에서 바꿀 수 있는 다음 역할 (user ↔ vip). 최고 관리자·본인은 null */
+export function nextRole(user: AdminUser, myUserId: string | null): 'user' | 'vip' | null {
+  if (user.role === 'super_admin' || user.userId === myUserId) return null;
+  return user.role === 'vip' ? 'user' : 'vip';
+}
+
+/** 역할 변경(admin_set_user_role) 오류 → 화면 문구 */
+export function roleChangeErrorMessage(e: { code?: string; message?: string } | null | undefined): string {
+  if (e?.code === 'P0002') return '회원을 찾지 못했어요. 목록을 새로고침해 주세요.';
+  if (e?.code === '22023') return '앱에서는 일반·VIP만 지정할 수 있어요.';
+  if (e?.code === '42501') return '이 회원의 역할은 바꿀 수 없어요 (본인·최고 관리자는 SQL Editor에서 바꿔요).';
+  return adminErrorMessage(e);
 }
 
 /** 관리자 RPC 오류 → 화면 문구. 42501 = 최고 관리자 아님 */

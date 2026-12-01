@@ -12,7 +12,19 @@ import {
   parsePercentInput,
   simulateRevenue,
 } from '../adminCost.ts';
-import { adminErrorMessage, formatMonthDay, num, summarizeUsage, toAdminUsers, toDailyUsage, toMonthUsage, toOverview } from '../adminData.ts';
+import {
+  adminErrorMessage,
+  formatMonthDay,
+  nextRole,
+  num,
+  roleChangeErrorMessage,
+  summarizeUsage,
+  toAdminUsers,
+  toDailyUsage,
+  toMonthUsage,
+  toOverview,
+  toRole,
+} from '../adminData.ts';
 
 const month = {
   monthStart: '2026-12-01',
@@ -116,4 +128,33 @@ test('오류 문구: 권한 없음·미배포 구분', () => {
   assert.match(adminErrorMessage({ code: '42501', message: 'forbidden' }), /최고 관리자/);
   assert.match(adminErrorMessage({ code: 'PGRST202', message: 'x' }), /배포/);
   assert.equal(adminErrorMessage({ message: 'boom' }), 'boom');
+});
+
+test('역할: 알 수 없는 값은 일반, VIP·최고 관리자 구분', () => {
+  assert.equal(toRole('vip'), 'vip');
+  assert.equal(toRole('super_admin'), 'super_admin');
+  assert.equal(toRole('owner'), 'user');
+  assert.equal(toRole(null), 'user');
+  const [vip] = toAdminUsers([{ user_id: 'u2', role: 'vip' }]);
+  assert.equal(vip.role, 'vip');
+  assert.equal(vip.isSuperAdmin, false);
+});
+
+test('앱에서 바꿀 수 있는 역할: 일반 ↔ VIP만, 본인·최고 관리자는 없음', () => {
+  const [user, vip, admin] = toAdminUsers([
+    { user_id: 'a', role: 'user' },
+    { user_id: 'b', role: 'vip' },
+    { user_id: 'c', role: 'super_admin' },
+  ]);
+  assert.equal(nextRole(user, 'me'), 'vip');
+  assert.equal(nextRole(vip, 'me'), 'user');
+  assert.equal(nextRole(admin, 'me'), null);
+  assert.equal(nextRole(user, 'a'), null);
+});
+
+test('역할 변경 오류 문구', () => {
+  assert.match(roleChangeErrorMessage({ code: 'P0002' }), /찾지 못했어요/);
+  assert.match(roleChangeErrorMessage({ code: '22023' }), /일반·VIP/);
+  assert.match(roleChangeErrorMessage({ code: '42501' }), /SQL Editor/);
+  assert.equal(roleChangeErrorMessage({ message: 'boom' }), 'boom');
 });
