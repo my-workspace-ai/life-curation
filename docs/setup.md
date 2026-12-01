@@ -104,7 +104,7 @@ supabase db push        # supabase/migrations/20261201000000_posts_places.sql �
 ### (4) 함수 재배포 + 앱 재빌드
 ```bash
 supabase functions deploy analyze --no-verify-jwt
-cd app && npm install      # 새 네이티브 모듈 → expo-modules-jsi Swift 수정 다시 적용 (CLAUDE.md "로컬 빌드 주의")
+cd app && npm install      # 새 네이티브 모듈 추가. patch-package가 Swift 패치를 자동 적용 (끝에 "Applying patches..." 확인)
 npx expo run:ios --device <UDID> --configuration Release
 ```
 
