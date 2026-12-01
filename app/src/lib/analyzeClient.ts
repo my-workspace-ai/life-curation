@@ -9,7 +9,8 @@ export type AnalyzeErrorCode =
   | 'UNSUPPORTED_URL'
   | 'CAPTION_FETCH_FAILED'
   | 'LLM_FAILED'
-  | 'BAD_REQUEST';
+  | 'BAD_REQUEST'
+  | 'RATE_LIMITED'; // 429, 호출 한도 초과 (message에 언제 다시 할 수 있는지 들어 있음)
 
 export interface AnalyzeRequest {
   url: string;
@@ -79,7 +80,18 @@ export interface AnalyzeFailure {
   ok: false;
   platform: Platform | null;
   error: { code: AnalyzeErrorCode; message: string };
+  /** 앱이 채움: 429 응답의 Retry-After(초). 숫자가 아니거나 없으면 undefined */
+  retryAfterSeconds?: number;
 }
+
+/** Retry-After 헤더(초) → 숫자. HTTP-date 형식 등은 무시 */
+export function parseRetryAfter(v: string | null | undefined): number | undefined {
+  if (!v || !/^\s*\d+\s*$/.test(v)) return undefined;
+  return Number(v.trim());
+}
+
+/** 이보다 오래 기다려야 하는 한도(일일·전체)는 "다시 시도" 버튼을 숨긴다 */
+export const RETRY_AFTER_RETRYABLE_MAX_SECONDS = 3600;
 
 export type AnalyzeResponse = AnalyzeSuccess | AnalyzeFailure;
 
@@ -214,7 +226,9 @@ export async function analyze(url: string): Promise<AnalyzeOutcome> {
       // JSON 이 아님 (게이트웨이 HTML 등) → 아래에서 처리
     }
     if (isAnalyzeResponse(json)) {
-      return json.ok ? normalizeSuccess(json) : json;
+      if (json.ok) return normalizeSuccess(json);
+      const retryAfterSeconds = json.error.code === 'RATE_LIMITED' ? parseRetryAfter(res.headers.get('retry-after')) : undefined;
+      return retryAfterSeconds === undefined ? json : { ...json, retryAfterSeconds };
     }
 
     if (res.status === 401 || res.status === 403) {
@@ -255,6 +269,7 @@ const ERROR_TITLE: Record<FailureCode, string> = {
   BAD_REQUEST: '링크를 보내지 못했어요',
   CAPTION_FETCH_FAILED: '영상 캡션을 가져오지 못했어요',
   LLM_FAILED: '캡션을 분석하지 못했어요',
+  RATE_LIMITED: '잠시 후 다시 시도해 주세요',
   CONFIG_MISSING: '앱 설정(Supabase 주소·키)이 비어 있어요',
   UNAUTHORIZED: '앱 설정(Supabase 키)을 확인하세요',
   TIMEOUT: '분석 시간이 너무 오래 걸렸어요',
@@ -281,10 +296,13 @@ export function describeFailure(failure: AnalyzeFailure | ClientFailure): {
   retryable: boolean;
 } {
   const code = failure.error.code;
+  const retryAfter = 'retryAfterSeconds' in failure ? failure.retryAfterSeconds : undefined;
+  // RATE_LIMITED: 시간 한도(1시간 이내)는 다시 시도 가능, 일일·전체 한도(더 김)는 오늘은 소용없음
+  const longWait = code === 'RATE_LIMITED' && retryAfter !== undefined && retryAfter > RETRY_AFTER_RETRYABLE_MAX_SECONDS;
   return {
     title: ERROR_TITLE[code] ?? '분석하지 못했어요',
     message: failure.error.message,
     code,
-    retryable: isRetryable(code),
+    retryable: isRetryable(code) && !longWait,
   };
 }

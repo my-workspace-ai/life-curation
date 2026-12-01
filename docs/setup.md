@@ -46,7 +46,14 @@ brew install supabase/tap/supabase
 # 저장소 루트에서
 bash scripts/setup-backend.sh
 ```
-스크립트가 로그인 → 프로젝트 연결 → API 키 저장(화면에 안 보임) → `analyze` 배포 → `app/.env` 작성 → 동작 확인까지 한다.
+스크립트가 로그인 → 프로젝트 연결 → API 키 저장(화면에 안 보임) → DB 마이그레이션 적용(캐시·호출 제한 테이블) → `analyze` 배포 → `app/.env` 작성 → 동작 확인까지 한다.
+
+이미 세팅을 끝냈다면 새 마이그레이션이 생길 때마다 저장소 루트에서 아래 두 줄만 실행한다 (순서 지키기):
+```bash
+supabase secrets set ANALYZE_IP_SALT=$(openssl rand -hex 32)   # 처음 한 번만: 호출 제한용 IP 해시 키
+supabase db push                                   # supabase/migrations/ 적용 (처음 한 번은 DB 비밀번호를 물을 수 있음)
+supabase functions deploy analyze --no-verify-jwt
+```
 Project ref와 publishable 키 위치는 스크립트가 안내한다. **secret / service_role 키는 앱에 넣지 않는다.**
 
 ## 5. 내 폰에서 앱 실행
@@ -102,4 +109,9 @@ GitHub 저장소 → Settings → Secrets and variables → Actions 에 추가:
 정식 출시 때 Supabase Pro($25/월~)로 올리면 일시정지가 없어지고 백업이 생긴다.
 
 ## 베타 전에 꼭 할 것
-`analyze`는 인증 없는 공개 주소라, 앱에서 주소와 키를 꺼내면 누구나 호출해 Claude·YouTube 사용량을 소모시킬 수 있다. 베타 배포 전에 호출 제한 또는 로그인을 붙인다 (결정 로그 미결정 사항).
+`analyze`는 인증 없는 공개 주소라, 앱에서 주소와 키를 꺼내면 누구나 호출해 Claude·YouTube·HikerAPI 사용량을 소모시킬 수 있다.
+- **적용됨 (로그인 없이):** 같은 게시물 결과 캐시(30일) + 호출 제한(IP당 시간 10·하루 30, 서비스 전체 하루 150). 마이그레이션 적용 후 동작한다 (4단계).
+  전체 한도 150회/일 = 최악의 경우 월 약 4,500회 외부 분석. Claude Haiku 5.5($0.10/$0.50 per MTok, 호출당 약 $0.0006)로는 월 $3 안팎이고,
+  나머지 예산은 HikerAPI(Instagram 몫, 요금제에 따라 다름)에 남긴다. 지인 베타 사용량이 늘면 `ANALYZE_LIMIT_GLOBAL_DAY`로 올린다.
+- 알려진 한계(전체 한도가 실패 요청도 셈, 공유 링크 캐시 중복, 동시 요청 미병합 등)는 `supabase/functions/analyze/README.md` "알려진 한계".
+- **남은 일:** IP 헤더는 위조될 수 있고 여러 IP를 쓰는 공격은 전체 한도로만 막힌다 (그때는 정상 사용자도 그날 막힘). 로그인 방식이 정해지면 사용자 단위 한도로 바꾼다 (결정 로그 미결정 사항).
