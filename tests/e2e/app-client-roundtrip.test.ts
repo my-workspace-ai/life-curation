@@ -56,6 +56,9 @@ test("요청 형식: POST {SUPABASE_URL}/functions/v1/analyze + Content-Type·Au
     assert.equal(typeof out.caption, "string");
     assert.equal(out.places.length, 1);
     assert.equal(out.places[0].place_name, "성수 파스타집");
+    // 서버가 만든 지도 링크가 앱 검증(허용 호스트)을 통과
+    assert.match(out.places[0].naver_map_url ?? "", /^https:\/\/map\.naver\.com\/p\/search\//);
+    assert.match(out.places[0].kakao_map_url ?? "", /^https:\/\/map\.kakao\.com\/link\/search\//);
   }
 });
 

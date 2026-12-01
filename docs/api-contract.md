@@ -31,7 +31,9 @@
       "recommended_menu": ["string"],
       "mood": "string | null",
       "lat": "number | null",
-      "lng": "number | null"
+      "lng": "number | null",
+      "naver_map_url": "string",
+      "kakao_map_url": "string"
     }
   ],
   "result": { "...": "deprecated — places[0] (아래 참고)" }
@@ -42,6 +44,12 @@
   - `lat`/`lng`: 게시물 **위치 태그**(현재 Instagram만)의 이름이 `place_name`과 맞는 장소 하나에만 채운다. 그 밖에는 둘 다 `null` (둘 중 하나만 채우지 않음).
   - 이름 맞춤: 공백·대소문자·문장부호를 무시하고 같으면 최우선, 아니면 한쪽이 다른 쪽을 포함(짧은 쪽 2자 이상). 동점이면 먼저 나온 장소. 맞는 장소가 없으면 장소가 하나뿐이어도 붙이지 않는다.
   - 맞은 장소의 `address`는 위치 태그 주소로 바꾼다. 태그에 주소가 없고 도시만 있으면 캡션 주소가 없을 때만 도시를 쓴다.
+- `naver_map_url` / `kakao_map_url`: 백엔드가 만드는 지도 **웹** 링크 (외부 API 호출 없음, 항상 채움). iOS는 지도 앱이 있으면 앱으로, 없으면 브라우저로 연다.
+  - 검색어 = `place_name` + `address`의 앞 두 덩어리(시·구 수준, `place_name`에 이미 있는 덩어리는 뺌). 예: `해운대 암소갈비집 부산 해운대구`.
+  - 좌표 없음: 네이버 `https://map.naver.com/p/search/{검색어}`, 카카오 `https://map.kakao.com/link/search/{검색어}`.
+  - 좌표 있음: 네이버 `https://map.naver.com/p/search/{검색어}?c={lng},{lat},17,0,0,0,dh` (검색 + 좌표 중심), 카카오 `https://map.kakao.com/link/map/{place_name},{lat},{lng}` (좌표에 핀, 이름의 쉼표는 공백으로).
+  - 경로 조각은 `encodeURIComponent`, 좌표는 소수 6자리까지.
+  - 앱은 `https` + 각 호스트(`map.naver.com`, `map.kakao.com`)일 때만 버튼을 보여 준다. 링크가 없는 응답(구버전 서버)은 버튼을 숨긴다.
 - `result` (**deprecated**, 2026-12-01 places 도입): 구버전 앱 호환용. `places[0]`의 `place_name·address·category·recommended_menu·mood`(좌표 없음), 장소가 없으면 모든 필드 `null`·메뉴 `[]`. 설치된 앱이 모두 `places`를 읽는 버전으로 바뀌면 제거한다.
 - 앱은 `places`가 없고 `result`만 있는 응답(구버전 서버)도 `result`를 1개짜리 `places`로 바꿔 처리한다.
 

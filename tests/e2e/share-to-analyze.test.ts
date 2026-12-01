@@ -185,8 +185,10 @@ for (const c of SHARE_CASES) {
     assert.ok(Array.isArray(r.body.result.recommended_menu));
     assert.ok(Array.isArray(r.body.places));
     assert.equal(r.body.places.length, 1);
-    assert.deepEqual(Object.keys(r.body.places[0]).sort(), ["address", "category", "lat", "lng", "mood", "place_name", "recommended_menu"]);
+    assert.deepEqual(Object.keys(r.body.places[0]).sort(), ["address", "category", "kakao_map_url", "lat", "lng", "mood", "naver_map_url", "place_name", "recommended_menu"]);
     assert.equal(r.body.places[0].place_name, r.body.result.place_name);
+    assert.match(r.body.places[0].naver_map_url, /^https:\/\/map\.naver\.com\/p\/search\//);
+    assert.match(r.body.places[0].kakao_map_url, /^https:\/\/map\.kakao\.com\/link\/(search|map)\//);
     // 외부 호출: 캡션 수집 1회 + Claude 1회, 고정 호스트만
     assert.equal(r.calls.length, 2, JSON.stringify(r.calls.map((x) => x.url)));
     assert.ok(r.calls[0].url.includes(c.collectorUrlIncludes), r.calls[0].url);
@@ -414,7 +416,8 @@ for (const c of CLAUDE_OUTPUTS) {
     assert.equal(r.status, 200, r.raw);
     assert.deepEqual(r.body.result, c.expect);
     // places: 이름이 있으면 1개 (result와 같은 값 + 좌표 null), 없으면 빈 배열
-    assert.deepEqual(r.body.places, c.expect.place_name === null ? [] : [{ ...c.expect, lat: null, lng: null }]);
+    const places = r.body.places.map(({ naver_map_url: _n, kakao_map_url: _k, ...rest }: Record<string, unknown>) => rest);
+    assert.deepEqual(places, c.expect.place_name === null ? [] : [{ ...c.expect, lat: null, lng: null }]);
   });
 }
 
@@ -444,6 +447,8 @@ test("Instagram 위치 태그 이름이 장소명과 같으면 그 장소에 태
       mood: "데이트",
       lat: 37.54,
       lng: 127.05,
+      naver_map_url: `https://map.naver.com/p/search/${encodeURIComponent("성수 파스타집 서울 성동구")}?c=127.05,37.54,17,0,0,0,dh`,
+      kakao_map_url: `https://map.kakao.com/link/map/${encodeURIComponent("성수 파스타집")},37.54,127.05`,
     },
   ]);
   assert.equal(r.body.result.address, "서울 성동구 연무장길 12");

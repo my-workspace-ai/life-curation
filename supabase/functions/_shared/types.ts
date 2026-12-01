@@ -24,10 +24,16 @@ export interface PlaceResult {
   mood: string | null;
 }
 
-/** 응답 places[] 의 한 항목. PlaceResult + 좌표 (Instagram 위치 태그와 이름이 맞을 때만 채움) */
-export interface Place extends PlaceResult {
+/** PlaceResult + 좌표 (Instagram 위치 태그와 이름이 맞을 때만 채움) */
+export interface LocatedPlace extends PlaceResult {
   lat: number | null;
   lng: number | null;
+}
+
+/** 응답 places[] 의 한 항목: 좌표 + 지도 링크 (_shared/maps.ts) */
+export interface Place extends LocatedPlace {
+  naver_map_url: string;
+  kakao_map_url: string;
 }
 
 /** 게시물에 달린 위치 태그 (현재 Instagram만 제공) */

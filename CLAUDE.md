@@ -19,8 +19,9 @@
 ## 현재 상태 (2026-12-01)
 - POC 실기기 검증 완료 (iOS 실기기, 2026-12-01). YouTube 쇼츠·Instagram 릴스 공유 → 결과 카드까지 동작. 테스트 138개 통과.
 - Supabase 프로젝트 `txxxapjwlakspgzydgtl` (Free, 서울). secrets: `ANTHROPIC_API_KEY`, `YOUTUBE_API_KEY`, `HIKERAPI_KEY`.
-- **디벨롭 진행 중** (사용자 합의 순서): ① 여러 장소 추출 ✅ → ② 지도 연동 → ③ 결과 화면 개선(썸네일) → ④ 저장 + My Page(로그인 방식 결정 후).
-  - ① `analyze` 응답에 `places[]`(0~10개, 좌표 `lat`/`lng` 포함). `result`는 구버전 앱 호환용 deprecated(`places[0]`). Instagram 위치 태그는 이름이 맞는 장소에만 주소·좌표 적용. 결과 화면은 장소별 카드. 테스트 161개 통과.
+- **디벨롭 진행 중** (사용자 합의 순서): ① 여러 장소 추출 ✅ → ② 지도 연동 ✅ → ③ 결과 화면 개선(썸네일) → ④ 저장 + My Page(로그인 방식 결정 후).
+  - ① `analyze` 응답에 `places[]`(0~10개, 좌표 `lat`/`lng` 포함). `result`는 구버전 앱 호환용 deprecated(`places[0]`). Instagram 위치 태그는 이름이 맞는 장소에만 주소·좌표 적용. 결과 화면은 장소별 카드.
+  - ② 장소마다 `naver_map_url`·`kakao_map_url`(웹 링크, 백엔드 `_shared/maps.ts`에서 조립, 유료 API 없음). 좌표 있으면 카카오 핀·네이버 좌표 중심. 결과 카드에 "네이버 지도"·"카카오맵" 버튼. 테스트 169개 통과.
   - 백엔드 미배포 상태면 실기기 앱은 구버전 서버(`result`만)도 1개짜리 `places`로 처리한다.
 
 ### POC 실기기 검증 결과 (2026-12-01)
@@ -123,7 +124,7 @@ places (
 │   ├── config.toml               ← [functions.analyze] verify_jwt = false
 │   └── functions/
 │       ├── analyze/              ← index.ts(진입점), handler.ts, README.md
-│       └── _shared/              ← platform, claude, places, types, collectors/{youtube,tiktok,instagram} (+ __tests__)
+│       └── _shared/              ← platform, claude, places, maps, types, collectors/{youtube,tiktok,instagram} (+ __tests__)
 └── tests/e2e/                    ← 공유 문구 → extractUrl → handleAnalyze 통합 테스트
 ```
 

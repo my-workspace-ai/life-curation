@@ -7,6 +7,7 @@ import { fetchTiktokCaption } from "../_shared/collectors/tiktok.ts";
 import { fetchInstagramPost } from "../_shared/collectors/instagram.ts";
 import { extractPlaces } from "../_shared/claude.ts";
 import { attachLocation } from "../_shared/places.ts";
+import { withMapLinks } from "../_shared/maps.ts";
 import { AnalyzeError, ERROR_STATUS, charLength, safeDetail, truncate } from "../_shared/types.ts";
 import type { CollectedPost, ErrorCode, FetchLike, Place, Platform, PlaceResult } from "../_shared/types.ts";
 
@@ -137,8 +138,8 @@ export async function handleAnalyze(req: Request, deps: AnalyzeDeps): Promise<Re
     if (e instanceof AnalyzeError) return fail("LLM_FAILED", e.message, e.detail);
     return fail("LLM_FAILED", "Claude 처리 중 오류", safeDetail(e, [deps.anthropicApiKey]));
   }
-  // 5. 위치 태그(Instagram) → 이름이 맞는 장소에 주소·좌표
-  const places = attachLocation(extracted, post.location);
+  // 5. 위치 태그(Instagram) → 이름이 맞는 장소에 주소·좌표, 6. 장소마다 지도 링크
+  const places = withMapLinks(attachLocation(extracted, post.location));
   log(`[analyze] places=${JSON.stringify(places)}`);
 
   return json(

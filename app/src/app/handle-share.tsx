@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, AppState, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, AppState, Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useIncomingShare } from 'expo-sharing';
 
@@ -211,6 +211,32 @@ function PlaceCard({ place }: { place: Place }) {
           <Text style={styles.fieldEmpty}>-</Text>
         )}
       </View>
+
+      <MapButtons place={place} />
+    </View>
+  );
+}
+
+/** 네이버·카카오 지도 웹 링크. 지도 앱이 있으면 iOS가 앱으로 연다 */
+function MapButtons({ place }: { place: Place }) {
+  const styles = useThemedStyles(makeStyles);
+  const links = [
+    { label: '네이버 지도', url: place.naver_map_url },
+    { label: '카카오맵', url: place.kakao_map_url },
+  ].filter((l): l is { label: string; url: string } => l.url !== null);
+  if (links.length === 0) return null;
+
+  const open = (url: string) => {
+    Linking.openURL(url).catch((e) => console.log(`[handle-share] map open failed: ${String(e)}`));
+  };
+
+  return (
+    <View style={styles.mapRow}>
+      {links.map((l) => (
+        <View key={l.label} style={styles.mapButton}>
+          <Button label={l.label} variant="secondary" onPress={() => open(l.url)} />
+        </View>
+      ))}
     </View>
   );
 }
@@ -325,6 +351,8 @@ const makeStyles = (c: Colors) =>
     },
     chipText: { fontSize: fontSize.body, color: c.textPrimary },
     list: { gap: spacing.lg },
+    mapRow: { flexDirection: 'row', gap: spacing.sm },
+    mapButton: { flex: 1 },
     summaryRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
     summaryText: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.textSecondary },
     captionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },

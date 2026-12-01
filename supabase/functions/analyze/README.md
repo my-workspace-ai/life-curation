@@ -11,6 +11,7 @@ _shared/platform.ts      URL → youtube/tiktok/instagram + 정규화
 _shared/collectors/      youtube.ts(Data API) · tiktok.ts(oEmbed) · instagram.ts(HikerAPI)
 _shared/claude.ts        Messages API 호출 + JSON 파싱·정규화 → PlaceResult[] (모델 상수 CLAUDE_MODEL, 상한 MAX_PLACES)
 _shared/places.ts        위치 태그(Instagram) → 이름이 맞는 장소에 주소·좌표 (attachLocation)
+_shared/maps.ts          장소 → 네이버·카카오 지도 웹 링크 (withMapLinks, 외부 호출 없음)
 _shared/__tests__/       node:test 단위 테스트 (가짜 fetch)
 ```
 
@@ -91,7 +92,7 @@ curl -i -X POST "$SUPABASE_URL/functions/v1/analyze" \
 ```
 [analyze] platform=tiktok url=https://www.tiktok.com/@user/video/...
 [analyze] caption="성수 숨은 파스타집 🍝 #성수맛집 ..." length=123        ← 앞 300자 + 전체 길이
-[analyze] places=[{"place_name":"...","address":null,"category":"양식","recommended_menu":["..."],"mood":"...","lat":null,"lng":null}]
+[analyze] places=[{"place_name":"...","address":null,"category":"양식","recommended_menu":["..."],"mood":"...","lat":null,"lng":null,"naver_map_url":"https://map.naver.com/p/search/...","kakao_map_url":"https://map.kakao.com/link/search/..."}]
 [analyze] error=CAPTION_FETCH_FAILED message=TikTok oEmbed HTTP 400 detail="..."   ← detail은 로그에만
 [analyze] platform=null url="https://naver.me/..."                       ← 지원하지 않는 URL (JSON 문자열)
 ```
@@ -118,4 +119,6 @@ node --experimental-strip-types --no-warnings --test tests/e2e/*.test.ts 'supaba
   - 실패 메시지: 크레딧 부족(402) → "Instagram 수집 API 크레딧 부족", 404 → "Instagram 게시물을 찾을 수 없음 (비공개/삭제)",
     그 밖의 HTTP 오류 → `Instagram 수집 API HTTP <status>`. 응답 본문은 로그 `detail`에만 남는다.
   - 약관 회색지대라 실서비스 전 재판단 (CLAUDE.md 미결정 사항).
+- 지도 링크(`naver_map_url`, `kakao_map_url`)는 URL 조립만 한다 (유료 지도 API 미사용). 검색어는 "장소명 + 주소 앞 두 덩어리".
+  좌표가 있으면 카카오는 `link/map/이름,위도,경도` 핀, 네이버는 검색에 `?c=경도,위도,17,0,0,0,dh`로 중심만 맞춘다. 규칙은 계약 문서 참고.
 - TikTok oEmbed는 Embed 지원 종료 예고가 있어 응답 형식이 바뀔 수 있음 → `collectors/tiktok.ts`만 교체.

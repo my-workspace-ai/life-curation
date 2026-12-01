@@ -67,6 +67,8 @@ test("TikTok 성공: 계약 형식 + 로그 형식", async () => {
         mood: "데이트",
         lat: null,
         lng: null,
+        naver_map_url: "https://map.naver.com/p/search/%EC%84%B1%EC%88%98%20%ED%8C%8C%EC%8A%A4%ED%83%80%EC%A7%91",
+        kakao_map_url: "https://map.kakao.com/link/search/%EC%84%B1%EC%88%98%20%ED%8C%8C%EC%8A%A4%ED%83%80%EC%A7%91",
       },
     ],
     result: {
@@ -232,4 +234,7 @@ test("Instagram 위치 태그: 이름이 맞는 장소에 태그 주소·좌표"
     ["부산 해운대구 중동2로10번길 32-10", 35.163, 129.163],
   ]);
   assert.match(body.caption, /위치 태그: 해운대암소갈비집/);
+  // 좌표 있는 장소: 카카오 핀 / 좌표 없는 장소: 검색
+  assert.equal(body.places[1].kakao_map_url, `https://map.kakao.com/link/map/${encodeURIComponent("해운대 암소갈비집")},35.163,129.163`);
+  assert.equal(body.places[0].kakao_map_url, `https://map.kakao.com/link/search/${encodeURIComponent("기장 카페 부산")}`);
 });

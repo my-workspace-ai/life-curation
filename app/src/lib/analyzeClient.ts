@@ -23,10 +23,32 @@ export interface PlaceResult {
   mood: string | null;
 }
 
-/** places[] 의 한 항목. 좌표는 Instagram 위치 태그와 이름이 맞을 때만 */
+/**
+ * places[] 의 한 항목. 좌표는 Instagram 위치 태그와 이름이 맞을 때만.
+ * 지도 링크는 서버가 항상 주지만, 구버전 서버이거나 허용 호스트가 아니면 null (버튼 숨김).
+ */
 export interface Place extends PlaceResult {
   lat: number | null;
   lng: number | null;
+  naver_map_url: string | null;
+  kakao_map_url: string | null;
+}
+
+/** 지도 버튼으로 열어도 되는 호스트 (서버 응답이 이상해도 엉뚱한 곳을 열지 않게) */
+const MAP_HOSTS: Record<'naver_map_url' | 'kakao_map_url', string> = {
+  naver_map_url: 'map.naver.com',
+  kakao_map_url: 'map.kakao.com',
+};
+
+/** https 이고 지정 호스트일 때만 그대로, 아니면 null */
+export function safeMapUrl(v: unknown, host: string): string | null {
+  if (typeof v !== 'string') return null;
+  try {
+    const u = new URL(v);
+    return u.protocol === 'https:' && u.hostname === host && !u.username && !u.password && !u.port ? v : null;
+  } catch {
+    return null;
+  }
 }
 
 export interface AnalyzeSuccess {
@@ -105,7 +127,17 @@ function toPlace(raw: unknown): Place | null {
   let lat = num(raw.lat);
   let lng = num(raw.lng);
   if (lat === null || lng === null) lat = lng = null;
-  return { place_name, address: str(raw.address), category: str(raw.category), recommended_menu: menu, mood: str(raw.mood), lat, lng };
+  return {
+    place_name,
+    address: str(raw.address),
+    category: str(raw.category),
+    recommended_menu: menu,
+    mood: str(raw.mood),
+    lat,
+    lng,
+    naver_map_url: safeMapUrl(raw.naver_map_url, MAP_HOSTS.naver_map_url),
+    kakao_map_url: safeMapUrl(raw.kakao_map_url, MAP_HOSTS.kakao_map_url),
+  };
 }
 
 /**

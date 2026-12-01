@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { describeFailure, isRetryable, placesOf, TIMEOUT_MS, type FailureCode } from '../analyzeClient.ts';
+import { describeFailure, isRetryable, placesOf, safeMapUrl, TIMEOUT_MS, type FailureCode } from '../analyzeClient.ts';
 
 test('타임아웃은 45초 (백엔드 Claude 20초 + 캡션 수집 10초 + 여유)', () => {
   assert.equal(TIMEOUT_MS, 45_000);
@@ -43,7 +43,7 @@ test('placesOf: places 배열 그대로 (좌표 포함)', () => {
 });
 
 test('placesOf: 구버전 서버 응답(result만) → 1개, place_name null 이면 0개', () => {
-  assert.deepEqual(placesOf({ result: R }), [{ ...R, lat: null, lng: null }]);
+  assert.deepEqual(placesOf({ result: R }), [{ ...R, lat: null, lng: null, naver_map_url: null, kakao_map_url: null }]);
   assert.deepEqual(placesOf({ result: { ...R, place_name: null } }), []);
   assert.deepEqual(placesOf({}), []);
 });
@@ -53,5 +53,33 @@ test('placesOf: places 가 있으면 result 는 무시, 형식이 어긋난 항�
     places: [null, 'x', { place_name: '' }, { place_name: 'C', address: 3, recommended_menu: ['a', 1, ''], lat: 1, lng: 'x' }],
     result: R,
   });
-  assert.deepEqual(places, [{ place_name: 'C', address: null, category: null, recommended_menu: ['a'], mood: null, lat: null, lng: null }]);
+  assert.deepEqual(places, [
+    { place_name: 'C', address: null, category: null, recommended_menu: ['a'], mood: null, lat: null, lng: null, naver_map_url: null, kakao_map_url: null },
+  ]);
+});
+
+test('placesOf: 지도 링크는 허용 호스트 https 만 통과', () => {
+  const [p] = placesOf({
+    places: [{ ...R, naver_map_url: 'https://map.naver.com/p/search/A', kakao_map_url: 'https://evil.example/link/search/A' }],
+  });
+  assert.equal(p.naver_map_url, 'https://map.naver.com/p/search/A');
+  assert.equal(p.kakao_map_url, null);
+});
+
+test('safeMapUrl: 스킴·호스트·계정정보·포트 검사', () => {
+  const host = 'map.kakao.com';
+  assert.equal(safeMapUrl('https://map.kakao.com/link/map/A,1,2', host), 'https://map.kakao.com/link/map/A,1,2');
+  for (const bad of [
+    'http://map.kakao.com/link/search/A',
+    'javascript:alert(1)',
+    'https://map.kakao.com.evil.example/',
+    'https://user@map.kakao.com/',
+    'https://map.kakao.com:8443/',
+    'kakaomap://search?q=A',
+    'not a url',
+    3,
+    null,
+  ]) {
+    assert.equal(safeMapUrl(bad, host), null, String(bad));
+  }
 });
