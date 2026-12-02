@@ -189,3 +189,25 @@ export function isFiltering(filter: PostFilter): boolean {
     (filter.visit ?? null) !== null
   );
 }
+
+/**
+ * 게시물 안에서 필터에 걸린 장소의 순서 (접힌 카드에서도 보이게 할 장소).
+ * 칩 조건(카테고리·지역·상태)은 한 장소가 함께 만족해야 하고, 검색어는 장소 이름·주소에 들어 있어야 한다 (캡션만 맞으면 걸린 장소 없음).
+ * 필터가 없으면 빈 배열.
+ */
+export function matchedPlaceIndices(post: Pick<SavedPost, 'places'>, filter: PostFilter): number[] {
+  if (!isFiltering(filter)) return [];
+  const q = normalize(filter.query ?? '');
+  const category = filter.category ?? null;
+  const region = filter.region ?? null;
+  const visit = filter.visit ?? null;
+  const out: number[] = [];
+  post.places.forEach((p, i) => {
+    if (category !== null && categoryOf(p.category) !== category) return;
+    if (region !== null && regionOf(p.address) !== region) return;
+    if (!matchesVisit(p, visit)) return;
+    if (q !== '' && !normalize(p.place_name ?? '').includes(q) && !normalize(p.address ?? '').includes(q)) return;
+    out.push(i);
+  });
+  return out;
+}

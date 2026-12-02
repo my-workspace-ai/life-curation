@@ -11,7 +11,7 @@ import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
 import { Caption } from '@/components/Caption';
 import { Message } from '@/components/Message';
-import { PlaceCard } from '@/components/PlaceCard';
+import { PlaceGroup } from '@/components/PlaceGroup';
 import { PlatformBadge } from '@/components/PlatformBadge';
 import { Thumbnail } from '@/components/Thumbnail';
 import { analyze, describeFailure, PLATFORM_LABEL, TIMEOUT_MS, type AnalyzeOutcome, type AnalyzeSuccess } from '@/lib/analyzeClient';
@@ -19,6 +19,7 @@ import { authDeps } from '@/lib/auth';
 import { rememberAnalyzedLink } from '@/lib/clipboardLink';
 import { analyzeWithAuth } from '@/lib/analyzeWithAuth';
 import { LINK_SOURCE, shortLinkLabel } from '@/lib/analyzeDeepLink';
+import { OPEN_ALL_MAX } from '@/lib/placeList';
 import { extractUrlFromPayloads } from '@/lib/extractUrl';
 import { withNetworkRetry } from '@/lib/networkRetry';
 import { saveNoticeOf, type SaveNotice } from '@/lib/saveNotice';
@@ -304,11 +305,13 @@ function SaveNoticeRow({ notice }: { notice: SaveNotice }) {
   );
 }
 
-/** 요약 카드(장소 수·썸네일·플랫폼·저장 상태·캡션) + 장소 카드들 */
+/**
+ * 요약 카드(장소 수·썸네일·플랫폼·저장 상태·캡션) + 찾은 장소 카드.
+ * 장소는 내 장소와 같은 장소 행(PlaceGroup)으로 한 줄씩 보이고, 눌러서 주소·메뉴·지도를 펼친다. 2곳 이하면 처음부터 펼쳐 둔다.
+ */
 function ResultList({ data, notice }: { data: AnalyzeSuccess; notice: SaveNotice | null }) {
   const styles = useThemedStyles(makeStyles);
   const { places } = data;
-  const numbered = places.length > 1;
 
   return (
     <View style={styles.list}>
@@ -316,11 +319,12 @@ function ResultList({ data, notice }: { data: AnalyzeSuccess; notice: SaveNotice
       {places.length === 0 ? (
         <Message title="캡션에서 장소를 찾지 못했어요" body="가게 이름이 캡션이 아닌 영상·사진 속에만 있으면 찾지 못할 수 있어요." />
       ) : (
-        places.map((p, i) => (
-          <Animated.View key={`${i}-${p.place_name}`} entering={staggeredEntering(i)}>
-            <PlaceCard place={p} index={numbered ? i + 1 : null} />
-          </Animated.View>
-        ))
+        <Card style={styles.placesCard}>
+          <Text style={styles.placesTitle} accessibilityRole="header">
+            찾은 장소 {places.length}곳
+          </Text>
+          <PlaceGroup places={places} initiallyOpen={places.length <= OPEN_ALL_MAX} itemEntering={staggeredEntering} />
+        </Card>
       )}
       <AddPlaceAction postId={data.saved?.postId ?? null} empty={places.length === 0} canLogin={notice?.kind === 'login'} />
     </View>
@@ -408,6 +412,8 @@ const makeStyles = (c: Colors) =>
   StyleSheet.create({
     flex: { flex: 1, backgroundColor: c.background },
     container: { padding: spacing.xl, gap: spacing.lg },
+    placesCard: { padding: spacing.lg, gap: spacing.md },
+    placesTitle: { fontSize: fontSize.bodyLarge, fontWeight: fontWeight.bold, color: c.textPrimary },
     muted: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textSecondary },
     list: { gap: spacing.lg },
     loadingHeader: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },

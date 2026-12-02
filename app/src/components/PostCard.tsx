@@ -1,0 +1,133 @@
+import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+
+import { Button } from '@/components/Button';
+import type { PlaceBadgeInput } from '@/components/PlaceCard';
+import { PlaceGroup, type PlaceGroupCollapse } from '@/components/PlaceGroup';
+import { Thumbnail } from '@/components/Thumbnail';
+import { PLATFORM_LABEL } from '@/lib/analyzeClient';
+import { formatSavedDate, type SavedPlace, type SavedPost } from '@/lib/myPosts';
+import { captionTitle, postSummaryParts } from '@/lib/placeList';
+import { fontSize, fontWeight, lineHeight, postCard, radius, size, spacing, type Colors } from '@/theme/tokens';
+import { useThemedStyles } from '@/theme/useTheme';
+
+/**
+ * 내 장소 목록의 게시물 카드 (1단) + 장소 묶음 (2단).
+ * - 머리: 작은 썸네일 · "플랫폼 · 저장일" · 제목(캡션 첫 줄) · 요약(장소 수 · 대표 지역 · 다녀온 수). 누르면 게시물 상세
+ * - 장소 묶음: 장소마다 한 줄. 많으면 앞 2곳 + "외 N곳 더 보기" (PlaceGroup)
+ * - 바닥: 원본 영상 · 삭제 (글자 버튼)
+ * 머리만 눌리게 둔다. 카드 전체를 누를 수 있게 하면 안의 장소 행·삭제 버튼이 화면 낭독기에서 묶여 버린다.
+ */
+export function PostCard({
+  post,
+  collapse,
+  badgesFor,
+  onOpen,
+  onAddPlace,
+  onDelete,
+}: {
+  post: SavedPost;
+  collapse: PlaceGroupCollapse;
+  badgesFor: (place: SavedPlace, index: number) => PlaceBadgeInput;
+  onOpen: () => void;
+  onAddPlace: () => void;
+  onDelete: () => void;
+}) {
+  const styles = useThemedStyles(makeStyles);
+  const platformLabel = PLATFORM_LABEL[post.platform] ?? post.platform;
+  const date = formatSavedDate(post.createdAt);
+  const title = captionTitle(post.caption) ?? `${platformLabel} 게시물`;
+  const summary = postSummaryParts(post).join(' · ');
+  const meta = date ? `${platformLabel} · ${date} 저장` : platformLabel;
+
+  const openSource = () => {
+    if (!post.sourceUrl) return;
+    Linking.openURL(post.sourceUrl).catch((e) => console.log(`[my] source open failed: ${String(e)}`));
+  };
+
+  return (
+    <View style={styles.card}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${title}, ${meta}, ${summary}`}
+        accessibilityHint="게시물을 열어 장소를 수정하거나 추가하고, 가 봤어요를 남겨요"
+        onPress={onOpen}
+        style={({ pressed }) => [styles.header, pressed && styles.pressed]}
+      >
+        <Thumbnail uri={post.thumbnailUrl} label={`${platformLabel} 게시물 썸네일`} small />
+        <View style={styles.headerText}>
+          <Text style={styles.meta} numberOfLines={1}>
+            {meta}
+          </Text>
+          <Text style={styles.title} numberOfLines={postCard.titleLines}>
+            {title}
+          </Text>
+          <Text style={styles.summary} numberOfLines={1}>
+            {summary}
+          </Text>
+        </View>
+        <Text style={styles.chevron} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+          ›
+        </Text>
+      </Pressable>
+
+      {post.places.length === 0 ? (
+        <View style={styles.emptyPlaces}>
+          <Text style={styles.muted}>이 게시물에서 장소를 찾지 못했어요. 가게 이름으로 검색해서 직접 추가해 보세요.</Text>
+          <Button label="장소 추가" onPress={onAddPlace} accessibilityLabel={`${title} 게시물에 장소 추가`} />
+        </View>
+      ) : (
+        <PlaceGroup places={post.places} collapse={collapse} badgesFor={badgesFor} />
+      )}
+
+      <View style={styles.footer}>
+        {post.sourceUrl ? (
+          <Pressable
+            accessibilityRole="link"
+            accessibilityLabel={`${platformLabel} 원본 영상 열기`}
+            onPress={openSource}
+            hitSlop={spacing.xs}
+            style={({ pressed }) => [styles.textButton, pressed && styles.pressed]}
+          >
+            <Text style={styles.sourceText}>원본 영상</Text>
+          </Pressable>
+        ) : null}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`${title} 게시물 삭제`}
+          onPress={onDelete}
+          hitSlop={spacing.xs}
+          style={({ pressed }) => [styles.textButton, pressed && styles.pressed]}
+        >
+          <Text style={styles.deleteText}>삭제</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+const makeStyles = (c: Colors) =>
+  StyleSheet.create({
+    card: {
+      backgroundColor: c.surface,
+      borderRadius: radius.lg,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: c.border,
+      paddingTop: spacing.lg,
+      paddingHorizontal: spacing.lg,
+      paddingBottom: spacing.xs,
+      gap: spacing.md,
+    },
+    header: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+    pressed: { opacity: 0.6 },
+    headerText: { flex: 1, gap: spacing.xs },
+    meta: { fontSize: fontSize.caption, color: c.textTertiary },
+    title: { fontSize: fontSize.bodyLarge, lineHeight: lineHeight.body, fontWeight: fontWeight.bold, color: c.textPrimary },
+    summary: { fontSize: fontSize.caption, fontWeight: fontWeight.semibold, color: c.textSecondary },
+    chevron: { fontSize: fontSize.title, color: c.textTertiary },
+    muted: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textSecondary },
+    emptyPlaces: { gap: spacing.md, backgroundColor: c.surfaceMuted, borderRadius: radius.md, padding: spacing.lg },
+    footer: { flexDirection: 'row', justifyContent: 'flex-end', gap: spacing.sm },
+    textButton: { minHeight: size.minTouch, justifyContent: 'center', paddingHorizontal: spacing.sm },
+    sourceText: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.textSecondary },
+    deleteText: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.danger },
+  });
