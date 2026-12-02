@@ -228,6 +228,121 @@ select pg_temp.mk('성수', null, null, '[{"place_id":"bbbbbbbb-2001-4111-8111-1
 reset role;
 update public.places set place_name = '넷' where id = 'bbbbbbbb-2001-4111-8111-111111111111';
 select pg_temp.ok((select closed_at is not null and removed_count = 1 from public.polls where id = :'pidr'), '후보가 한 곳 남으면 마감');
+-- 저장 장소로 투표를 만든 회원도 탈퇴할 수 있다 (cascade 중 후보를 지우면서 polls 를 고치면 탈퇴가 실패한다)
+reset role;
+create temp table leave_case (n int, uid uuid, name text, options jsonb, decided smallint);
+insert into leave_case values
+ (1, '55555555-0001-4111-8111-111111111111', '저장 1 + 검색 1', '[{"place_id":"cccccccc-1001-4111-8111-111111111111"},{"place_name":"둘","lat":1,"lng":1}]', null),
+ (2, '55555555-0002-4111-8111-111111111111', '저장 2', '[{"place_id":"cccccccc-2001-4111-8111-111111111111"},{"place_id":"cccccccc-2002-4111-8111-111111111111"}]', null),
+ (3, '55555555-0003-4111-8111-111111111111', '저장 3', '[{"place_id":"cccccccc-3001-4111-8111-111111111111"},{"place_id":"cccccccc-3002-4111-8111-111111111111"},{"place_id":"cccccccc-3003-4111-8111-111111111111"}]', null),
+ (4, '55555555-0004-4111-8111-111111111111', '정한 곳이 저장 장소', '[{"place_id":"cccccccc-4001-4111-8111-111111111111"},{"place_id":"cccccccc-4002-4111-8111-111111111111"},{"place_name":"둘","lat":1,"lng":1}]', 0),
+ (5, '55555555-0005-4111-8111-111111111111', '투표와 신고를 받음', '[{"place_id":"cccccccc-5001-4111-8111-111111111111"},{"place_id":"cccccccc-5002-4111-8111-111111111111"},{"place_id":"cccccccc-5003-4111-8111-111111111111"}]', null);
+insert into auth.users (id) select uid from leave_case;
+-- 두 번째 장소부터는 다른 게시물에 둔다
+insert into public.posts (id, user_id, post_key, source_url, source_platform, caption)
+select ('dddddddd-' || n || '00' || k || '-4111-8111-111111111111')::uuid, uid, 'youtube:l' || n || k, 'https://youtu.be/l', 'youtube', 'x' from leave_case, generate_series(1, 2) k;
+insert into public.places (id, post_id, user_id, position, place_name, naver_map_url, kakao_map_url, origin)
+select ('cccccccc-' || n || '00' || i || '-4111-8111-111111111111')::uuid, ('dddddddd-' || n || '00' || least(i, 2) || '-4111-8111-111111111111')::uuid, uid, i, '저장' || i, 'https://map.naver.com/a', 'https://map.kakao.com/a', 'ai' from leave_case, generate_series(1, 3) i;
+create temp table leave_poll as select c.n, c.uid, c.name, c.decided, public.create_poll(c.uid, gen_random_uuid(), '성수', null, null, c.options) as p from leave_case c;
+select public.poll_cast_vote(p ->> 'token', md5('lv' || i), md5('lip' || i), array[0, 1]::smallint[]) is not null from leave_poll, generate_series(1, 2) i where n in (4, 5);
+select public.poll_report(p ->> 'token', md5('lv1'), md5('lip1'), 'spam') from leave_poll where n = 5;
+do $$ declare r record; begin
+  for r in select * from leave_poll where decided is not null loop
+    perform set_config('request.jwt.claim.sub', r.uid::text, true);
+    perform set_config('request.jwt.claims', json_build_object('sub', r.uid)::text, true);
+    perform public.close_poll((r.p ->> 'id')::uuid, r.decided);
+  end loop;
+end $$;
+do $$ declare r record; bad text := ''; begin
+  for r in select * from leave_poll order by n loop
+    begin
+      delete from auth.users where id = r.uid;
+      set constraints all immediate;
+    exception when others then bad := bad || format(E'\n  %s: %s', r.name, sqlerrm);
+    end;
+  end loop;
+  if bad <> '' then raise exception 'EXPECT_FAIL: 탈퇴 실패%', bad; end if;
+end $$;
+select pg_temp.ok(not exists (select 1 from public.polls where user_id in (select uid from leave_case)), '탈퇴 뒤 투표 0건');
+select pg_temp.ok(not exists (select 1 from public.poll_options where poll_id in (select (p ->> 'id')::uuid from leave_poll))
+  and not exists (select 1 from public.poll_voters where poll_id in (select (p ->> 'id')::uuid from leave_poll))
+  and not exists (select 1 from public.poll_reports where poll_id in (select (p ->> 'id')::uuid from leave_poll))
+  and not exists (select 1 from public.places where user_id in (select uid from leave_case)), '탈퇴 뒤 후보·표·신고·장소 0건');
+
+-- 신고·종류 수정 재검증 지적
+create temp table chk (name text, ok boolean);
+insert into auth.users (id) values ('66666666-0001-4111-8111-111111111111');
+insert into public.posts (id, user_id, post_key, source_url, source_platform, caption) values ('eeeeeeee-0001-4111-8111-111111111111', '66666666-0001-4111-8111-111111111111', 'youtube:rr', 'https://youtu.be/r', 'youtube', 'x');
+insert into public.places (id, post_id, user_id, position, place_name, category, naver_map_url, kakao_map_url, origin)
+select ('eeeeeeee-100' || i || '-4111-8111-111111111111')::uuid, 'eeeeeeee-0001-4111-8111-111111111111', '66666666-0001-4111-8111-111111111111', i, '종류' || i, '양식', 'https://map.naver.com/a', 'https://map.kakao.com/a', 'ai' from generate_series(1, 2) i;
+create or replace function pg_temp.mk6(p_options jsonb) returns jsonb language sql as $$ select public.create_poll('66666666-0001-4111-8111-111111111111', gen_random_uuid(), '성수', null, null, p_options) $$;
+create or replace function pg_temp.is_open(p_token text) returns boolean language plpgsql as $$ begin perform public.poll_public_view(p_token, null); return true; exception when sqlstate 'P0002' then return false; end $$;
+\set two '[{"place_name":"하나","lat":1,"lng":1},{"place_name":"둘","lat":1,"lng":1}]'
+select set_config('request.jwt.claim.sub', '66666666-0001-4111-8111-111111111111', false), set_config('request.jwt.claims', '{"sub":"66666666-0001-4111-8111-111111111111"}', false);
+-- 바로 마감해 투표자가 없는 투표: 개인정보 신고가 서로 다른 IP 3곳이면 닫는다
+select pg_temp.mk6(:'two') as c \gset
+select :'c'::jsonb ->> 'token' as ctok, :'c'::jsonb ->> 'id' as cid \gset
+select public.close_poll(:'cid', 0::smallint) is not null;
+select public.poll_report(:'ctok', md5('c' || i), md5('cip' || i), 'spam') is not null from generate_series(1, 4) i;
+insert into chk values ('마감 뒤 투표하지 않은 사람의 광고 신고는 세지 않음', pg_temp.is_open(:'ctok'));
+insert into chk values ('마감 뒤 개인정보 신고는 센다', public.poll_report(:'ctok', md5('c1'), md5('cip1'), 'privacy'));
+select public.poll_report(:'ctok', md5('c9' || i), md5('cip1'), 'privacy') from generate_series(1, 6) i;
+select public.poll_report(:'ctok', md5('c2'), md5('cip2'), 'privacy');
+insert into chk values ('같은 IP 여러 브라우저와 두 번째 IP로는 열려 있음', pg_temp.is_open(:'ctok'));
+select public.poll_report(:'ctok', md5('c3'), md5('cip3'), 'privacy');
+insert into chk values ('서로 다른 IP 3곳이면 닫힘', not pg_temp.is_open(:'ctok'));
+insert into chk values ('닫혀도 만든 사람은 다시 열 수 있음', public.reopen_poll(:'cid') ->> 'hidden' = 'false');
+insert into chk values ('다시 연 뒤 예전 신고로 닫히지 않음', pg_temp.is_open(:'ctok'));
+-- 기간이 지나 마감된 투표도 같다
+select pg_temp.mk6(:'two') as c \gset
+select :'c'::jsonb ->> 'token' as ctok, :'c'::jsonb ->> 'id' as cid \gset
+insert into chk select '열린 투표는 투표하지 않은 개인정보 신고를 세지 않음', not bool_or(public.poll_report(:'ctok', md5('d' || i), md5('dip' || i), 'privacy')) from generate_series(1, 4) i;
+update public.polls set closes_at = now() - interval '1 second' where id = :'cid';
+select public.poll_report(:'ctok', md5('d' || i), md5('dip' || i), 'privacy') from generate_series(1, 3) i;
+insert into chk values ('마감 뒤 다시 신고하면 센다', not pg_temp.is_open(:'ctok'));
+-- 투표하지 않은 브라우저가 같은 IP의 신고 칸을 채워도 투표한 사람의 개인정보 신고는 한 건으로 닫는다
+select pg_temp.mk6(:'two') as c \gset
+select :'c'::jsonb ->> 'token' as ctok, :'c'::jsonb ->> 'id' as cid \gset
+select public.poll_cast_vote(:'ctok', md5('e1'), md5('eip'), array[0]::smallint[]) is not null;
+select public.close_poll(:'cid', null) is not null;
+select public.poll_report(:'ctok', md5('en' || i), md5('eip'), 'privacy') from generate_series(1, 8) i;
+insert into chk values ('같은 IP에서 채운 신고로는 닫히지 않음', pg_temp.is_open(:'ctok'));
+select public.poll_report(:'ctok', md5('e1'), md5('eip'), 'privacy');
+insert into chk values ('투표한 사람의 개인정보 신고는 바로 닫음', not pg_temp.is_open(:'ctok'));
+-- 초기화한 뒤 다시 신고해도 센 신고는 그대로다
+select pg_temp.mk6(:'two') as c \gset
+select :'c'::jsonb ->> 'token' as ctok, :'c'::jsonb ->> 'id' as cid \gset
+select public.poll_cast_vote(:'ctok', md5('f' || i), md5('fip' || i), array[0]::smallint[]) is not null from generate_series(1, 3) i;
+select public.poll_report(:'ctok', md5('f' || i), md5('fip' || i), 'spam') from generate_series(1, 2) i;
+select public.reset_poll_votes(:'cid') is not null;
+insert into chk values ('초기화 뒤 다시 신고해도 센 신고로 답함', public.poll_report(:'ctok', md5('f1'), md5('fip1'), 'spam'));
+insert into chk select '초기화 뒤 다시 신고해도 센 신고 2건', count(*) = 2 from public.poll_reports where poll_id = :'cid' and counted;
+select public.poll_cast_vote(:'ctok', md5('f3'), md5('fip3'), array[0]::smallint[]) is not null;
+select public.poll_report(:'ctok', md5('f3'), md5('fip3'), 'spam');
+insert into chk values ('초기화 전 신고와 합해 3곳이면 닫힘', not pg_temp.is_open(:'ctok'));
+-- 저장 장소의 종류를 고치면 예전 종류만 비우고 표는 남긴다
+select pg_temp.mk6('[{"place_id":"eeeeeeee-1001-4111-8111-111111111111"},{"place_id":"eeeeeeee-1002-4111-8111-111111111111"}]') as c \gset
+select :'c'::jsonb ->> 'token' as ctok, :'c'::jsonb ->> 'id' as cid \gset
+select public.poll_cast_vote(:'ctok', md5('g1'), md5('gip'), array[0]::smallint[]) is not null;
+update public.places set category = '우리집 비밀' where id = 'eeeeeeee-1001-4111-8111-111111111111';
+select public.poll_public_view(:'ctok', md5('g1')) as v \gset
+insert into chk values ('종류를 고치면 예전 종류를 지우고 새 종류를 공개하지 않음', :'v'::jsonb -> 'options' -> 0 -> 'category' = 'null'::jsonb and :'v' !~ '비밀');
+insert into chk values ('종류를 고쳐도 후보와 표는 남음', :'v'::jsonb -> 'my_votes' = '[0]'::jsonb and (:'v'::jsonb ->> 'removed') = '0' and :'v'::jsonb -> 'options' -> 1 ->> 'category' = '양식');
+-- 준비 확인은 service_role 만
+insert into chk values ('준비 확인 RPC', to_regprocedure('public.polls_ready()') is not null);
+do $$ declare bad text; begin
+  select string_agg(E'\n  ' || name, '') into bad from chk where ok is not true;
+  if bad is not null then raise exception 'EXPECT_FAIL: 재검증 지적%', bad; end if;
+end $$;
+set role service_role;
+select pg_temp.ok(public.polls_ready(), '준비됨');
+set role anon;
+select pg_temp.expect('select public.polls_ready()', 'permission denied');
+set role authenticated;
+select pg_temp.expect('select public.polls_ready()', 'permission denied');
+reset role;
+delete from auth.users where id = '66666666-0001-4111-8111-111111111111';
+
 -- 회원 탈퇴 cascade
 reset role;
 delete from auth.users where id = '11111111-1111-4111-8111-111111111111';

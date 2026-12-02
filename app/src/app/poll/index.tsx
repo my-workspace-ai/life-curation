@@ -49,7 +49,7 @@ export default function PollListScreen() {
       ) : null}
       {polls?.map((p) => (
         <PressableScale key={p.id} feedback="card" accessibilityRole="button" accessibilityLabel={`${p.title}, ${pollStatus(p)}`} onPress={() => router.push(`/poll/${p.id}`)} style={styles.card}>
-          <Text style={styles.title}>{p.title}</Text>
+          <Text style={styles.title} lineBreakStrategyIOS="hangul-word">{p.title}</Text>
           <Text style={styles.status}>{pollStatus(p)}</Text>
         </PressableScale>
       ))}

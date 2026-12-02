@@ -8,8 +8,8 @@ import { hashBucket, ipBucket, kstWindows } from "../_shared/guard.ts";
 import type { AnalyzeStore } from "../_shared/guard.ts";
 import type { JwksSource } from "../_shared/jwt.ts";
 import { buildMapLinks } from "../_shared/maps.ts";
-import { KIND_LABEL, PROMPT_MAX_CHARS, ignoredWords, isPollKind, mentionsDate, normalizeInput, parseConditions, parsePrompt } from "../_shared/pollPrompt.ts";
-import { areaLabel, buildCandidates, findCenter, findSuggestions, pickSaved, toSavedRow } from "../_shared/pollRecommend.ts";
+import { KIND_LABEL, PROMPT_MAX_CHARS, ignoredWords, isPollKind, mentionsDate, mentionsDateRange, normalizeInput, parseConditions, parsePrompt } from "../_shared/pollPrompt.ts";
+import { areaLabel, buildCandidates, findCenter, findSuggestions, pickSaved, titleRegion, toSavedRow } from "../_shared/pollRecommend.ts";
 import type { Candidate, SavedRow } from "../_shared/pollRecommend.ts";
 import { authHeaders, normalizeSupabaseUrl } from "../_shared/supabase.ts";
 import { charLength, errorName, redact, safeDetail, truncate } from "../_shared/types.ts";
@@ -33,6 +33,14 @@ const SAVED_ROWS_MAX = 1000;
 const SAVED_COLUMNS = "id,place_name,address,category,recommended_menu,lat,lng,created_at,visited_at,ends_on,origin";
 const TOKEN_RE = /^[0-9a-f]{32}$/;
 
+export interface ReadyCache {
+  at: number;
+  ready: boolean;
+}
+/** 준비됨은 길게, 안 됨은 짧게 기억한다 */
+const READY_TTL_MS = 5 * 60_000;
+const NOT_READY_TTL_MS = 30_000;
+
 export interface PollsDeps {
   fetch: FetchLike;
   supabaseUrl?: string | undefined;
@@ -47,6 +55,8 @@ export interface PollsDeps {
   /** ANALYZE_IP_SALT. IP·브라우저 해시와 추천 후보 서명의 키. 없으면 webBaseUrl이 없을 때와 같다 */
   ipSalt?: string | undefined;
   store?: AnalyzeStore | null;
+  /** DB 준비 확인 결과를 잠시 기억하는 칸 (함수 인스턴스마다 하나) */
+  readyCache?: ReadyCache;
   now?: () => Date;
   log?: (line: string) => void;
 }
@@ -89,8 +99,8 @@ export function normalizeWebBase(raw: string | undefined): string | null {
   return p.protocol === "https:" || p.hostname === "localhost" || p.hostname === "127.0.0.1" ? u : null;
 }
 
-/** 준비가 끝났는지. 하나라도 없으면 마지막 단계에서 실패하므로 처음부터 알린다 */
-const isReady = (d: PollsDeps): boolean => normalizeWebBase(d.webBaseUrl) !== null && !!d.serviceRoleKey && !!d.ipSalt;
+/** 환경변수가 모두 있는지. 하나라도 없으면 마지막 단계에서 실패하므로 처음부터 알린다 */
+const isConfigured = (d: PollsDeps): boolean => normalizeWebBase(d.webBaseUrl) !== null && !!d.serviceRoleKey && !!d.ipSalt;
 
 const isLocalOrigin = (o: string) => /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(o);
 
@@ -223,6 +233,28 @@ async function rest(ctx: Ctx, what: string, path: string, headers: Record<string
   }
 }
 
+/** 함수나 테이블이 없거나 권한이 없을 때의 코드. 이때만 준비 안 됨으로 본다 (일시 장애와 구분) */
+const DB_MISSING_RE = / (?:PGRST202|PGRST205|42883|42P01|42501)$/;
+
+/** 환경변수와 DB(마이그레이션)가 모두 준비됐는지. DB가 답하지 않으면 SERVICE_UNAVAILABLE */
+async function isReady(ctx: Ctx): Promise<boolean> {
+  const { deps } = ctx;
+  if (!isConfigured(deps)) return false;
+  const cache = deps.readyCache;
+  const now = ctx.now.getTime();
+  if (cache && cache.at > 0 && now - cache.at < (cache.ready ? READY_TTL_MS : NOT_READY_TTL_MS)) return cache.ready;
+  let ready: boolean;
+  try {
+    ready = (await rest(ctx, "polls_ready", "rpc/polls_ready", serviceHeaders(deps.serviceRoleKey as string), {})) === true;
+  } catch (e) {
+    if (!(e instanceof PollsFailure) || !DB_MISSING_RE.test(e.detail ?? "")) throw e;
+    ready = false;
+  }
+  if (!ready) ctx.log("[polls] warn=DB 준비 안 됨");
+  if (cache) Object.assign(cache, { at: now, ready });
+  return ready;
+}
+
 /** 카운터 1 사용. 저장소가 없거나 오류면 통과 (DB 쪽 상한이 따로 있다) */
 async function consume(ctx: Ctx, items: Array<{ key: string; limit: number; ttlSeconds: number; retryAfter: number }>): Promise<void> {
   if (!ctx.deps.store) return;
@@ -278,7 +310,7 @@ async function run(req: Request, deps: PollsDeps, log: (l: string) => void, secr
   if (!isObject(body)) throw new PollsFailure("BAD_REQUEST", "요청 body는 객체여야 합니다");
   const action = typeof body.action === "string" ? body.action : "";
   const ctx: Ctx = { deps, log, now: (deps.now ?? (() => new Date()))(), url, secrets, body };
-  if (action === "status") return json({ ok: true, ready: isReady(deps) });
+  if (action === "status") return json({ ok: true, ready: await isReady(ctx) });
   if (PUBLIC_ACTIONS.has(action)) return await runPublic(ctx, action, req);
   if (!MEMBER_ACTIONS.has(action)) throw new PollsFailure("BAD_REQUEST", "알 수 없는 action입니다");
 
@@ -293,36 +325,49 @@ async function run(req: Request, deps: PollsDeps, log: (l: string) => void, secr
   // 익명 로그인 계정을 늘려 회원별 한도를 피하지 못하게 한다
   if (v.isAnonymous) throw new PollsFailure("AUTH_REQUIRED", "로그인이 필요합니다");
   // 비용이 드는 단계는 투표를 보낼 수 있을 때만 연다
-  if ((action === "parse" || action === "recommend" || action === "create") && !isReady(deps)) throw notReady();
+  if ((action === "parse" || action === "recommend" || action === "create") && !(await isReady(ctx))) throw notReady();
   log(`[polls] action=${action} user=${v.userId}`);
   return await runMember(ctx, action, v.userId, authHeaders({ anonKey, token: candidate.token }));
 }
 
-const notReady = () => new PollsFailure("CONFIG_MISSING", "투표를 준비하고 있어요. 조금 뒤에 다시 시도해 주세요", "POLL_WEB_BASE_URL·ANALYZE_IP_SALT·SUPABASE_SERVICE_ROLE_KEY 중 없음");
+const notReady = () => new PollsFailure("CONFIG_MISSING", "투표를 준비하고 있어요. 조금 뒤에 다시 시도해 주세요", "POLL_WEB_BASE_URL·ANALYZE_IP_SALT·SUPABASE_SERVICE_ROLE_KEY 또는 마이그레이션 없음");
 
-// ---------------------------------------------------------------- 추천 후보 서명
-// 검색 결과 후보는 recommend가 서명한 값 그대로일 때만 투표에 넣는다 (자유 문구·가짜 가게·직접 추가한 장소의 공개 확인 우회를 막는다).
+// ---------------------------------------------------------------- 추천 후보·지역 서명
+// 검색 결과 후보와 제목의 지역은 recommend가 서명한 값 그대로일 때만 투표에 넣는다 (자유 문구·가짜 가게·직접 추가한 장소의 공개 확인 우회를 막는다).
+// 후보 서명에는 지역도 넣어 다른 지역에서 추천받은 후보를 섞지 못하게 한다. 저장 장소는 id만 받고 지역 서명을 확인한다.
 
 const SIG_TTL_MS = 24 * 3600_000;
 type Signable = Pick<Candidate, "place_name" | "address" | "category" | "lat" | "lng">;
 
-const signScope = (userId: string, exp: number, c: Signable) =>
-  `poll-candidate:v1:${userId}:${exp}:${JSON.stringify([c.place_name, c.address, c.category, c.lat, c.lng])}`;
+const candidateScope = (userId: string, region: string, c: Signable) => `poll-candidate:v2:${userId}:${JSON.stringify([region, c.place_name, c.address, c.category, c.lat, c.lng])}`;
+const regionScope = (userId: string, region: string) => `poll-region:v1:${userId}:${JSON.stringify(region)}`;
 
-async function signCandidate(salt: string, userId: string, c: Candidate, now: Date): Promise<Candidate> {
-  if (c.source === "saved") return c;
+async function signature(salt: string, scope: string, now: Date): Promise<string> {
   const exp = Math.floor((now.getTime() + SIG_TTL_MS) / 1000);
-  return { ...c, sig: `${exp}.${await hmacKey(salt, signScope(userId, exp, c))}` };
+  return `${exp}.${await hmacKey(salt, `${exp}:${scope}`)}`;
 }
 
-async function verifiedOption(salt: string, userId: string, o: Obj, now: Date): Promise<Obj | null> {
-  const m = typeof o.sig === "string" ? /^(\d{10})\.([0-9a-f]{32})$/.exec(o.sig) : null;
-  const c = { place_name: o.place_name, address: o.address ?? null, category: o.category ?? null, lat: o.lat, lng: o.lng };
-  if (!m || Number(m[1]) * 1000 < now.getTime()) return null;
-  const want = await hmacKey(salt, signScope(userId, Number(m[1]), c as Signable));
+async function isSigned(salt: string, scope: string, sig: unknown, now: Date): Promise<boolean> {
+  const m = typeof sig === "string" ? /^(\d{10})\.([0-9a-f]{32})$/.exec(sig) : null;
+  if (!m || Number(m[1]) * 1000 < now.getTime()) return false;
+  const want = await hmacKey(salt, `${m[1]}:${scope}`);
   let diff = 0;
   for (let i = 0; i < want.length; i++) diff |= want.charCodeAt(i) ^ m[2].charCodeAt(i);
-  return diff === 0 ? c : null;
+  return diff === 0;
+}
+
+async function signCandidate(salt: string, userId: string, region: string, c: Candidate, now: Date): Promise<Candidate> {
+  return c.source === "saved" ? c : { ...c, sig: await signature(salt, candidateScope(userId, region, c), now) };
+}
+
+async function verifiedOption(salt: string, userId: string, region: string, o: Obj, now: Date): Promise<Obj | null> {
+  const c = { place_name: o.place_name, address: o.address ?? null, category: o.category ?? null, lat: o.lat, lng: o.lng };
+  return (await isSigned(salt, candidateScope(userId, region, c as Signable), o.sig, now)) ? c : null;
+}
+
+async function verifiedRegion(salt: string, userId: string, raw: unknown, now: Date): Promise<string | null> {
+  if (!isObject(raw) || typeof raw.label !== "string") return null;
+  return (await isSigned(salt, regionScope(userId, raw.label), raw.sig, now)) ? raw.label : null;
 }
 
 function ownerResponse(ctx: Ctx, raw: unknown): Response {
@@ -333,12 +378,13 @@ function ownerResponse(ctx: Ctx, raw: unknown): Response {
 
 const ids = (v: unknown): string[] => (Array.isArray(v) ? v.filter(isUuid).slice(0, 5) : []);
 
-function requireConditions(ctx: Ctx) {
+function readConditions(ctx: Ctx) {
   const c = parseConditions(ctx.body.conditions, ctx.now);
   if (!c.ok) throw new PollsFailure("BAD_REQUEST", c.message);
-  if (c.conditions.region === null) throw new PollsFailure("BAD_REQUEST", "지역을 골라 주세요");
-  return { ...c.conditions, region: c.conditions.region };
+  return c.conditions;
 }
+
+const STALE = "후보가 오래됐거나 바뀌었어요. 다시 추천받아 주세요";
 
 async function runMember(ctx: Ctx, action: string, userId: string, headers: Record<string, string>): Promise<Response> {
   switch (action) {
@@ -354,7 +400,7 @@ async function runMember(ctx: Ctx, action: string, userId: string, headers: Reco
           .catch((e: unknown) => ctx.log(`[polls] event=error detail=${JSON.stringify(safeDetail(e, ctx.secrets))}`));
       }
       ctx.log(`[polls] parse understood=${r.understood} reason=${r.reason ?? "-"}${r.detail ? ` detail=${JSON.stringify(truncate(r.detail, 120))}` : ""}`);
-      return json({ ok: true, conditions: r.conditions, understood: r.understood, reason: r.reason, dateMissed: r.conditions.date === null && mentionsDate(text), ignored: ignoredWords(text) });
+      return json({ ok: true, conditions: r.conditions, understood: r.understood, reason: r.reason, dateMissed: r.conditions.date === null && mentionsDate(text), dateRange: r.conditions.date !== null && mentionsDateRange(text), ignored: ignoredWords(text) });
     }
     case "recommend":
       return await recommend(ctx, userId, headers);
@@ -363,14 +409,17 @@ async function runMember(ctx: Ctx, action: string, userId: string, headers: Reco
       if (!serviceRoleKey || !ipSalt) throw notReady();
       const requestId = ctx.body.requestId;
       if (!isUuid(requestId)) throw new PollsFailure("BAD_REQUEST", "requestId(uuid)가 필요합니다");
-      const c = requireConditions(ctx);
+      // 조건의 지역은 쓰지 않는다 (제목에는 서명한 지역만 넣는다)
+      const c = readConditions(ctx);
       const opts = ctx.body.options;
       if (!Array.isArray(opts) || opts.length < 2 || opts.length > 5 || !opts.every(isObject)) throw new PollsFailure("BAD_REQUEST", "후보는 2~5곳이어야 합니다");
-      const p_options = await Promise.all(opts.map((o) => o.place_id != null ? Promise.resolve({ place_id: o.place_id }) : verifiedOption(ipSalt, userId, o, ctx.now)));
-      if (p_options.includes(null)) throw new PollsFailure("BAD_REQUEST", "후보가 오래됐거나 바뀌었어요. 다시 추천받아 주세요");
+      const region = await verifiedRegion(ipSalt, userId, ctx.body.region, ctx.now);
+      if (region === null) throw new PollsFailure("BAD_REQUEST", STALE);
+      const p_options = await Promise.all(opts.map((o) => o.place_id != null ? Promise.resolve({ place_id: o.place_id }) : verifiedOption(ipSalt, userId, region, o, ctx.now)));
+      if (p_options.includes(null)) throw new PollsFailure("BAD_REQUEST", STALE);
       const [raw] = await Promise.all([
         rest(ctx, "create_poll", "rpc/create_poll", serviceHeaders(serviceRoleKey), {
-          p_user_id: userId, p_request_id: requestId, p_region: c.region, p_date: c.date, p_kind: c.kind, p_options, p_confirmed: ids(ctx.body.confirmedPlaceIds),
+          p_user_id: userId, p_request_id: requestId, p_region: region, p_date: c.date, p_kind: c.kind, p_options, p_confirmed: ids(ctx.body.confirmedPlaceIds),
         }),
         purgeExpired(ctx),
       ]);
@@ -400,7 +449,9 @@ async function runMember(ctx: Ctx, action: string, userId: string, headers: Reco
 }
 
 async function recommend(ctx: Ctx, userId: string, headers: Record<string, string>): Promise<Response> {
-  const c = requireConditions(ctx);
+  const read = readConditions(ctx);
+  if (read.region === null) throw new PollsFailure("BAD_REQUEST", "지역을 골라 주세요");
+  const c = { ...read, region: read.region };
   const w = kstWindows(ctx.now);
   await consume(ctx, [
     { key: `poll-recommend:user:${userId}:d:${w.dayId}`, limit: RECOMMEND_LIMITS.perDay, ttlSeconds: 2 * 86400, retryAfter: w.untilNextDay },
@@ -427,8 +478,10 @@ async function recommend(ctx: Ctx, userId: string, headers: Record<string, strin
   ctx.log(`[polls] recommend saved=${saved.length} candidates=${candidates.length} kakao=${kakao}${failures.length ? ` detail=${JSON.stringify(redact(failures.join(" / "), ctx.secrets))}` : ""}`);
   if (candidates.length === 0 && failures.length > 0) throw new PollsFailure("SEARCH_FAILED", "장소를 찾지 못했어요. 잠시 후 다시 시도해 주세요");
   const salt = ctx.deps.ipSalt as string; // isReady가 확인했다
-  const sign = (cs: Candidate[]) => Promise.all(cs.map((x) => signCandidate(salt, userId, x, ctx.now)));
-  return json({ ok: true, candidates: await sign(candidates), spares: await sign(spares), kakao, area: areaLabel(c.region, located.center, saved) });
+  const label = titleRegion(c.region, located.center, saved);
+  const region = { label, sig: await signature(salt, regionScope(userId, label), ctx.now) };
+  const sign = (cs: Candidate[]) => Promise.all(cs.map((x) => signCandidate(salt, userId, label, x, ctx.now)));
+  return json({ ok: true, candidates: await sign(candidates), spares: await sign(spares), kakao, area: areaLabel(c.region, located.center, saved), region });
 }
 
 // ---------------------------------------------------------------- 공개 액션
@@ -464,7 +517,7 @@ async function runPublic(ctx: Ctx, action: string, req: Request): Promise<Respon
   if (typeof token !== "string" || !TOKEN_RE.test(token)) throw new PollsFailure("NOT_FOUND", RPC_MESSAGES.NOT_FOUND as string);
   if (!isUuid(body.voterId)) throw new PollsFailure("BAD_REQUEST", "voterId(uuid)가 필요합니다");
   const salt = deps.ipSalt;
-  if (!salt || !isReady(deps)) throw new PollsFailure("CONFIG_MISSING", "서버 설정이 없습니다", "ANALYZE_IP_SALT 또는 POLL_WEB_BASE_URL 없음");
+  if (!salt || !isConfigured(deps)) throw new PollsFailure("CONFIG_MISSING", "서버 설정이 없습니다", "ANALYZE_IP_SALT 또는 POLL_WEB_BASE_URL 없음");
 
   const bucket = ipBucket(publicIp(req));
   const w = kstWindows(ctx.now);

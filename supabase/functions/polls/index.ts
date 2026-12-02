@@ -10,6 +10,7 @@ const env = (name: string) => Deno.env.get(name) || undefined;
 const store = createPostgrestStore({ supabaseUrl: env("SUPABASE_URL"), serviceRoleKey: env("SUPABASE_SERVICE_ROLE_KEY"), fetch: fetchFn });
 const supabaseUrl = normalizeSupabaseUrl(env("SUPABASE_URL"));
 const jwks = supabaseUrl ? new CachedJwks(supabaseUrl, fetchFn) : null;
+const readyCache = { at: 0, ready: false };
 for (const name of ["POLL_WEB_BASE_URL", "ANALYZE_IP_SALT", "KAKAO_REST_API_KEY", "ANTHROPIC_API_KEY"]) {
   if (!env(name)) console.log(`[polls] warn=${name} 없음`);
 }
@@ -26,5 +27,6 @@ Deno.serve((req: Request) =>
     ipSalt: env("ANALYZE_IP_SALT"),
     store,
     jwks,
+    readyCache,
   })
 );

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { router, useFocusEffect } from 'expo-router';
-import { ActivityIndicator, Alert, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, Keyboard, ScrollView, StyleSheet, Text, TextInput, View, type ScrollViewInstance } from 'react-native';
+import { useReducedMotion } from 'react-native-reanimated';
 
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
@@ -12,7 +13,7 @@ import { authDeps, useSession } from '@/lib/auth';
 import { haptic } from '@/lib/haptics';
 import {
   addPick, areaNotice, dateChoices, describePollsFailure, EMPTY_CONDITIONS, KEYWORD_MAX, manualNames, mergeConditions, newRequestId, OPTIONS_MAX, OPTIONS_MIN, parseNotice, POLL_KIND_LABEL, POLL_KINDS,
-  pollsClient, REGION_MAX, regionChoices, removePick, swapPick, takeHandoffPrompt, withPollsAuth, type Conditions, type KakaoState, type Picks, type PollKind,
+  pollsClient, REGION_MAX, regionChoices, removePick, swapPick, takeHandoffPrompt, withPollsAuth, type Conditions, type KakaoState, type Picks, type PollKind, type SignedRegion,
 } from '@/lib/polls';
 import { sharePoll } from '@/lib/pollShare';
 import { supabase } from '@/lib/supabase';
@@ -61,7 +62,13 @@ function NewPoll() {
   const [error, setError] = useState<Notice | null>(null);
   const [picks, setPicks] = useState<Picks | null>(null);
   const [area, setArea] = useState<string | null>(null);
+  // 후보와 함께 받은 제목 지역 (create 에 그대로 보낸다)
+  const [region, setRegion] = useState<SignedRegion | null>(null);
   const [kakao, setKakao] = useState<KakaoState>('ok');
+  const scroll = useRef<ScrollViewInstance>(null);
+  const reduced = useReducedMotion();
+  // 새로 고른 후보가 그려지면 그 자리로 스크롤한다 (키보드가 닫힌 뒤 화면 아래에 생긴 후보를 놓치지 않게)
+  const revealPicks = useRef(false);
   // 늦게 온 응답이 새 조건의 결과를 덮지 않게 한다
   const turn = useRef(0);
   // 투표는 한 번에 하나만 만든다. 보내는 동안 화면을 떠났으면 공유 창을 띄우지 않는다
@@ -87,6 +94,7 @@ function NewPoll() {
 
   const recommend = useCallback(async (c: Conditions) => {
     const mine = ++turn.current;
+    Keyboard.dismiss();
     setBusy('recommend');
     setError(null);
     setPicks(null);
@@ -99,10 +107,12 @@ function NewPoll() {
     }
     setKakao(r.kakao);
     setArea(r.area);
+    setRegion(r.region);
     if (r.candidates.length === 0) {
       setError({ title: '조건에 맞는 곳을 찾지 못했어요', message: '동네 이름을 역이나 동으로 바꾸거나 종류를 넓혀 보세요.' });
       return;
     }
+    revealPicks.current = true;
     setPicks({ picked: r.candidates, spares: r.spares });
   }, []);
 
@@ -152,13 +162,13 @@ function NewPoll() {
   // 같은 후보로 다시 보내면 같은 요청 id를 쓴다 (응답만 못 받은 투표가 두 개 생기지 않게)
   const request = useRef<{ picks: Picks; id: string } | null>(null);
   const send = async (confirmedPlaceIds: string[]) => {
-    if (!picks || sending.current) return;
+    if (!picks || !region || sending.current) return;
     sending.current = true;
     setBusy('send');
     setError(null);
     if (request.current?.picks !== picks) request.current = { picks, id: newRequestId() };
     const requestId = request.current.id;
-    const r = await withPollsAuth((t) => pollsClient.create(ready, picks.picked, confirmedPlaceIds, requestId, t), authDeps);
+    const r = await withPollsAuth((t) => pollsClient.create(ready, region, picks.picked, confirmedPlaceIds, requestId, t), authDeps);
     if (!r.ok) {
       sending.current = false;
       setBusy(null);
@@ -195,88 +205,102 @@ function NewPoll() {
   const count = picks?.picked.length ?? 0;
   const savedCount = picks?.picked.filter((c) => c.source === 'saved').length ?? 0;
 
+  // TODO: claude/swipe-keyboard 가 병합되면 KeyboardFormScroll 로 교체 (ref 와 props 호환)
   return (
-    <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <ScrollView contentContainerStyle={styles.padded} keyboardShouldPersistTaps="handled">
-        <Card style={styles.card}>
-          <PromptInput value={text} onChange={setText} onSubmit={() => {
-            if (busy === null) void parse(text);
-          }} />
-          <Button label={busy === 'parse' ? '조건 찾는 중…' : '이 문장으로 찾기'} variant="secondary" onPress={() => void parse(text)} disabled={busy !== null || text.trim() === ''} />
-        </Card>
+    <ScrollView
+      ref={scroll}
+      style={styles.flex}
+      contentContainerStyle={styles.padded}
+      keyboardShouldPersistTaps="handled"
+      automaticallyAdjustKeyboardInsets
+      keyboardDismissMode="on-drag"
+    >
+      <Card style={styles.card}>
+        <PromptInput value={text} onChange={setText} onSubmit={() => {
+          if (busy === null) void parse(text);
+        }} />
+        <Button label={busy === 'parse' ? '조건 찾는 중…' : '이 문장으로 찾기'} variant="secondary" onPress={() => void parse(text)} disabled={busy !== null || text.trim() === ''} />
+      </Card>
 
-        {hint ? (
-          <Text style={styles.hint} accessibilityRole="alert">
-            {hint}
-          </Text>
-        ) : null}
+      {hint ? (
+        <Text style={styles.hint} accessibilityRole="alert">
+          {hint}
+        </Text>
+      ) : null}
 
-        <Card style={styles.card}>
-          <View style={styles.field}>
-            <Text style={styles.label}>지역 (꼭 필요해요)</Text>
-            <TextInput
-              value={cond.region ?? ''}
-              onChangeText={(t) => change({ region: t === '' ? null : t })}
-              placeholder="예: 성수, 강릉, 연남동"
-              placeholderTextColor={colors.textTertiary}
-              selectionColor={colors.accent}
-              keyboardAppearance={scheme}
-              maxLength={REGION_MAX}
-              style={styles.input}
-              accessibilityLabel="지역"
-            />
-          </View>
-          {regionOptions.length > 0 ? (
-            <ChoiceChips title="저장한 곳이 많은 지역" choices={regionOptions} selected={new Set(cond.region ? [cond.region] : [])} onToggle={(v) => change({ region: v })} />
-          ) : null}
-          <ChoiceChips
-            title="종류"
-            choices={[{ value: '', label: '아무거나' }, ...POLL_KINDS.map((k) => ({ value: k, label: POLL_KIND_LABEL[k] }))]}
-            selected={new Set([cond.kind ?? ''])}
-            onToggle={(v) => change({ kind: v === '' ? null : (v as PollKind) })}
+      <Card style={styles.card}>
+        <View style={styles.field}>
+          <Text style={styles.label}>지역 (꼭 필요해요)</Text>
+          <TextInput
+            value={cond.region ?? ''}
+            onChangeText={(t) => change({ region: t === '' ? null : t })}
+            placeholder="예: 성수, 강릉, 연남동"
+            placeholderTextColor={colors.textTertiary}
+            selectionColor={colors.accent}
+            keyboardAppearance={scheme}
+            maxLength={REGION_MAX}
+            style={styles.input}
+            accessibilityLabel="지역"
           />
-          <ChoiceChips title="날짜" choices={dates} selected={new Set([cond.date ?? ''])} onToggle={(v) => change({ date: v === '' ? null : v })} />
-          <View style={styles.field}>
-            <Text style={styles.label}>더 자세히 (선택)</Text>
-            <TextInput
-              value={cond.keyword ?? ''}
-              onChangeText={(t) => change({ keyword: t === '' ? null : t })}
-              placeholder="예: 파스타, 전시"
-              placeholderTextColor={colors.textTertiary}
-              selectionColor={colors.accent}
-              keyboardAppearance={scheme}
-              maxLength={KEYWORD_MAX}
-              style={styles.input}
-              accessibilityLabel="음식이나 장소 종류"
-            />
-          </View>
-          <Button label={busy === 'recommend' ? '고르는 중…' : picks ? '다시 추천 받기' : '추천 받기'} variant={picks ? 'secondary' : 'primary'} onPress={() => void recommend(ready)} disabled={busy !== null || ready.region === null} />
-        </Card>
-
-        {busy === 'parse' || busy === 'recommend' ? <ActivityIndicator color={colors.accent} accessibilityLabel="추천할 곳을 고르는 중" /> : null}
-
-        {picks ? (
-          <View style={styles.section}>
-            <Text style={styles.sectionTitle} accessibilityRole="header">
-              {savedCount > 0 ? `${count}곳 중 ${savedCount}곳은 저장해 둔 곳이에요` : `새로운 곳 ${count}곳을 찾았어요`}
-            </Text>
-            {areaNotice(area) ? <Text style={styles.hint}>{areaNotice(area)}</Text> : null}
-            {kakao !== 'ok' ? <Text style={styles.hint}>카카오 검색 결과를 모두 가져오지 못해 찾은 곳만 보여 드려요.</Text> : null}
-            {picks.picked.map((c, i) => (
-              <PollPlaceCard key={`${c.source}-${c.place_id ?? c.place_name}-${c.address ?? ''}`} place={c} line={c.reason} badge={c.source === 'saved' ? '저장한 곳' : undefined}>
-                <TextLink label="바꾸기" a11y={`${c.place_name} 다른 곳으로 바꾸기`} disabled={busy !== null || picks.spares.length === 0} onPress={() => setPicks(swapPick(picks, i))} />
-                <TextLink label="빼기" a11y={`${c.place_name} 후보에서 빼기`} disabled={busy !== null} onPress={() => setPicks(removePick(picks, i))} />
-              </PollPlaceCard>
-            ))}
-            {count < OPTIONS_MAX && picks.spares.length > 0 ? <Button label="후보 하나 더 넣기" variant="secondary" disabled={busy !== null} onPress={() => setPicks(addPick(picks))} /> : null}
-            {count < OPTIONS_MIN ? <Text style={styles.hint}>투표로 보내려면 후보가 {OPTIONS_MIN}곳 이상 있어야 해요.</Text> : null}
-            <Text style={styles.hint}>링크를 받은 사람은 장소의 이름, 주소, 종류, 지도 링크를 볼 수 있어요. 내 이름과 메모, 저장한 영상은 보이지 않아요. 약속 날짜가 끝나거나 7일이 지나면 마감해요. 14일이 지나면 링크가 열리지 않고 투표는 순서대로 지워요.</Text>
-            <Button label={busy === 'send' ? '링크 만드는 중…' : '투표로 보내기'} onPress={onSend} disabled={busy !== null || count < OPTIONS_MIN} accessibilityHint="투표 링크를 만들고 카카오톡 같은 앱으로 공유해요" />
-          </View>
+        </View>
+        {regionOptions.length > 0 ? (
+          <ChoiceChips title="저장한 곳이 많은 지역" choices={regionOptions} selected={new Set(cond.region ? [cond.region] : [])} onToggle={(v) => change({ region: v })} />
         ) : null}
-        {error ? <Message tone="error" title={error.title} body={error.message} /> : null}
-      </ScrollView>
-    </KeyboardAvoidingView>
+        <ChoiceChips
+          title="종류"
+          choices={[{ value: '', label: '아무거나' }, ...POLL_KINDS.map((k) => ({ value: k, label: POLL_KIND_LABEL[k] }))]}
+          selected={new Set([cond.kind ?? ''])}
+          onToggle={(v) => change({ kind: v === '' ? null : (v as PollKind) })}
+        />
+        <ChoiceChips title="날짜" choices={dates} selected={new Set([cond.date ?? ''])} onToggle={(v) => change({ date: v === '' ? null : v })} />
+        <View style={styles.field}>
+          <Text style={styles.label}>더 자세히 (선택)</Text>
+          <TextInput
+            value={cond.keyword ?? ''}
+            onChangeText={(t) => change({ keyword: t === '' ? null : t })}
+            placeholder="예: 파스타, 전시"
+            placeholderTextColor={colors.textTertiary}
+            selectionColor={colors.accent}
+            keyboardAppearance={scheme}
+            maxLength={KEYWORD_MAX}
+            style={styles.input}
+            accessibilityLabel="음식이나 장소 종류"
+          />
+        </View>
+        <Button label={busy === 'recommend' ? '고르는 중…' : picks ? '다시 추천 받기' : '추천 받기'} variant={picks ? 'secondary' : 'primary'} onPress={() => void recommend(ready)} disabled={busy !== null || ready.region === null} />
+      </Card>
+
+      {busy === 'parse' || busy === 'recommend' ? <ActivityIndicator color={colors.accent} accessibilityLabel="추천할 곳을 고르는 중" /> : null}
+
+      {picks ? (
+        <View
+          style={styles.section}
+          onLayout={(e) => {
+            if (!revealPicks.current) return;
+            revealPicks.current = false;
+            const y = Math.max(0, e.nativeEvent.layout.y - spacing.md);
+            requestAnimationFrame(() => scroll.current?.scrollTo({ y, animated: !reduced }));
+          }}
+        >
+          <Text style={styles.sectionTitle} accessibilityRole="header">
+            {savedCount > 0 ? `${count}곳 중 ${savedCount}곳은 저장해 둔 곳이에요` : `새로운 곳 ${count}곳을 찾았어요`}
+          </Text>
+          {areaNotice(area) ? <Text style={styles.hint}>{areaNotice(area)}</Text> : null}
+          {kakao !== 'ok' ? <Text style={styles.hint}>카카오 검색 결과를 모두 가져오지 못해 찾은 곳만 보여 드려요.</Text> : null}
+          {picks.picked.map((c, i) => (
+            <PollPlaceCard key={`${c.source}-${c.place_id ?? c.place_name}-${c.address ?? ''}`} place={c} line={c.reason} badge={c.source === 'saved' ? '저장한 곳' : undefined}>
+              <TextLink label="바꾸기" a11y={`${c.place_name} 다른 곳으로 바꾸기`} disabled={busy !== null || picks.spares.length === 0} onPress={() => setPicks(swapPick(picks, i))} />
+              <TextLink label="빼기" a11y={`${c.place_name} 후보에서 빼기`} disabled={busy !== null} onPress={() => setPicks(removePick(picks, i))} />
+            </PollPlaceCard>
+          ))}
+          {count < OPTIONS_MAX && picks.spares.length > 0 ? <Button label="후보 하나 더 넣기" variant="secondary" disabled={busy !== null} onPress={() => setPicks(addPick(picks))} /> : null}
+          {count < OPTIONS_MIN ? <Text style={styles.hint}>투표로 보내려면 후보가 {OPTIONS_MIN}곳 이상 있어야 해요.</Text> : null}
+          <Text style={styles.hint}>링크를 받은 사람은 장소의 이름, 주소, 종류, 지도 링크를 볼 수 있어요. 내 이름과 메모, 저장한 영상은 보이지 않아요. 약속 날짜가 끝나거나 7일이 지나면 마감해요. 14일이 지나면 링크가 열리지 않고 투표는 순서대로 지워요.</Text>
+          <Button label={busy === 'send' ? '링크 만드는 중…' : '투표로 보내기'} onPress={onSend} disabled={busy !== null || count < OPTIONS_MIN} accessibilityHint="투표 링크를 만들고 카카오톡 같은 앱으로 공유해요" />
+        </View>
+      ) : null}
+      {error ? <Message tone="error" title={error.title} body={error.message} /> : null}
+    </ScrollView>
   );
 }
 

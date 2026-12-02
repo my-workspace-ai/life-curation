@@ -171,7 +171,7 @@ function footer() {
       send.disabled = true;
       try {
         const r = await api('report', { reason });
-        box.replaceChildren(el('p', { role: 'status', text: r.counted ? '신고를 받았어요. 알려 주셔서 고마워요.' : '신고를 받았어요. 장난 신고를 막으려고 투표한 사람의 신고로만 링크를 바로 닫아요. 급하면 아래 안내의 이메일로 알려 주세요.' }));
+        box.replaceChildren(el('p', { role: 'status', text: r.counted ? '신고를 받았어요. 알려 주셔서 고마워요.' : '신고를 받았어요. 장난 신고를 막으려고 투표한 사람의 신고를 세어 링크를 닫아요. 급하면 아래 안내의 이메일로 알려 주세요.' }));
       } catch (err) {
         send.disabled = false;
         fail(box, err.message);

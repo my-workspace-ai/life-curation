@@ -20,7 +20,7 @@ const JWT = `${b64('{"alg":"HS256"}')}.${b64(JSON.stringify({ sub: UID, role: "a
 const auth: Route = [/\/auth\/v1\/user$/, () => jsonResponse({ id: UID })];
 
 function setup(routes: Route[], over: Partial<PollsDeps> = {}) {
-  const f = fakeFetch([auth, ...routes]);
+  const f = fakeFetch([auth, ...routes, [/rpc\/polls_ready/, () => jsonResponse(true)]]);
   const store = fakeStore();
   const lines: string[] = [];
   const deps: PollsDeps = {
@@ -90,7 +90,7 @@ test("조건 입력 검증", () => {
 test("parse: 조건만 돌려주고 문장을 로그·이벤트에 남기지 않는다", async () => {
   const s = setup([[/api\.anthropic\.com/, () => claudeResponse('{"region":"성수","day":"sat","kind":"meal","keyword":null}')]]);
   const res = await s.call({ action: "parse", text: "성수 토요일 비밀약속 맛집" });
-  assert.deepEqual(await res.json(), { ok: true, conditions: { region: "성수", date: "2026-12-05", kind: "meal", keyword: null }, understood: true, reason: null, dateMissed: false, ignored: [] });
+  assert.deepEqual(await res.json(), { ok: true, conditions: { region: "성수", date: "2026-12-05", kind: "meal", keyword: null }, understood: true, reason: null, dateMissed: false, dateRange: false, ignored: [] });
   assert.ok(!s.lines.join("\n").includes("비밀약속"));
   assert.ok(!s.lines.join("\n").includes("성수"));
   assert.equal(s.store.events.length, 1);
@@ -229,10 +229,11 @@ const ownerRow = {
 
 test("create: 링크 주소, 저장 장소는 id만 보내고 클라이언트 이름은 버린다", async () => {
   let sent: Record<string, unknown> = {};
-  const s = setup([[/rpc\/create_poll/, (_u, init) => { sent = JSON.parse(String(init?.body)); return jsonResponse(ownerRow); }]]);
+  const s = setup([...kakaoRoutes, [/places\?/, () => jsonResponse([])], [/rpc\/create_poll/, (_u, init) => { sent = JSON.parse(String(init?.body)); return jsonResponse(ownerRow); }]]);
   const opts = [{ place_id: PID, place_name: "거짓 이름" }, { place_id: VOTER }];
   const requestId = PID;
-  const body = await (await s.call({ action: "create", conditions: { region: "성수", date: "2026-12-05", kind: "meal" }, options: opts, requestId })).json();
+  const { region } = await (await s.call({ action: "recommend", conditions: { region: "성수" } })).json();
+  const body = await (await s.call({ action: "create", region, conditions: { region: "성수", date: "2026-12-05", kind: "meal" }, options: opts, requestId })).json();
   assert.equal(body.poll.share_url, `https://poll.example.dev/p/${TOK}`);
   assert.equal(body.poll.title, "성수 맛집, 12월 5일 (토) 어디로 갈까요?");
   assert.ok(!JSON.stringify(body).includes("비밀"));
@@ -240,10 +241,10 @@ test("create: 링크 주소, 저장 장소는 id만 보내고 클라이언트 �
   assert.deepEqual(sent.p_confirmed, []);
   assert.ok(!s.lines.join().includes(TOK));
   const off = setup([], { webBaseUrl: undefined });
-  assert.equal((await off.call({ action: "create", conditions: { region: "성수" }, options: opts, requestId })).status, 500);
-  assert.equal((await s.call({ action: "create", conditions: { region: "성수" }, options: [opts[0]], requestId })).status, 400);
+  assert.equal((await off.call({ action: "create", region, conditions: { region: "성수" }, options: opts, requestId })).status, 500);
+  assert.equal((await s.call({ action: "create", region, conditions: { region: "성수" }, options: [opts[0]], requestId })).status, 400);
   const confirm = setup([[/create_poll/, () => jsonResponse({ code: "22023", message: "CONFIRM_REQUIRED" }, 400)]]);
-  const c = await confirm.call({ action: "create", conditions: { region: "성수" }, options: opts, requestId });
+  const c = await confirm.call({ action: "create", region, conditions: { region: "성수" }, options: opts, requestId });
   assert.equal(c.status, 409);
   assert.equal((await c.json()).error.code, "CONFIRM_REQUIRED");
 });

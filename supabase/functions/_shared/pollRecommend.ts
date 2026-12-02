@@ -5,7 +5,7 @@ import { KAKAO_KEYWORD_URL, KAKAO_SEARCH_TIMEOUT_MS, KakaoError, kakaoDocuments,
 import type { SearchResult } from "./kakao.ts";
 import { buildMapLinks } from "./maps.ts";
 import { haversineMeters } from "./nearby.ts";
-import { BAR_WORDS, KIND_LABEL, kstToday } from "./pollPrompt.ts";
+import { BAR_WORDS, KIND_LABEL, cleanRegion, kstToday } from "./pollPrompt.ts";
 import type { Conditions, PollKind } from "./pollPrompt.ts";
 import { cleanText, isUnsafeText } from "./pollText.ts";
 import { errorName, safeDetail } from "./types.ts";
@@ -167,13 +167,14 @@ function inRegion(r: SavedRow, region: string, center: Center | null): boolean {
   return sameSido && addressHas(r.address, region);
 }
 
-/** 중심도 시·도도 모르면("중구") 여러 도시의 장소가 섞인다 → 가장 많이 저장한 시·도만 남긴다 */
+/** 중심도 시·도도 모르면("중구") 여러 도시의 장소가 섞인다 → 가장 많이 저장한 시·도만 남긴다 (같으면 가장 최근에 저장한 시·도, 그것도 같으면 이름순) */
 function oneSido(rows: SavedRow[], region: string, center: Center | null): SavedRow[] {
   if (center !== null || regionParts(region).sido !== null) return rows;
   const count = new Map<string | null, number>();
   for (const r of rows) count.set(addressSido(r.address), (count.get(addressSido(r.address)) ?? 0) + 1);
   if (count.size < 2) return rows;
-  const top = [...count].sort((a, b) => b[1] - a[1])[0][0];
+  const latest = (sido: string | null) => Math.max(...rows.filter((r) => addressSido(r.address) === sido).map((r) => Date.parse(r.created_at)));
+  const top = [...count].sort(([a, n], [b, m]) => m - n || latest(b) - latest(a) || ((a ?? "\uffff") < (b ?? "\uffff") ? -1 : 1))[0][0];
   return rows.filter((r) => addressSido(r.address) === top);
 }
 
@@ -276,6 +277,19 @@ export function areaLabel(region: string, center: Center | null, saved: readonly
   if (saved.length === 0) return null;
   const sido = addressSido(saved[0].address);
   return sido !== null && regionParts(region).sido === null ? `${sido} ${region}` : region;
+}
+
+const TITLE_REGION_FALLBACK = "우리 동네";
+/** 투표 제목에 넣을 수 있는 지역 글자 (SQL create_poll 과 같다). 긴 숫자는 전화번호일 수 있어 뺀다 */
+const titleSafe = (s: string | null | undefined): s is string => s != null && cleanRegion(s) === s && !/\d{3}/.test(s);
+
+/**
+ * 투표 제목의 지역. 회원이 적은 글자를 그대로 쓰지 않는다: 카카오가 같은 이름의 지역·역·장소를 찾았을 때(center)만 쓰고,
+ * 아니면 저장 장소 주소의 시·도 이름, 그것도 없으면 정해진 말을 쓴다 (주소는 회원이 고칠 수 있어 시·도만 믿는다)
+ */
+export function titleRegion(region: string, center: Center | null, saved: readonly SavedRow[]): string {
+  const known = center === null ? [] : [region, center.label, center.sido];
+  return [...known, ...(center === null ? saved.slice(0, 1).map((r) => addressSido(r.address)) : [])].find(titleSafe) ?? TITLE_REGION_FALLBACK;
 }
 
 export async function findCenter(region: string, o: KakaoOpts): Promise<{ center: Center | null; failures: string[] }> {

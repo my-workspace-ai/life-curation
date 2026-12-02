@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  addPick, areaNotice, courseArgsOf, newRequestId, putHandoffPrompt, takeHandoffPrompt, createPollsClient, dateChoices, describePollsFailure, EMPTY_CONDITIONS, leaders, manualNames, mergeConditions, optionsPayload, parseNotice,
+  addPick, areaNotice, courseArgsOf, createReadyCache, newRequestId, putHandoffPrompt, takeHandoffPrompt, createPollsClient, dateChoices, describePollsFailure, EMPTY_CONDITIONS, leaders, manualNames, mergeConditions, optionsPayload, parseNotice,
   pollStatus, regionChoices, removePick, shareMessage, swapPick, toCandidate, toOwnerPoll, withPollsAuth, type Candidate, type PollOption,
 } from '../polls.ts';
 import { palettes } from '../../theme/tokens.ts';
@@ -58,10 +58,11 @@ test('지역 칩: 여러 도시에 있는 이름은 시·도를 붙인다', () =
 
 test('읽지 못한 날짜와 반영하지 않는 말, 어느 지역인지 알린다', () => {
   const c = { ...EMPTY_CONDITIONS, region: '성수' };
-  assert.match(parseNotice(true, null, c, { dateMissed: true, ignored: [] }) ?? '', /날짜/);
-  assert.match(parseNotice(true, null, c, { dateMissed: false, ignored: ['조용한', '4명'] }) ?? '', /조용한, 4명/);
-  assert.match(parseNotice(true, null, EMPTY_CONDITIONS, { dateMissed: true, ignored: ['4명'] }) ?? '', /동네.*날짜.*4명/);
-  assert.equal(parseNotice(true, null, c, { dateMissed: false, ignored: [] }), null);
+  assert.match(parseNotice(true, null, c, { dateMissed: true, dateRange: false, ignored: [] }) ?? '', /날짜/);
+  assert.match(parseNotice(true, null, c, { dateMissed: false, dateRange: false, ignored: ['조용한', '4명'] }) ?? '', /조용한, 4명/);
+  assert.match(parseNotice(true, null, EMPTY_CONDITIONS, { dateMissed: true, dateRange: false, ignored: ['4명'] }) ?? '', /동네.*날짜.*4명/);
+  assert.equal(parseNotice(true, null, c, { dateMissed: false, dateRange: false, ignored: [] }), null);
+  assert.match(parseNotice(true, null, { ...c, date: '2026-12-05' }, { dateMissed: false, dateRange: true, ignored: [] }) ?? '', /첫날\(12월 5일/);
   assert.match(areaNotice('서울 중구') ?? '', /서울 중구/);
   assert.equal(areaNotice(null), null);
 });
@@ -92,10 +93,39 @@ test('준비 상태는 로그인 없이 확인하고 요청 id를 함께 보낸�
   const r = await c.status();
   assert.equal(r.ok && r.ready, true);
   assert.equal(sent[0].headers.Authorization, undefined);
-  await c.create(EMPTY_CONDITIONS, [], [], 'rid', 't');
+  await c.create(EMPTY_CONDITIONS, { label: '성수', sig: '1.a' }, [], [], 'rid', 't');
+  assert.deepEqual(sent[1].body.region, { label: '성수', sig: '1.a' });
   assert.equal(sent[1].body.requestId, 'rid');
   assert.equal(toOwnerPoll({ id: 'p', title: 't', region: '성수', can_reopen: true, removed: 2 })?.canReopen, true);
   assert.equal(toOwnerPoll({ id: 'p', title: 't', region: '성수', removed: 2 })?.removed, 2);
+});
+
+test('추천 응답에 서명한 지역이 없으면 투표를 만들 수 없으므로 실패로 본다', async () => {
+  const client = (region: unknown) => createPollsClient({ supabaseUrl: 'https://x.supabase.co', anonKey: 'k', fetch: async () => json({ ok: true, candidates: [], spares: [], region }) });
+  const ok = await client({ label: '성수', sig: '1.a' }).recommend(EMPTY_CONDITIONS, 't');
+  assert.deepEqual(ok.ok && ok.region, { label: '성수', sig: '1.a' });
+  for (const bad of [undefined, '성수', { label: '성수' }, { label: ' ', sig: '1.a' }]) assert.equal((await client(bad).recommend(EMPTY_CONDITIONS, 't')).ok, false);
+});
+
+test('준비 상태를 잠시 기억하고, 일시 장애에는 마지막 상태를 쓴다', async () => {
+  let now = 0;
+  let calls = 0;
+  let next: { ok: true; ready: boolean } | { ok: false; error: { code: 'SERVICE_UNAVAILABLE' | 'NOT_DEPLOYED'; message: string } } = { ok: true, ready: true };
+  const cache = createReadyCache(async () => { calls += 1; return next; }, () => now);
+  assert.equal(cache.last(), false);
+  assert.equal(await cache.check(), true);
+  assert.equal(await cache.check(), true);
+  assert.equal(calls, 1);
+  now += 5 * 60_000;
+  next = { ok: false, error: { code: 'SERVICE_UNAVAILABLE', message: '' } };
+  assert.equal(await cache.check(), true);
+  next = { ok: false, error: { code: 'NOT_DEPLOYED', message: '' } };
+  assert.equal(await cache.check(), false);
+  await cache.check();
+  assert.equal(calls, 3);
+  now += 30_000;
+  next = { ok: true, ready: true };
+  assert.equal(await cache.check(), true);
 });
 
 test('결과와 공유 문구', () => {

@@ -95,7 +95,9 @@ create table public.poll_reports (
   voter_key text not null check (voter_key ~ '^[0-9a-f]{32}$'),
   ip_key text not null check (ip_key ~ '^[0-9a-f]{32}$'),
   reason text not null check (reason in ('privacy', 'spam', 'other')),
-  -- 신고할 때 이 투표에 투표한 브라우저였는지. 아니면 기록만 하고 링크를 닫는 데 세지 않는다
+  -- 신고할 때 이 투표에 투표한 브라우저였는지
+  voter boolean not null,
+  -- 링크를 닫는 데 세는 신고인지 (투표한 브라우저이거나, 마감된 투표의 개인정보 신고). 아니면 기록만 한다
   counted boolean not null,
   created_at timestamptz not null default now(),
   primary key (poll_id, voter_key)
@@ -135,6 +137,16 @@ stable
 set search_path = ''
 as $$
   select p.closed_at is not null or p.closes_at <= now();
+$$;
+
+-- 이 마이그레이션이 적용됐는지 Edge Function이 확인한다 (polls_ready 가 있으면 같은 트랜잭션의 테이블·함수도 있다)
+create or replace function public.polls_ready()
+returns boolean
+language sql
+stable
+set search_path = ''
+as $$
+  select to_regclass('public.polls') is not null and to_regprocedure('public.analyze_consume_quota(text[], integer[], integer[])') is not null;
 $$;
 
 -- 후보 목록. p_counts 면 득표 수를, p_owner 면 저장 장소 id를 함께 (공개 조회는 p_owner = false)
@@ -449,7 +461,9 @@ begin
 end;
 $$;
 
--- 투표한 브라우저의 신고만 센다. 개인정보 신고는 한 건이면 바로, 나머지는 서로 다른 IP 3곳이면 링크를 닫는다.
+-- 투표한 브라우저의 신고를 센다. 개인정보 신고는 한 건이면 바로, 나머지는 서로 다른 IP 3곳이면 링크를 닫는다.
+-- 마감된 투표에는 새로 투표할 수 없으므로 투표하지 않은 브라우저의 개인정보 신고도 세고, 서로 다른 IP 3곳이면 닫는다.
+-- 한 번 센 신고는 만든 사람이 표를 초기화한 뒤 다시 신고해도 센 것으로 남긴다.
 -- 만든 사람이 다시 연 뒤에는 개인정보 신고도 3곳을 채워야 닫힌다 (한 사람이 계속 닫지 못하게). 두 번째로 닫히면 SQL Editor 에서만 연다
 create or replace function public.poll_report(p_token text, p_voter_key text, p_ip_key text, p_reason text)
 returns boolean
@@ -459,6 +473,7 @@ set search_path = ''
 as $$
 declare
   v_poll public.polls;
+  v_voter boolean;
   v_counted boolean;
 begin
   if coalesce(p_voter_key, '') !~ '^[0-9a-f]{32}$' or coalesce(p_ip_key, '') !~ '^[0-9a-f]{32}$'
@@ -469,19 +484,21 @@ begin
   if not found then
     raise exception 'NOT_FOUND' using errcode = 'P0002';
   end if;
-  v_counted := exists (select 1 from public.poll_voters v where v.poll_id = v_poll.id and v.voter_key = p_voter_key);
-  -- 같은 브라우저는 한 행. 세지 않는 신고로 표를 채우지 못하게 IP마다 5행, 투표마다 300행까지만 남긴다
+  v_voter := exists (select 1 from public.poll_voters v where v.poll_id = v_poll.id and v.voter_key = p_voter_key);
+  v_counted := v_voter or (p_reason = 'privacy' and public.poll_is_closed(v_poll));
+  -- 같은 브라우저는 한 행. 투표하지 않은 브라우저가 표를 채워 투표한 사람의 신고를 막지 못하게 따로 세고, IP마다 5행, 투표마다 300행까지만 남긴다
   if not exists (select 1 from public.poll_reports r where r.poll_id = v_poll.id and r.voter_key = p_voter_key) and (
-       (select count(*) from public.poll_reports r where r.poll_id = v_poll.id and r.ip_key = p_ip_key and r.counted = v_counted) >= 5
-    or (select count(*) from public.poll_reports r where r.poll_id = v_poll.id and r.counted = v_counted) >= 300) then
+       (select count(*) from public.poll_reports r where r.poll_id = v_poll.id and r.ip_key = p_ip_key and r.voter = v_voter) >= 5
+    or (select count(*) from public.poll_reports r where r.poll_id = v_poll.id and r.voter = v_voter) >= 300) then
     return v_counted;
   end if;
-  insert into public.poll_reports as r (poll_id, voter_key, ip_key, reason, counted, created_at)
-  values (v_poll.id, p_voter_key, p_ip_key, p_reason, v_counted, clock_timestamp())
+  insert into public.poll_reports as r (poll_id, voter_key, ip_key, reason, voter, counted, created_at)
+  values (v_poll.id, p_voter_key, p_ip_key, p_reason, v_voter, v_counted, clock_timestamp())
   on conflict (poll_id, voter_key) do update
-    set ip_key = excluded.ip_key, reason = excluded.reason, counted = excluded.counted, created_at = excluded.created_at;
+    set ip_key = excluded.ip_key, reason = excluded.reason, voter = r.voter or excluded.voter, counted = r.counted or excluded.counted, created_at = excluded.created_at
+  returning r.voter, r.counted into v_voter, v_counted;
   if v_counted and (
-       (p_reason = 'privacy' and v_poll.reopened_at is null)
+       (p_reason = 'privacy' and v_voter and v_poll.reopened_at is null)
     or (select count(distinct r.ip_key) from public.poll_reports r
         where r.poll_id = v_poll.id and r.counted and (v_poll.reopened_at is null or r.created_at > v_poll.reopened_at)) >= 3) then
     update public.polls p set hidden_at = now() where p.id = v_poll.id;
@@ -495,6 +512,8 @@ revoke all on function public.poll_text_is_unsafe(text) from public, anon, authe
 revoke all on function public.poll_clean_text(text) from public, anon, authenticated, service_role;
 revoke all on function public.purge_expired_polls() from public, anon, authenticated;
 grant execute on function public.purge_expired_polls() to service_role;
+revoke all on function public.polls_ready() from public, anon, authenticated;
+grant execute on function public.polls_ready() to service_role;
 revoke all on function public.poll_is_closed(public.polls) from public, anon, authenticated, service_role;
 revoke all on function public.poll_options_json(uuid, boolean, boolean) from public, anon, authenticated, service_role;
 revoke all on function public.poll_owner_json(public.polls) from public, anon, authenticated, service_role;
@@ -530,6 +549,10 @@ declare
   v_id uuid;
   v_left integer;
 begin
+  -- 회원 탈퇴 cascade: 투표도 곧 함께 지워진다. 여기서 polls 를 고치면 이미 없는 회원을 가리켜 외래 키 위반으로 탈퇴가 실패한다
+  if tg_op = 'DELETE' and not exists (select 1 from auth.users u where u.id = old.user_id) then
+    return old;
+  end if;
   for v_id in
     select p.id from public.polls p
     where exists (select 1 from public.poll_options o where o.poll_id = p.id and o.place_id = old.id)
@@ -562,6 +585,23 @@ create trigger places_forget_poll_copy_on_update after update of place_name, add
   for each row
   when ((old.place_name, old.address, old.lat, old.lng) is distinct from (new.place_name, new.address, new.lat, new.lng))
   execute function public.poll_forget_place();
+
+-- 종류는 장소를 가리키는 값이 아니어서 후보와 표를 남기고 예전 종류만 비운다. 고친 종류는 공개 확인을 받지 않았으므로 넣지 않는다
+create or replace function public.poll_forget_category()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  update public.poll_options o set category = null where o.place_id = new.id and o.category is not null;
+  return new;
+end;
+$$;
+revoke all on function public.poll_forget_category() from public, anon, authenticated, service_role;
+create trigger places_forget_poll_category_on_update after update of category on public.places
+  for each row when (old.category is distinct from new.category)
+  execute function public.poll_forget_category();
 
 -- 7. 정기 삭제 (pg_cron 이 이미 설치된 프로젝트에서만. 없어도 위 purge 경로와 조회 차단은 그대로 동작한다) -----------
 do $$

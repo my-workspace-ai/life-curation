@@ -6,26 +6,24 @@ import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
 import { PromptInput } from '@/components/PromptInput';
 import { PressableScale } from '@/components/PressableScale';
-import { pollsClient, putHandoffPrompt } from '@/lib/polls';
+import { createReadyCache, pollsClient, putHandoffPrompt } from '@/lib/polls';
 import { fontSize, fontWeight, lineHeight, size, spacing, type Colors } from '@/theme/tokens';
 import { useThemedStyles } from '@/theme/useTheme';
 
 // 앱을 켠 동안 마지막으로 확인한 준비 상태 (홈에 돌아올 때 카드가 깜빡이지 않게)
-let lastReady = false;
+const readyCache = createReadyCache(() => pollsClient.status());
 
 /** 홈: 문장을 쓰거나(키보드 받아쓰기) 눌러 후보를 추천받고 투표로 보낸다. 설계 docs/product/prompt-poll.md */
 export function PromptCard({ signedIn }: { signedIn: boolean }) {
   const styles = useThemedStyles(makeStyles);
   const [text, setText] = useState('');
-  // 서버가 투표까지 보낼 준비가 됐을 때만 카드를 보여 준다. 연결 실패는 준비 안 됨으로 보지 않고 마지막 상태를 쓴다
-  const [ready, setReady] = useState(lastReady);
+  // 서버가 투표까지 보낼 준비가 됐을 때만 카드를 보여 준다
+  const [ready, setReady] = useState(readyCache.last);
   useFocusEffect(
     useCallback(() => {
       let alive = true;
-      void pollsClient.status().then((r) => {
-        if (r.ok) lastReady = r.ready;
-        else if (r.error.code !== 'TIMEOUT' && r.error.code !== 'NETWORK_ERROR') lastReady = false;
-        if (alive) setReady(lastReady);
+      void readyCache.check().then((v) => {
+        if (alive) setReady(v);
       });
       return () => {
         alive = false;

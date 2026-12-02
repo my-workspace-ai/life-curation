@@ -144,7 +144,7 @@ export default function PollScreen() {
       {poll ? (
         <>
           <View style={styles.head}>
-            <Text style={styles.title} accessibilityRole="header">{poll.title}</Text>
+            <Text style={styles.title} accessibilityRole="header" lineBreakStrategyIOS="hangul-word">{poll.title}</Text>
             <Text style={styles.status} accessibilityLiveRegion="polite">{pollStatus(poll)}</Text>
           </View>
           {poll.hidden ? (

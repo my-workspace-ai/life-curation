@@ -42,6 +42,12 @@ export interface Candidate {
   sig: string | null;
 }
 
+/** 투표 제목에 들어갈 지역. 서버가 확인하고 서명한 값이라 create 에 그대로 되돌려 보낸다 */
+export interface SignedRegion {
+  label: string;
+  sig: string;
+}
+
 export interface PollOption {
   position: number;
   place_id: string | null;
@@ -79,6 +85,8 @@ export type ParseReason = null | 'unclear' | 'limit' | 'failed' | 'off';
 /** 문장에서 반영하지 못한 것 */
 export interface ParseExtra {
   dateMissed: boolean;
+  /** 여러 날을 적어 첫날을 골랐다 */
+  dateRange: boolean;
   ignored: string[];
 }
 export type KakaoState = 'ok' | 'partial' | 'fail' | 'off';
@@ -134,6 +142,12 @@ export function toCandidate(raw: unknown): Candidate | null {
   const sig = saved ? null : str(raw.sig);
   if (saved ? base.place_id === null : base.lat === null || sig === null) return null;
   return { ...base, place_id: saved ? base.place_id : null, source: saved ? 'saved' : 'suggested', reason: str(raw.reason) ?? '', manual: raw.manual === true, sig };
+}
+
+export function toSignedRegion(raw: unknown): SignedRegion | null {
+  const label = isObject(raw) ? str(raw.label) : null;
+  const sig = isObject(raw) ? str(raw.sig) : null;
+  return label && sig ? { label, sig } : null;
 }
 
 const list = <T>(raw: unknown, f: (x: unknown) => T | null): T[] => (Array.isArray(raw) ? raw.map(f).filter((x): x is T => x !== null) : []);
@@ -221,21 +235,22 @@ export function createPollsClient(config: PollsConfig) {
       return {
         ok: true, conditions: toConditions(r.body.conditions), understood: r.body.understood === true,
         reason: reason === 'unclear' || reason === 'limit' || reason === 'failed' || reason === 'off' ? reason : null,
-        dateMissed: r.body.dateMissed === true, ignored: list(r.body.ignored, str),
+        dateMissed: r.body.dateMissed === true, dateRange: r.body.dateRange === true, ignored: list(r.body.ignored, str),
       };
     },
-    async recommend(conditions: Conditions, token: string | null): Promise<Ok<{ candidates: Candidate[]; spares: Candidate[]; kakao: KakaoState; area: string | null }> | PollsFailure> {
+    async recommend(conditions: Conditions, token: string | null): Promise<Ok<{ candidates: Candidate[]; spares: Candidate[]; kakao: KakaoState; area: string | null; region: SignedRegion }> | PollsFailure> {
       const r = await call({ action: 'recommend', conditions }, token);
       if (!r.ok) return r;
-      if (!Array.isArray(r.body.candidates)) return fail('INVALID_RESPONSE');
+      const region = toSignedRegion(r.body.region);
+      if (!Array.isArray(r.body.candidates) || !region) return fail('INVALID_RESPONSE');
       const k = r.body.kakao;
       return {
         ok: true, candidates: list(r.body.candidates, toCandidate), spares: list(r.body.spares, toCandidate),
-        kakao: k === 'partial' || k === 'fail' || k === 'off' ? k : 'ok', area: str(r.body.area),
+        kakao: k === 'partial' || k === 'fail' || k === 'off' ? k : 'ok', area: str(r.body.area), region,
       };
     },
-    create(conditions: Conditions, cs: readonly Candidate[], confirmedPlaceIds: string[], requestId: string, token: string | null) {
-      return onePoll({ action: 'create', conditions, options: optionsPayload(cs), confirmedPlaceIds, requestId }, token);
+    create(conditions: Conditions, region: SignedRegion, cs: readonly Candidate[], confirmedPlaceIds: string[], requestId: string, token: string | null) {
+      return onePoll({ action: 'create', conditions, region, options: optionsPayload(cs), confirmedPlaceIds, requestId }, token);
     },
     async mine(token: string | null): Promise<Ok<{ polls: OwnerPoll[] }> | PollsFailure> {
       const r = await call({ action: 'mine' }, token);
@@ -305,13 +320,14 @@ export function describePollsFailure(f: PollsFailure): { title: string; message:
 }
 
 /** 칩 위에 보여 줄 안내: 이해하지 못한 이유, 빠진 지역, 읽지 못한 날짜, 추천에 쓰지 않는 말 */
-export function parseNotice(understood: boolean, reason: ParseReason, c: Conditions, extra: ParseExtra = { dateMissed: false, ignored: [] }): string | null {
+export function parseNotice(understood: boolean, reason: ParseReason, c: Conditions, extra: ParseExtra = { dateMissed: false, dateRange: false, ignored: [] }): string | null {
   if (reason === 'limit') return '오늘은 문장으로 더 찾을 수 없어요. 아래에서 직접 골라 주세요.';
   if (reason === 'failed' || reason === 'off') return '지금은 문장을 읽을 수 없어요. 아래에서 직접 골라 주세요.';
   const out: string[] = [];
   if (!understood) out.push('무엇을 찾는지 이해하지 못했어요. 아래에서 직접 골라 주세요.');
   else if (c.region === null) out.push('어느 동네인지 알려 주세요.');
   if (extra.dateMissed) out.push('날짜를 읽지 못했거나 이미 지난 날짜예요. 아래에서 골라 주세요. 90일 뒤보다 먼 내년 날짜는 연도까지 적어 주세요.');
+  if (extra.dateRange && c.date !== null) out.push(`여러 날을 적어 첫날(${formatCourseDate(c.date) ?? c.date})로 찾았어요. 다른 날이면 아래에서 골라 주세요.`);
   if (extra.ignored.length > 0) out.push(`'${extra.ignored.join(', ')}'은(는) 추천에 반영하지 않았어요.`);
   return out.length > 0 ? out.join(' ') : null;
 }
@@ -319,6 +335,29 @@ export function parseNotice(understood: boolean, reason: ParseReason, c: Conditi
 /** 어느 지역으로 봤는지 */
 export const areaNotice = (area: string | null): string | null =>
   area === null ? null : `${area} 주변에서 찾았어요. 다른 곳이면 '부산 중구'처럼 시·도를 함께 적어 주세요.`;
+
+// ---- 준비 상태 ----
+/** 준비됨은 5분, 안 됨은 30초 동안 다시 묻지 않는다 (홈에 올 때마다 서버를 부르지 않게) */
+export const READY_TTL_MS = 5 * 60_000;
+export const NOT_READY_TTL_MS = 30_000;
+
+/** 준비 상태를 잠시 기억한다. 연결 실패와 일시 장애는 준비 안 됨으로 보지 않고 마지막 상태를 쓴다 */
+export function createReadyCache(status: () => Promise<Ok<{ ready: boolean }> | PollsFailure>, now: () => number = Date.now) {
+  let ready = false;
+  let at: number | null = null;
+  return {
+    last: () => ready,
+    async check(): Promise<boolean> {
+      if (at !== null && now() - at < (ready ? READY_TTL_MS : NOT_READY_TTL_MS)) return ready;
+      const r = await status();
+      if (r.ok) ready = r.ready;
+      else if (r.error.code === 'TIMEOUT' || r.error.code === 'NETWORK_ERROR' || r.error.code === 'SERVICE_UNAVAILABLE') return ready;
+      else ready = false;
+      at = now();
+      return ready;
+    },
+  };
+}
 
 /** 투표 만들기 요청 id (다시 보내도 투표가 하나만 생기게). 추측을 막는 값이 아니라 Math.random 으로 충분하다 */
 export function newRequestId(): string {

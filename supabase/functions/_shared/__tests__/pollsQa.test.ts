@@ -21,7 +21,7 @@ const b64 = (s: string) => Buffer.from(s).toString("base64url");
 const jwt = (sub: string) => `${b64('{"alg":"HS256"}')}.${b64(JSON.stringify({ sub, role: "authenticated" }))}.c2ln`;
 
 function setup(routes: Route[], over: Partial<PollsDeps> = {}, uid = UID) {
-  const f = fakeFetch([[/\/auth\/v1\/user$/, () => jsonResponse({ id: uid })], ...routes]);
+  const f = fakeFetch([[/\/auth\/v1\/user$/, () => jsonResponse({ id: uid })], ...routes, [/rpc\/polls_ready/, () => jsonResponse(true)]]);
   const store = fakeStore();
   const deps: PollsDeps = {
     fetch: f.fetch, supabaseUrl: "https://proj.supabase.co", supabaseAnonKey: "ANON", serviceRoleKey: "sb_secret_x", kakaoRestApiKey: "KAKAO",
@@ -231,7 +231,7 @@ test("추천 후보는 서명한 값 그대로일 때만 투표에 넣는다", a
   assert.equal(rec.area, "서울 성동구 성수역");
   assert.equal(rec.candidates[0].place_name, "새 가게1");
   const opt = rec.candidates.map((c: Record<string, unknown>) => ({ place_name: c.place_name, address: c.address, category: c.category, lat: c.lat, lng: c.lng, sig: c.sig }));
-  const body = (options: unknown, requestId: unknown = RID) => ({ action: "create", conditions: { region: "성수" }, options, requestId });
+  const body = (options: unknown, requestId: unknown = RID) => ({ action: "create", region: rec.region, conditions: { region: "성수" }, options, requestId });
   assert.equal((await s.call(body(opt))).status, 200);
   assert.equal(sent!.p_user_id, UID);
   assert.equal(sent!.p_request_id, RID);
