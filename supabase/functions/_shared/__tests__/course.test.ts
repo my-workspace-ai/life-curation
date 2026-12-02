@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { handlePlaces } from "../../places/handler.ts";
 import type { PlacesDeps } from "../../places/handler.ts";
 import {
-  TRANSPORT_RULES, arrangeSaved, centroid, fillAnchor, kindOfCategory, legDistances, normalizeSlots, pickFill,
+  TRANSPORT_RULES, arrangeSaved, backtrackMeters, centroid, fillAnchor, kindOfCategory, legDistances, normalizeSlots, pickFill,
 } from "../course.ts";
 import type { CourseCandidate } from "../course.ts";
 import type { SearchResult } from "../kakao.ts";
@@ -117,13 +117,91 @@ test("pickFill: 앞·뒤 칸 거리 합이 가장 짧은 곳, 저장·코스 장
   const prev = { lat: north(0), lng: C_LNG };
   const next = { lat: north(1000), lng: C_LNG };
   // 사이에 있는 곳은 합이 1000으로 같다 → 이름 순. 바깥쪽은 더 길다
-  const r = pickFill([sr("바깥", 1500), sr("나 사이", 500), sr("가 사이", 200)], prev, next, prev, []);
+  const r = pickFill([sr("바깥", 1500), sr("나 사이", 500), sr("가 사이", 200)], [prev], [next], prev, []);
   assert.equal(r?.place_name, "가 사이");
-  const excluded = pickFill([sr("가 사이", 200), sr("바깥", 1500)], prev, next, prev, ["가사이"]);
+  const excluded = pickFill([sr("가 사이", 200), sr("바깥", 1500)], [prev], [next], prev, ["가사이"]);
   assert.equal(excluded?.place_name, "바깥");
-  assert.equal(pickFill([], prev, next, prev, []), null);
+  assert.equal(pickFill([], [prev], [next], prev, []), null);
   // 이웃이 없으면 기준점에서 가까운 곳
-  assert.equal(pickFill([sr("먼 곳", 900), sr("가까운 곳", 100)], null, null, prev, [])?.place_name, "가까운 곳");
+  assert.equal(pickFill([sr("먼 곳", 900), sr("가까운 곳", 100)], [], [], prev, [])?.place_name, "가까운 곳");
+});
+
+// ---- 되돌아가는 동선 ----
+
+const east = (m: number) => C_LNG + (m / (6_371_008.8 * Math.cos((C_LAT * Math.PI) / 180))) * (180 / Math.PI);
+/** 기준점에서 동쪽 x·북쪽 y 미터 */
+const at = (x: number, y: number) => ({ lat: north(y), lng: east(x) });
+const candAt = (id: string, category: string, x: number, y: number): CourseCandidate => ({ id, place_name: id, address: null, category, ...at(x, y) });
+const near = (v: number, want: number, tol = 1) => assert.ok(Math.abs(v - want) <= tol, `${v} ≈ ${want}`);
+
+test("backtrackMeters: 직진·직각은 0, 되돌아가면 짧은 쪽 구간만큼", () => {
+  assert.equal(backtrackMeters([]), 0);
+  assert.equal(backtrackMeters([at(0, 0), at(500, 0)]), 0);
+  near(backtrackMeters([at(0, 0), at(500, 0), at(1000, 0)]), 0);
+  near(backtrackMeters([at(0, 0), at(500, 0), at(500, 500)]), 0, 2);
+  near(backtrackMeters([at(0, 0), at(1000, 0), at(700, 0)]), 300);
+  near(backtrackMeters([at(0, 0), at(300, 0), at(-700, 0)]), 300);
+  // 60도로 꺾이면 절반 (정삼각형)
+  near(backtrackMeters([at(0, 0), at(600, 0), at(300, 519.6)]), 300, 2);
+  // 같은 자리에 머무는 구간은 0
+  assert.equal(backtrackMeters([at(0, 0), at(0, 0), at(300, 0)]), 0);
+});
+
+test("backtrackMeters: 같은 건물이나 바로 옆 장소를 거쳐도 되돌아간 길을 센다", () => {
+  near(backtrackMeters([at(0, 0), at(600, 0), at(600, 0), at(0, 0)]), 600);
+  near(backtrackMeters([at(0, 0), at(600, 0), at(605, 0), at(0, 0)]), 600, 5);
+  near(backtrackMeters([at(0, 0), at(600, 0), at(600, 40), at(0, 40)]), 600, 5);
+  assert.equal(backtrackMeters([at(0, 0), at(600, 0), at(610, 0)]), 0);
+});
+
+test("backtrackMeters: 날짜변경선을 넘어도 짧은 쪽 거리로 센다", () => {
+  const back = backtrackMeters([{ lat: 0, lng: 179.995 }, { lat: 0, lng: -179.999 }, { lat: 0, lng: 179.999 }]);
+  near(back, 222, 2);
+});
+
+test("backtrackMeters: 엇갈리는 구간은 짧은 쪽 길이를 더한다", () => {
+  // (0,0)→(1000,0)→(500,400)→(500,-100): 첫 구간과 셋째 구간이 엇갈린다
+  const crossed = backtrackMeters([at(0, 0), at(1000, 0), at(500, 400), at(500, -100)]);
+  const open = backtrackMeters([at(0, 0), at(1000, 0), at(500, 400), at(500, 100)]);
+  assert.ok(crossed - open > 450, `${crossed} ${open}`);
+  // 한 바퀴 돌아 처음 자리로 오는 것은 엇갈림이 아니다
+  near(backtrackMeters([at(0, 0), at(500, 0), at(500, 500), at(0, 500), at(0, 0)]), 0, 3);
+});
+
+test("backtrackMeters: 방향을 뒤집어도 같다", () => {
+  const path = [at(0, 0), at(800, 100), at(200, 300), at(900, -200)];
+  near(backtrackMeters(path), backtrackMeters([...path].reverse()), 0.5);
+});
+
+test("arrangeSaved: 거리가 조금 길어도 되돌아가지 않는 조합을 고른다", () => {
+  // 볼거리(0) → 카페(600) 다음 저녁: 되돌아가는 back(거리 400)보다 앞으로 가는 fwd(거리 500)
+  const cs = [candAt("s", "공원", 0, 0), candAt("c", "카페", 600, 0), candAt("back", "한식", 200, 0), candAt("fwd", "한식", 1100, 0)];
+  assert.deepEqual(arrangeSaved(cs, ["sight", "cafe", "dinner"], 1500).map((c) => c?.id), ["s", "c", "fwd"]);
+});
+
+test("arrangeSaved: 훨씬 멀리 돌아가면서까지 되돌아감을 피하지는 않는다", () => {
+  const cs = [candAt("s", "공원", 0, 0), candAt("c", "카페", 600, 0), candAt("back", "한식", 400, 0), candAt("z-far", "한식", 1900, 0)];
+  assert.deepEqual(arrangeSaved(cs, ["sight", "cafe", "dinner"], 1500).map((c) => c?.id), ["s", "c", "back"]);
+});
+
+test("arrangeSaved: 채운 칸 수와 취향이 되돌아감보다 먼저다", () => {
+  const cs = [candAt("l", "한식", 0, 0), candAt("c", "카페", 600, 0), candAt("back", "한식", 10, 0)];
+  assert.equal(arrangeSaved(cs, ["lunch", "cafe", "dinner"], 1500).filter((c) => c !== null).length, 3);
+  const taste = [...cs, candAt("fwd", "한식", 1100, 0)];
+  const r = arrangeSaved(taste, ["lunch", "cafe", "dinner"], 1500, new Set(["l", "back"])).map((c) => c?.id);
+  assert.deepEqual([...r].sort(), ["back", "c", "l"]);
+});
+
+const srAt = (name: string, x: number, y: number): SearchResult => ({ place_name: name, address: null, category: "한식", ...at(x, y) });
+
+test("pickFill: 앞앞 칸까지 보고 되돌아가는 추천보다 앞으로 가는 추천을 고른다", () => {
+  const before = [at(0, 0), at(600, 0)];
+  const results = [srAt("뒤쪽", 200, 0), srAt("앞쪽", 1050, 0)]; // 600에서 400 / 450
+  assert.equal(pickFill(results, before, [], at(600, 0), [])?.place_name, "앞쪽");
+  // 앞 칸이 하나뿐이면 어느 쪽도 되돌아감이 아니므로 가까운 곳
+  assert.equal(pickFill(results, [at(600, 0)], [], at(600, 0), [])?.place_name, "뒤쪽");
+  // 첫 칸을 채울 때는 뒤 칸들의 진행 방향을 본다
+  assert.equal(pickFill([srAt("안쪽", 300, 0), srAt("바깥쪽", -350, 0)], [], [at(0, 0), at(600, 0)], at(0, 0), [])?.place_name, "바깥쪽");
 });
 
 test("legDistances: 첫 칸 null, 나머지 앞 칸에서 직선 거리, 합계", () => {
@@ -426,4 +504,17 @@ test("course: 시간 10회를 넘으면 429 코스 안내, search 버킷은 그�
   assert.match((await res.json()).error.message, /코스 짜기가 너무 많아요/);
   const searchHour = [...store.counters.entries()].find(([k]) => k.startsWith("places-search:") && k.includes(":h:"));
   assert.equal(searchHour?.[1], 2);
+});
+
+test("course: 카카오 추천도 앞앞 칸까지 보고 되돌아가지 않는 곳을 고른다", async () => {
+  const { fetch } = fakeFetch(routes({
+    places: () => jsonResponse([row(P1, "공원", "공원", 0), row(P2, "카페", "카페", 600)]),
+    fd6: () => jsonResponse({ documents: [kdoc("뒤쪽 식당", 200), kdoc("앞쪽 식당", 1050)] }),
+  }));
+  const { d } = deps(fetch);
+  const res = await handlePlaces(req(courseBody({ placeIds: [P1, P2], slots: ["sight", "cafe", "dinner"] })), d);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.deepEqual(body.course.stops.map((s: { place_name: string }) => s.place_name), ["공원", "카페", "앞쪽 식당"]);
+  assert.deepEqual(body.course.stops.map((s: { leg_distance_m: number | null }) => s.leg_distance_m), [null, 600, 450]);
 });
