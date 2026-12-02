@@ -319,6 +319,37 @@
 - 실패 `{ "ok": false, "error": { "code", "message" } }`: `BAD_REQUEST` 400, `AUTH_REQUIRED` 401(토큰 없음·잘못됨), `FORBIDDEN` 403(최고 관리자 아님), `CONFIG_MISSING` 500(`HIKERAPI_KEY` 없음), `UPSTREAM_FAILED` 502.
 - 함수는 사용자 토큰으로 `rpc/is_super_admin`을 불러 권한을 확인한다. HikerAPI 키는 응답·로그에 남기지 않는다. 게이트웨이 JWT 검증은 끈다(`verify_jwt = false`).
 
+## 문장 추천과 투표 — `polls` 함수 (2026-12-02 추가, 마이그레이션 `20261202200000_prompt_polls.sql`, 설계 `docs/product/prompt-poll.md`)
+- `POST /functions/v1/polls`, 본문 `{ "action": ... }`. 게이트웨이 JWT 검증은 끈다(`verify_jwt = false`).
+- 회원 액션(`parse`·`recommend`·`create`·`mine`·`close`·`reopen`·`reset`·`delete`)은 `places`와 같은 방식으로 사용자 토큰을 확인한다. 공개 액션(`view`·`vote`·`report`)은 토큰을 확인하지 않으며 웹 투표 페이지가 헤더 없이 호출한다.
+- `status`는 토큰 없이 호출하며 `{ ok: true, ready: boolean }`을 돌려준다. `POLL_WEB_BASE_URL`·`ANALYZE_IP_SALT`·service_role 키가 모두 있고 마이그레이션이 적용됐으면(`polls_ready` RPC) `ready: true`. 하나라도 없으면 `parse`·`recommend`·`create`는 Claude·카카오 호출과 한도 차감 전에 `CONFIG_MISSING`으로 답한다. 공개 액션은 환경변수가 없을 때 `CONFIG_MISSING`으로 답한다. DB가 일시적으로 답하지 않으면 `SERVICE_UNAVAILABLE`로 답하며 준비 안 됨으로 판정하지 않는다. 함수 인스턴스는 DB 확인 결과를 준비됨이면 5분, 안 됨이면 30초 동안 기억하고 앱도 같은 시간 동안 다시 묻지 않는다.
+- CORS는 `POLL_WEB_BASE_URL`의 출처를 허용한다(로컬 주소면 다른 로컬 주소도). 공개 액션에 다른 `Origin`이 있으면 `FORBIDDEN`으로 거절한다.
+- 실패 `{ "ok": false, "error": { "code", "message" } }`: `BAD_REQUEST` 400, `AUTH_REQUIRED` 401, `FORBIDDEN` 403, `NOT_FOUND` 404, `CONFIRM_REQUIRED`·`LIMIT_EXCEEDED`·`CLOSED` 409, `RATE_LIMITED` 429(`Retry-After`), `CONFIG_MISSING` 500, `SEARCH_FAILED` 502, `SERVICE_UNAVAILABLE` 503.
+- 요청 본문이 8KB를 넘으면 `BAD_REQUEST`로 거절한다.
+
+타입:
+- `PollKind` = `"meal" | "cafe" | "sight" | "bar"`
+- `Conditions` = `{ region: string | null, date: "YYYY-MM-DD" | null, kind: PollKind | null, keyword: string | null }`. `region` 20자 이하(한글·영문·숫자·공백·`·`), `keyword` 15자 이하.
+- `Candidate` = `{ source: "saved" | "suggested", place_id: uuid | null, place_name, address: string | null, category: string | null, lat: number | null, lng: number | null, naver_map_url, kakao_map_url, reason: string, manual: boolean, sig?: string }`. `sig` = 검색 결과 후보의 서명(회원·제목 지역별, 24시간). `manual` = 직접 추가하거나 고친 장소. `reason`은 앱에서만 보여 주고 투표 링크에는 넣지 않는다.
+- `SignedRegion` = `{ label: string, sig: string }`. 서버가 확인한 투표 제목의 지역과 서명(회원별, 24시간).
+- `PollOption` = `{ position: 0~4, place_name, address, category, lat, lng, naver_map_url, kakao_map_url, votes: number | null }`
+
+회원 액션:
+- `parse` `{ text }`(1~200자) → `{ ok: true, conditions, understood: boolean, reason: null | "unclear" | "limit" | "failed" | "off", dateMissed: boolean, dateRange: boolean, ignored: string[] }`. `dateMissed` = 날짜로 보이는 말이 있는데 찾지 못했거나 지났음, `dateRange` = 여러 날을 적어 첫날을 `date`에 넣었음, `ignored` = 추천에 반영하지 않는 말(최대 4개). Claude Haiku 5.5로 조건만 추출한다. `region`(덩어리별)·`keyword`는 문장에 있는 글자일 때만 받는다. 연도 없는 월·일은 올해로 해석하고 지났으면 내년 날짜가 오늘(KST)부터 90일 이내일 때만 내년으로 해석한다. 더 멀면 null이다. 문장에 적힌 연도는 그대로 사용하고 지난 날짜는 null로 바꾼다. 날짜는 모델이 고른 요일 코드로 서버가 한국 날짜를 계산한다. 문장과 맞지 않는 코드(지난 날, "내후년", "다다음 주", "3일 뒤", 문장에 없는 월·일)는 null로 바꾼다. 호출 실패·한도·이해 실패는 200에 `understood: false`와 빈 조건으로 답한다. 문장은 저장하거나 로그로 남기지 않는다.
+- `recommend` `{ conditions }`(`region` 필수) → `{ ok: true, candidates: Candidate[], spares: Candidate[], kakao: "ok" | "partial" | "fail" | "off", area: string | null, region: SignedRegion }`. `area` = 서버가 해석한 지역. `region.label`은 카카오에서 같은 이름의 지역·역·장소를 찾았으면 `conditions.region`, 찾지 못했으면 저장 장소 주소의 시·도, 시·도도 없으면 "우리 동네"다. `candidates`는 최대 5곳, `spares`는 바꾸기용 최대 10곳. 저장 장소는 가 보지 않은 곳만 넣는다. 카카오로 지역 위치를 찾지 못하면 주소에 지역 이름이 있는 저장 장소만 고른다.
+- `create` `{ region, conditions, options, confirmedPlaceIds, requestId }` → `{ ok: true, poll: OwnerPoll }`. `region` = `recommend`가 준 `SignedRegion` 그대로(후보가 모두 저장 장소여도 필요). `conditions.region`은 사용하지 않는다. `options` 2~5개, 각각 `{ place_id }` 또는 `{ place_name, address, category, lat, lng, sig }`(`recommend`가 준 값 그대로, 다르거나 하루가 지났으면 `BAD_REQUEST`). 같은 `requestId`(uuid)로 다시 보내면 먼저 만든 투표를 돌려준다. 약속 날짜가 끝나는 한국 자정과 7일 뒤 중 이른 때에 마감한다. 저장 장소 정보는 서버가 DB에서 복사한다. `manual` 장소의 id가 `confirmedPlaceIds`(공개해도 된다고 확인한 저장 장소 id)에 없으면 `CONFIRM_REQUIRED`. 한국 날짜로 하루 10개(지워도 줄지 않음)·보관 중 30개를 넘으면 `LIMIT_EXCEEDED`.
+- `OwnerPoll` = `{ id, title, share_url, region, date, kind, created_at, closes_at, purge_at, closed, decided: position | null, hidden, can_reopen, removed, voters, options: (PollOption & { place_id })[] }`
+- `mine` → `{ ok: true, polls: OwnerPoll[] }`(최근 순). `close` `{ pollId, position | null }` → `{ ok: true, poll }`(다시 부르면 정해진 곳만 바꾼다). `delete` `{ pollId }` → `{ ok: true }`. `reopen` `{ pollId }` → 신고로 닫힌 링크를 한 번 다시 연다(두 번째는 `LIMIT_EXCEEDED`). `reset` `{ pollId }` → 받은 표를 모두 지운다(마감 뒤 `CLOSED`).
+- 저장 장소를 지우거나 이름·주소·위치를 고치면 그 후보와 표가 투표에서 빠지고 `removed`가 늘어난다. 후보가 한 곳 남으면 투표를 마감하고 없으면 투표를 지운다. 종류(`category`)만 고치면 후보와 표는 남기고 사본의 종류를 비운다.
+
+공개 액션 (`token` = 링크의 32자 hex, `voterId` = 브라우저가 만든 무작위 uuid):
+- `view` `{ token, voterId }` → `{ ok: true, poll: PublicPoll }`. `PublicPoll` = `{ title, date, closes_at, closed, decided, my_votes: position[], removed: number, voters: number | null, options: PollOption[] }`. `voters`·`votes`는 투표했거나 마감된 뒤에만 숫자이고 그 전에는 null이다.
+- `vote` `{ token, voterId, positions }`(1~5개) → `{ ok: true, poll: PublicPoll }`. 같은 브라우저가 다시 보내면 이전 선택을 바꾼다. 마감 뒤에는 `CLOSED`, 투표 하나에 100명이나 같은 IP 8명을 넘으면 `LIMIT_EXCEEDED`로 거절한다.
+- `report` `{ token, voterId, reason: "privacy" | "spam" | "other" }` → `{ ok: true, counted: boolean }`. 투표한 브라우저의 신고를 집계한다(`counted`). `privacy`는 한 건, 나머지는 서로 다른 IP 3곳이면 링크가 `NOT_FOUND`가 된다. 마감된 투표에서는 투표하지 않은 브라우저의 `privacy`도 집계하고 서로 다른 IP 3곳이면 링크를 닫는다. 링크를 다시 연 뒤에는 `privacy`도 3곳을 채워야 닫는다. 한 번 집계한 신고는 투표 초기화 뒤 다시 신고해도 집계에 남는다.
+- `view`·`mine`·`create`는 삭제 시점이 지난 투표를 함께 지운다. 익명 로그인 계정은 회원 액션에서, 정지·탈퇴 계정은 `create`에서도 `AUTH_REQUIRED`로 거절한다. 공개 액션의 IP는 `cf-connecting-ip`, 없으면 `x-forwarded-for` 마지막 항목이다.
+- 공개 응답에는 만든 사람·투표 id·저장 장소 id·메모·캡션·영상 링크가 없다.
+- 호출 한도(KST): `parse` 회원 하루 20·전체 하루 200, `recommend` 회원 시간 20·하루 60, `view` IP 시간 240, `vote`·`report` IP 시간 60. `parse`는 호출 횟수를 집계할 수 없으면 Claude를 호출하지 않는다. 나머지는 저장소 오류가 나도 통과시킨다.
+
 ## 알려진 한계 (2026-12-01)
 - 사용자 토큰처럼 보이는 위조 JWT 중 서명 키로 판단할 수 없는 것(HS256, 모르는 `kid`)을 보내면 요청마다 `GET /auth/v1/user`를 한 번 부른다. 그 경로의 한도가 차도 ES256 토큰을 가진 회원은 영향이 없다. 이 호출 자체에는 호출 제한이 없다 (IP 한도는 분석 단계에서만 쓴다).
 - 계정을 삭제해도(`auth.users` cascade) Storage `thumbnails/{user_id}/` 파일은 남는다. 계정 삭제 기능을 만들 때 함께 지운다.

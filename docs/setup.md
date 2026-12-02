@@ -167,6 +167,54 @@ npx expo run:ios --device <UDID> --configuration Release
 - 비용 단가(환율 ₩1,400, Haiku 5.5 입력 $0.10·출력 $0.50 / 100만 토큰, HikerAPI 무료 100회)는 `app/src/lib/adminCost.ts`의 `COST_RATES`에 있다. HikerAPI 호출당 단가를 정하면 `hikerapiUsdPerCall`에 넣고 앱을 다시 빌드한다. 정하기 전에는 비용이 "₩—"로 나온다.
 - 지표·한도·실패 탭(마이그레이션 `20261202180000_admin_insights.sql`, 함수 `admin`): `supabase db push --linked` → `analyze`·`places`·`admin` 함수 배포(병합 시 CI 자동) → 앱 새 빌드 순서로 반영한다. 새 secret은 없다(`admin`은 analyze와 같은 `HIKERAPI_KEY`를 사용한다). 한도는 관리자 화면 "한도" 탭에서 바꾸고, 바꾼 값은 1분 안에 함수에 적용된다. 지표 정의와 판단 근거는 `docs/product/admin.md`에 있다.
 
+## 6-3. 투표 웹 페이지 (문장 추천과 투표)
+
+설계와 호스팅 비교는 `docs/product/prompt-poll.md` 7~8절에 있다. 가입과 로그인은 직접 한다.
+
+1. [Cloudflare](https://dash.cloudflare.com/sign-up)에 무료로 가입하고 Workers 메뉴에서 `workers.dev` 서브도메인을 정한다.
+2. 투표 페이지를 올린다.
+
+```bash
+cd web/poll && npx wrangler login
+```
+
+```bash
+cd web/poll && npx wrangler deploy
+```
+
+3. 배포 명령이 출력한 주소를 서버에 설정한다. 주소 끝에 `/p`를 붙이지 않는다.
+
+```bash
+supabase secrets set POLL_WEB_BASE_URL=https://life-curation-poll.<서브도메인>.workers.dev
+```
+
+4. 마이그레이션(`20261202200000_prompt_polls.sql`)을 올리고 `supabase functions deploy polls --no-verify-jwt`로 배포한다.
+
+5. 준비 상태를 확인한다. `{"ok":true,"ready":true}`가 나와야 한다. `ready`가 `false`면 secret이나 마이그레이션이 빠진 상태이며 30초 뒤 다시 확인한다.
+
+```bash
+curl -s -X POST https://txxxapjwlakspgzydgtl.supabase.co/functions/v1/polls -H 'content-type: application/json' -d '{"action":"status"}'
+```
+
+6. 링크를 보내기 전에 투표자의 IP가 제대로 구분되는지 확인한다. 함수는 `cf-connecting-ip`를 읽고 없으면 `x-forwarded-for` 마지막 항목을 읽는다. Supabase 앞단이 어떤 값을 넘기는지는 배포한 뒤에만 알 수 있다. 이 값이 사용자마다 다르지 않고 프록시 주소로 묶이면 투표 하나에 8명까지만 투표할 수 있고 9번째 사람부터 `LIMIT_EXCEEDED`를 받는다. 조회(IP당 시간 240회)와 투표·신고(60회) 한도도 모든 사람이 함께 사용하게 된다.
+
+   1. 앱에서 확인용 투표를 하나 만들고 같은 링크를 와이파이를 쓰는 컴퓨터와 와이파이를 끈 휴대전화(통신사 망)에서 열어 한 번씩 투표한다.
+   2. SQL Editor에서 확인한다. `voters`와 `ips`가 모두 2면 정상이다. `ips`가 1이면 프록시 주소로 묶인 것이므로 링크를 보내지 말고 다음 단계로 간다.
+
+   ```sql
+   select count(*) as voters, count(distinct v.ip_key) as ips
+   from public.poll_voters v
+   where v.poll_id = (select id from public.polls order by created_at desc limit 1);
+   ```
+
+   3. 호출하는 쪽이 헤더를 위조할 수 있는지 확인한다. 아래 명령의 `<토큰>`에 링크의 32자를 넣어 두 번 실행한다(두 번째는 `voterId` 끝자리와 `cf-connecting-ip` 값을 바꾼다). 그 뒤 위 SQL에서 `voters`가 2 늘고 `ips`가 1 이하로 늘면 정상이다. `ips`가 2 늘면 함수가 위조한 IP를 받은 것이라 IP 한도를 피할 수 있다.
+
+   ```bash
+   curl -s -X POST https://txxxapjwlakspgzydgtl.supabase.co/functions/v1/polls -H 'content-type: application/json' -H 'cf-connecting-ip: 203.0.113.1' -H 'x-forwarded-for: 203.0.113.1' -d '{"action":"vote","token":"<토큰>","voterId":"00000000-0000-4000-8000-000000000001","positions":[0]}'
+   ```
+
+   4. 하나라도 정상이 아니면 `polls/handler.ts`의 `publicIp`가 읽는 헤더를 고치고 함수를 다시 배포한 뒤 1번부터 다시 확인한다. 확인용 투표는 앱에서 지운다.
+
 ## 7. (선택) `redesign/expo-supabase`에 병합되면 자동 배포
 GitHub 저장소 → Settings → Secrets and variables → Actions 에 추가:
 - `SUPABASE_ACCESS_TOKEN`: Supabase 대시보드 → Account → Access Tokens에서 발급

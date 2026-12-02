@@ -5,6 +5,7 @@ import { router } from 'expo-router';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
 import { ClipboardSuggestion } from '@/components/ClipboardSuggestion';
+import { PromptCard } from '@/components/PromptCard';
 import { displayNameOf, useSession } from '@/lib/auth';
 import { extractFirstUrl } from '@/lib/extractUrl';
 import { authAvailable } from '@/lib/supabase';
@@ -45,6 +46,8 @@ export default function Home() {
           </Text>
           <Text style={styles.subtitle}>쇼츠, 릴스, 틱톡 링크를 넣으면 캡션에서 장소를 찾아 카드로 보여 드려요.</Text>
         </View>
+
+        {authAvailable ? <PromptCard signedIn={!!session} /> : null}
 
         <Card style={styles.inputCard}>
           <Text style={styles.cardTitle} accessibilityRole="header">
