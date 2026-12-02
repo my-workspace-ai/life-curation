@@ -16,12 +16,13 @@ export function PromptCard({ userId }: { userId: string | null }) {
   const [text, setText] = useState('');
   /** 서버가 투표까지 보낼 준비가 됐는지. 준비됐을 때만 카드를 보여 준다 */
   const [ready, setReady] = useState(pollsReady.last);
-  /** 추천 화면에서 고르던 후보가 남아 있는지 */
-  const [hasDraft, setHasDraft] = useState(false);
+  /** 추천 화면에서 고르던 후보나 쓰던 문장이 남아 있으면 이어 가는 링크의 문구 */
+  const [draftLabel, setDraftLabel] = useState<string | null>(null);
   useFocusEffect(
     useCallback(() => {
       let alive = true;
-      setHasDraft(readPollDraft(userId) !== null);
+      const draft = readPollDraft(userId);
+      setDraftLabel(draft === null ? null : draft.picks ? '고르던 후보 이어서 보기' : '쓰던 문장 이어서 쓰기');
       void pollsReady.check().then((v) => {
         if (alive) setReady(v);
       });
@@ -47,13 +48,13 @@ export function PromptCard({ userId }: { userId: string | null }) {
       <Button label="추천 받기" onPress={go} disabled={text.trim() === ''} />
       {userId !== null ? (
         <View style={styles.row}>
-          {hasDraft ? (
+          {draftLabel ? (
             <PressableScale feedback="link" accessibilityRole="link" onPress={() => {
               Keyboard.dismiss();
               putHandoffPrompt('');
               router.push('/poll/new');
             }} style={styles.link}>
-              <Text style={styles.linkText}>고르던 후보 이어서 보기</Text>
+              <Text style={styles.linkText}>{draftLabel}</Text>
             </PressableScale>
           ) : null}
           <PressableScale feedback="link" accessibilityRole="link" onPress={() => router.push('/poll')} style={styles.link}>

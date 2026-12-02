@@ -339,22 +339,34 @@ export const areaNotice = (area: string | null): string | null =>
 /** 홈에 올 때마다 서버를 호출하지 않도록 준비됨은 5분, 안 됨은 30초 동안 다시 묻지 않는다 */
 export const READY_TTL_MS = 5 * 60_000;
 export const NOT_READY_TTL_MS = 30_000;
+/** 버튼을 누른 뒤 준비 확인을 기다리는 시간 */
+export const READY_WAIT_MS = 3_000;
 
 /** 준비 상태를 잠시 기억한다. 연결 실패와 일시 장애는 준비 안 됨으로 판정하지 않고 마지막 상태를 사용한다 */
 export function createReadyCache(status: () => Promise<Ok<{ ready: boolean }> | PollsFailure>, now: () => number = Date.now) {
   let ready = false;
   let at: number | null = null;
+  const check = async (): Promise<boolean> => {
+    if (at !== null && now() - at < (ready ? READY_TTL_MS : NOT_READY_TTL_MS)) return ready;
+    const r = await status();
+    if (r.ok) ready = r.ready;
+    else if (r.error.code === 'TIMEOUT' || r.error.code === 'NETWORK_ERROR' || r.error.code === 'SERVICE_UNAVAILABLE') return ready;
+    else ready = false;
+    at = now();
+    return ready;
+  };
   return {
     last: () => ready,
-    async check(): Promise<boolean> {
-      if (at !== null && now() - at < (ready ? READY_TTL_MS : NOT_READY_TTL_MS)) return ready;
-      const r = await status();
-      if (r.ok) ready = r.ready;
-      else if (r.error.code === 'TIMEOUT' || r.error.code === 'NETWORK_ERROR' || r.error.code === 'SERVICE_UNAVAILABLE') return ready;
-      else ready = false;
-      at = now();
-      return ready;
-    },
+    check,
+    /** 확인을 기다린다. 늦어지면 마지막 상태 */
+    soon: (ms: number = READY_WAIT_MS): Promise<boolean> =>
+      new Promise((done) => {
+        const timer = setTimeout(() => done(ready), ms);
+        void check().catch(() => ready).then((v) => {
+          clearTimeout(timer);
+          done(v);
+        });
+      }),
   };
 }
 
@@ -404,8 +416,8 @@ export function takeHandoffPlaces(now: number = Date.now()): string[] {
 
 export const PINNED_COLUMNS = 'id,place_name,address,category,lat,lng,naver_map_url,kakao_map_url,origin';
 
-/** 본인 장소 행 → 후보. 넘긴 순서를 지키고 지운 장소는 뺀다 */
-export function pinnedCandidates(rows: unknown, ids: readonly string[]): Candidate[] {
+/** 본인 장소 행 → 후보 (장소 id별) */
+function savedCandidates(rows: unknown): Map<string, Candidate> {
   const found = new Map<string, Candidate>();
   for (const row of Array.isArray(rows) ? rows : []) {
     if (!isObject(row)) continue;
@@ -416,8 +428,31 @@ export function pinnedCandidates(rows: unknown, ids: readonly string[]): Candida
     });
     if (c?.place_id) found.set(c.place_id, c);
   }
+  return found;
+}
+
+/** 본인 장소 행 → 후보. 넘긴 순서를 지키고 지운 장소는 뺀다 */
+export function pinnedCandidates(rows: unknown, ids: readonly string[]): Candidate[] {
+  const found = savedCandidates(rows);
   const seen = new Set<string>();
   return ids.map((id) => found.get(id)).filter((c): c is Candidate => c !== undefined && !seen.has(samePlaceKey(c)) && Boolean(seen.add(samePlaceKey(c))));
+}
+
+export const savedIds = (p: Picks): string[] => [...p.picked, ...p.spares].map((c) => c.place_id).filter((v): v is string => v !== null);
+
+/** 저장 장소 후보를 다시 읽은 내용으로 바꾸고 지워진 곳을 뺀다. gone은 후보에 있던 지워진 곳의 이름 */
+export function syncSaved(p: Picks, rows: unknown): { picks: Picks; gone: string[] } {
+  const found = savedCandidates(rows);
+  const keep = (list: readonly Candidate[]) =>
+    list.flatMap((c): Candidate[] => {
+      if (c.place_id === null) return [c];
+      const now = found.get(c.place_id);
+      return now ? [{ ...now, reason: c.reason }] : [];
+    });
+  return {
+    picks: { picked: keep(p.picked), spares: keep(p.spares) },
+    gone: p.picked.filter((c) => c.place_id !== null && !found.has(c.place_id)).map((c) => c.place_name),
+  };
 }
 
 /** 서버(create_poll)가 같은 후보로 거절하는 기준 */
@@ -433,13 +468,14 @@ export function withPinned(pinned: readonly Candidate[], p: Picks): Picks {
 }
 
 // ---- 고르던 후보 ----
-/** 뒤로 밀어 화면을 떠나도 고르던 후보를 잃지 않게 앱이 켜져 있는 동안만 기억한다. 연결을 끊은 뒤 보이지 않도록 둘 다 찜한 곳이라는 표시는 넣지 않는다 */
+/** 뒤로 밀어 화면을 떠나도 쓰던 문장과 고르던 후보를 잃지 않게 앱이 켜져 있는 동안만 기억한다. 연결을 끊은 뒤 보이지 않도록 둘 다 찜한 곳이라는 표시는 넣지 않는다 */
 export interface PollDraft {
   text: string;
   conditions: Conditions;
-  picks: Picks;
+  /** 문장만 쓰고 아직 추천받지 않았으면 null */
+  picks: Picks | null;
   area: string | null;
-  region: SignedRegion;
+  region: SignedRegion | null;
   kakao: KakaoState;
   /** 같은 후보를 다시 보내도 투표가 하나만 생기게 하는 요청 id. 보낸 적이 없으면 null */
   requestId: string | null;

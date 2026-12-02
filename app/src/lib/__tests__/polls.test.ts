@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   addPick, areaNotice, courseArgsOf, createReadyCache, newRequestId, clearPollDraft, keepPollDraft, pinnedCandidates, putHandoffPlaces, putHandoffPrompt, readPollDraft, takeHandoffPlaces, takeHandoffPrompt, withPinned, createPollsClient, dateChoices, describePollsFailure, EMPTY_CONDITIONS, leaders, manualNames, mergeConditions, optionsPayload, parseNotice,
-  pollStatus, regionChoices, removePick, shareMessage, swapPick, toCandidate, toOwnerPoll, withPollsAuth, type Candidate, type PollOption,
+  pollStatus, regionChoices, removePick, savedIds, syncSaved, shareMessage, swapPick, toCandidate, toOwnerPoll, withPollsAuth, type Candidate, type PollOption,
 } from '../polls.ts';
 import { palettes } from '../../theme/tokens.ts';
 
@@ -258,4 +258,19 @@ test('웹: HTML 문자열 삽입·인라인 스크립트·색인을 쓰지 않�
   assert.ok(!/unsafe/.test(headers));
   const api = /'(https:\/\/[^/']+)/.exec(web('config.js'))?.[1];
   assert.ok(headers.includes(`connect-src ${api};`));
+});
+
+test('저장 장소 후보를 다시 읽은 내용으로 맞추고 지운 곳을 뺀다', () => {
+  const p = { picked: [cand('a', { reason: '이유' }), cand('b'), cand('k', { source: 'suggested', place_id: null })], spares: [cand('c')] };
+  assert.deepEqual(savedIds(p), ['id-a', 'id-b', 'id-c']);
+  const { picks, gone } = syncSaved(p, [{ id: 'id-a', place_name: '새 이름', address: '서울', category: null, lat: null, lng: null, naver_map_url: null, kakao_map_url: null, origin: 'user' }]);
+  assert.deepEqual(picks.picked.map((c) => [c.place_name, c.manual, c.reason]), [['새 이름', true, '이유'], ['k', false, '']]);
+  assert.deepEqual([picks.spares, gone], [[], ['b']]);
+});
+
+test('준비 확인이 늦으면 마지막 상태로 정하고 빠르면 결과를 기다린다', async () => {
+  const slow = createReadyCache(() => new Promise(() => undefined));
+  assert.equal(await slow.soon(5), false);
+  const fast = createReadyCache(async () => ({ ok: true, ready: true }));
+  assert.equal(await fast.soon(1000), true);
 });

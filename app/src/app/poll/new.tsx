@@ -14,13 +14,15 @@ import { authDeps, useSession } from '@/lib/auth';
 import { haptic } from '@/lib/haptics';
 import {
   addPick, areaNotice, clearPollDraft, dateChoices, describePollsFailure, EMPTY_CONDITIONS, keepPollDraft, KEYWORD_MAX, manualNames, mergeConditions, newRequestId, OPTIONS_MAX, OPTIONS_MIN, parseNotice, PINNED_COLUMNS, pinnedCandidates, POLL_KIND_LABEL, POLL_KINDS,
-  pollsClient, readPollDraft, REGION_MAX, regionChoices, removePick, swapPick, takeHandoffPlaces, takeHandoffPrompt, withPinned, withPollsAuth, type Candidate, type Conditions, type KakaoState, type Picks, type PollKind,
+  pollsClient, readPollDraft, REGION_MAX, regionChoices, removePick, savedIds, swapPick, syncSaved, takeHandoffPlaces, takeHandoffPrompt, withPinned, withPollsAuth, type Candidate, type Conditions, type KakaoState, type Picks, type PollKind,
   type SignedRegion,
 } from '@/lib/polls';
 import { sharePoll } from '@/lib/pollShare';
 import { supabase } from '@/lib/supabase';
 import { fontSize, fontWeight, lineHeight, radius, size, spacing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
+
+const pinnedHint = (count: number): string => `둘 다 찜한 곳 ${count}곳을 후보에 넣어요.`;
 
 /** at: 안내를 표시할 묶음. 키보드가 올라와도 보이도록 누른 버튼과 같은 묶음에 표시 */
 type Notice = { title: string; message: string; at: 'parse' | 'recommend' | 'send' };
@@ -59,7 +61,7 @@ function NewPoll({ userId }: { userId: string }) {
     const places = takeHandoffPlaces();
     const kept = places.length === 0 ? readPollDraft(userId) : null;
     // 같은 문장을 다시 눌렀으면 Claude를 호출하지 않고 고르던 후보를 다시 보여 준다
-    return { text, places, draft: kept && (text === '' || text === kept.text) ? kept : null };
+    return { text, places, draft: kept && (text === '' || (kept.picks && text === kept.text)) ? kept : null };
   });
   const { draft } = start;
   const { scheme, colors } = useTheme();
@@ -67,7 +69,7 @@ function NewPoll({ userId }: { userId: string }) {
   const [text, setText] = useState(draft?.text ?? start.text);
   const [cond, setCond] = useState<Conditions>(draft?.conditions ?? EMPTY_CONDITIONS);
   const [regions, setRegions] = useState<string[]>([]);
-  const [hint, setHint] = useState<string | null>(null);
+  const [hint, setHint] = useState<string | null>(draft ? (draft.picks ? '고르던 후보를 이어서 보여 드려요.' : '쓰던 문장을 이어서 쓸 수 있어요.') : null);
   const [busy, setBusy] = useState<'parse' | 'recommend' | 'send' | null>(null);
   const [error, setError] = useState<Notice | null>(null);
   const [picks, setPicks] = useState<Picks | null>(draft?.picks ?? null);
@@ -82,7 +84,7 @@ function NewPoll({ userId }: { userId: string }) {
   const scroll = useRef<ScrollViewInstance>(null);
   const reduced = useReducedMotion();
   /** 키보드가 닫힌 뒤 화면 아래에 생긴 후보를 놓치지 않도록 새 후보를 그린 뒤 그 위치로 스크롤할지 여부 */
-  const revealPicks = useRef(draft !== null);
+  const revealPicks = useRef(Boolean(draft?.picks));
   /** 늦게 도착한 응답이 새 조건의 결과를 덮어쓰지 않게 하는 요청 번호 */
   const turn = useRef(0);
   // 투표는 한 번에 하나만 만든다. 보내는 동안 화면을 떠났으면 공유 창을 열지 않는다
@@ -184,7 +186,7 @@ function NewPoll({ userId }: { userId: string }) {
       return;
     }
     const c = { ...EMPTY_CONDITIONS, region: regionChoices([list[0].address], 1)[0] ?? null };
-    setHint(`둘 다 찜한 곳 ${list.length}곳을 후보에 넣어요.${c.region === null ? ' 지역을 적고 추천 받기를 눌러 주세요.' : ''}`);
+    setHint(`${pinnedHint(list.length)}${c.region === null ? ' 지역을 적고 추천 받기를 눌러 주세요.' : ''}`);
     setCond(c);
     if (c.region !== null) void recommend(c, 'parse');
   }, [loadPinned, recommend]);
@@ -197,11 +199,16 @@ function NewPoll({ userId }: { userId: string }) {
     else if (start.text !== '') void parse(start.text);
   }, [start, draft, parse, openPinned]);
 
-  // 화면을 떠날 때 고르던 후보를 기억한다. 보낸 뒤에는 지운다
+  // 화면을 떠날 때 쓰던 문장과 고르던 후보를 기억한다. 보낸 뒤에는 지운다
   const sent = useRef(false);
-  const request = useRef<{ picks: Picks; id: string } | null>(draft?.requestId ? { picks: draft.picks, id: draft.requestId } : null);
+  const request = useRef<{ picks: Picks; id: string } | null>(draft?.requestId && draft.picks ? { picks: draft.picks, id: draft.requestId } : null);
   const latest = useRef<Parameters<typeof keepPollDraft>[1] | null>(null);
-  latest.current = picks && region ? { text, conditions: cond, picks, area, region, kakao, requestId: request.current?.picks === picks ? request.current.id : null } : null;
+  latest.current =
+    picks && region
+      ? { text, conditions: cond, picks, area, region, kakao, requestId: request.current?.picks === picks ? request.current.id : null }
+      : text.trim() !== ''
+        ? { text, conditions: cond, picks: null, area: null, region: null, kakao: 'ok', requestId: null }
+        : null;
   useEffect(
     () => () => {
       if (latest.current && !sent.current) keepPollDraft(userId, latest.current);
@@ -233,15 +240,12 @@ function NewPoll({ userId }: { userId: string }) {
     const requestId = request.current.id;
     const r = await withPollsAuth((t) => pollsClient.create(ready, region, picks.picked, confirmedPlaceIds, requestId, t), authDeps);
     if (!r.ok) {
+      // 추천받은 뒤 지우거나 고친 장소는 다시 추천받지 않고 후보에서만 맞춘다
+      const stale = r.error.code === 'NOT_FOUND' || r.error.code === 'CONFIRM_REQUIRED' ? await syncPicks(picks, r.error.code) : null;
       sending.current = false;
       setBusy(null);
       haptic('error');
-      // 추천받은 뒤 장소를 고쳤으면 바뀐 내용으로 다시 확인을 요청한다
-      if (r.error.code === 'CONFIRM_REQUIRED') {
-        if (pinnedRef.current.length > 0) await loadPinned(pinnedRef.current.map((c) => c.place_id).filter((v): v is string => v !== null));
-        await recommend(ready, 'recommend');
-      }
-      setError({ ...describePollsFailure(r), at: 'send' });
+      setError({ ...(stale ?? describePollsFailure(r)), at: 'send' });
       return;
     }
     haptic('success');
@@ -253,6 +257,22 @@ function NewPoll({ userId }: { userId: string }) {
     }
     sending.current = false;
     setBusy(null);
+  };
+
+  /** 저장 장소 후보를 다시 읽어 지운 곳을 빼고 고친 곳을 바꾼 뒤 안내를 돌려준다 */
+  const syncPicks = async (before: Picks, code: 'NOT_FOUND' | 'CONFIRM_REQUIRED'): Promise<{ title: string; message: string } | null> => {
+    const ids = savedIds(before);
+    const read = await supabase?.from('places').select(PINNED_COLUMNS).eq('user_id', userId).in('id', ids);
+    if (!read || read.error) return { title: '장소를 확인하지 못했어요', message: '인터넷 연결을 확인하고 다시 보내 주세요.' };
+    const { picks: next, gone } = syncSaved(before, read.data);
+    if (code === 'NOT_FOUND' && gone.length === 0) {
+      return { title: '후보 중 더는 쓸 수 없는 곳이 있어요', message: "어느 곳인지 확인하지 못했어요. '다시 추천 받기'를 눌러 후보를 새로 골라 주세요." };
+    }
+    setPicks(next);
+    keepPinned(pinnedCandidates(read.data, pinned.map((c) => c.place_id).filter((v): v is string => v !== null)));
+    return gone.length > 0
+      ? { title: '지운 곳을 후보에서 뺐어요', message: `내 장소에서 지운 곳: ${gone.join(', ')}. 후보를 확인하고 다시 보내 주세요.` }
+      : null;
   };
 
   const onSend = () => {
@@ -270,6 +290,12 @@ function NewPoll({ userId }: { userId: string }) {
     );
   };
 
+  /** 남은 둘 다 찜한 곳만 다음 추천에 넣고, 줄었으면 안내의 수도 맞춘다 */
+  const keepPinned = (list: Candidate[]) => {
+    if (list.length !== pinned.length) setHint(list.length > 0 ? pinnedHint(list.length) : null);
+    setPinned(list);
+  };
+
   /** 문장을 고치기 시작하면 앞 문장의 안내를 지워 버튼이 다시 키보드 위로 올라오게 한다 */
   const changeText = (t: string) => {
     setText(t);
@@ -278,7 +304,7 @@ function NewPoll({ userId }: { userId: string }) {
   };
   /** 후보에서 뺀 둘 다 찜한 곳은 다시 추천받아도 넣지 않는다 */
   const drop = (c: Candidate, next: Picks) => {
-    setPinned((list) => list.filter((p) => p.place_id !== c.place_id));
+    keepPinned(pinned.filter((p) => p.place_id !== c.place_id));
     setPicks(next);
   };
 
