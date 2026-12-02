@@ -26,6 +26,13 @@ export interface PlaceResult {
   category: string | null;
   recommended_menu: string[];
   mood: string | null;
+  /**
+   * 마감일 YYYY-MM-DD (KST 달력 날짜). 캡션에 숫자로 적힌 끝 날짜가 있을 때만 붙는다 (_shared/endsOn.ts).
+   * 없으면 필드 자체를 생략한다 (구버전 응답·캐시와 같은 모양)
+   */
+  ends_on?: string;
+  /** 마감 이유. ends_on 이 있을 때만 붙고, 이유를 알 수 없으면 null */
+  ends_reason?: "popup" | "limited" | "seasonal" | null;
 }
 
 /** PlaceResult + 좌표 (Instagram 위치 태그와 이름이 맞을 때만 채움) */

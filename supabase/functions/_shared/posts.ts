@@ -1,5 +1,6 @@
 // posts·places 테이블 (마이그레이션 supabase/migrations/20261201100000_posts_places.sql) 조회·저장.
 // PostgREST를 사용자 토큰으로 직접 호출한다 (RLS로 본인 행만).
+import { readStoredDeadline } from "./endsOn.ts";
 import { buildMapLinks } from "./maps.ts";
 import { DEFAULT_TIMEOUT_MS, safeDetail, truncate } from "./types.ts";
 import type { Place, Platform } from "./types.ts";
@@ -26,9 +27,12 @@ export const SAVE_LIMITS = {
   url: 2_048,
 } as const;
 
-/** 저장분 조회 select (DB 전용 id·user_id·is_public 등은 읽지 않음, position은 정렬 확인용) */
+/**
+ * 저장분 조회 select (DB 전용 id·user_id·is_public 등은 읽지 않음, position은 정렬 확인용).
+ * ends_on·ends_reason은 마감일 마이그레이션(20261202130000) 이후 컬럼 → 함수보다 마이그레이션을 먼저 반영한다
+ */
 export const SAVED_POST_SELECT =
-  "id,caption,thumbnail_path,thumbnail_source_url,places(position,place_name,address,category,recommended_menu,mood,lat,lng,naver_map_url,kakao_map_url)";
+  "id,caption,thumbnail_path,thumbnail_source_url,places(position,place_name,address,category,recommended_menu,mood,lat,lng,naver_map_url,kakao_map_url,ends_on,ends_reason)";
 
 export interface SavedPost {
   postId: string;
@@ -94,6 +98,7 @@ export function rowToPlace(row: unknown): Place | null {
     lng,
     naver_map_url: httpsOr(r.naver_map_url, links.naver_map_url),
     kakao_map_url: httpsOr(r.kakao_map_url, links.kakao_map_url),
+    ...readStoredDeadline(r),
   };
 }
 

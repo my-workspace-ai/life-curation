@@ -1,6 +1,7 @@
 // Claude Messages API 호출 + 응답 JSON 파싱·정규화.
 import { AnalyzeError, charLength, errorName, redact, safeDetail, truncate } from "./types.ts";
 import type { FetchLike, PlaceResult } from "./types.ts";
+import { formatDate, kstToday, readDeadline } from "./endsOn.ts";
 
 /** 분석 모델. 바꿀 때는 여기 한 곳만 (ADR-005: 비용 절감으로 Haiku 5.5) */
 export const CLAUDE_MODEL = "claude-haiku-5-5";
@@ -25,6 +26,9 @@ export const SYSTEM_PROMPT = `당신은 짧은 영상(쇼츠·릴스·틱톡) �
 - 장소를 하나도 특정할 수 없으면 "places": [] 입니다. "정보 없음", "미상" 같은 문구 대신 null이나 빈 배열을 쓰세요.
 - 지역·분위기 등이 게시물 전체에 공통이면 각 장소에 똑같이 적어도 됩니다. 메뉴는 그 장소에 대해 언급된 것만 넣으세요.
 - "위치 태그:"로 시작하는 줄은 게시자가 붙인 위치 정보입니다. 그 장소가 캡션에서 소개된 장소라면 주소에 활용하세요.
+- ends_on은 팝업스토어·기간 한정 메뉴·시즌 메뉴처럼 그 장소(또는 소개한 메뉴)가 끝나는 날짜가 캡션에 월과 일 숫자로 적혀 있을 때만 "YYYY-MM-DD"로 쓰세요. 기간이 "12/1~12/31"이면 끝 날짜(12-31)입니다. 연도가 캡션에 없으면 사용자 메시지의 오늘 날짜 기준으로 가장 가까운 앞날의 연도를 쓰세요.
+- "이번 주말까지", "이달 말까지", "곧 종료", "겨울 한정"처럼 날짜 숫자가 없거나, 영업시간·오픈일·예약일처럼 끝나는 날이 아닌 날짜면 ends_on은 null입니다. 추측하지 마세요.
+- ends_reason은 ends_on이 있을 때만 "popup"(팝업스토어), "limited"(기간 한정 운영·메뉴), "seasonal"(시즌·계절 메뉴) 중 하나, 모르면 null입니다.
 
 응답 형식 (필드명과 타입을 정확히 지키세요):
 {
@@ -34,7 +38,9 @@ export const SYSTEM_PROMPT = `당신은 짧은 영상(쇼츠·릴스·틱톡) �
       "address": "캡션에 적힌 주소(또는 지역) 문자열 또는 null",
       "category": "한식/일식/중식/양식/카페/디저트/술집/숙소/관광지/데이트 등 문자열 또는 null",
       "recommended_menu": ["캡션에 언급된 추천 메뉴 문자열"],
-      "mood": "분위기 키워드 문자열 또는 null"
+      "mood": "분위기 키워드 문자열 또는 null",
+      "ends_on": "YYYY-MM-DD 또는 null",
+      "ends_reason": "popup | limited | seasonal 또는 null"
     }
   ]
 }
@@ -46,6 +52,8 @@ export interface ClaudeDeps {
   timeoutMs?: number;
   /** 응답을 받으면 토큰 사용량을 알린다 (관리자 비용 추정용). 파싱이 실패해도 과금되므로 파싱 전에 부른다 */
   onUsage?: (usage: ClaudeUsage) => void;
+  /** 마감일 해석 기준 시각 (테스트 주입용). 없으면 지금 */
+  now?: Date;
 }
 
 /** Messages API 응답의 usage 중 비용 추정에 쓰는 값 */
@@ -71,19 +79,23 @@ export function escapeCaptionTags(caption: string): string {
   return caption.replace(/<\s*\/?\s*caption\b[^>]*>/gi, (tag) => tag.replace(/</g, "&lt;").replace(/>/g, "&gt;"));
 }
 
-/** Claude user 메시지 본문. 6,000자를 넘으면 자르고 잘렸다고 표시 */
-export function buildUserContent(caption: string): string {
+/**
+ * Claude user 메시지 본문. 6,000자를 넘으면 자르고 잘렸다고 표시.
+ * today(YYYY-MM-DD, KST)를 주면 마감일 연도 판단용으로 맨 앞에 적는다.
+ */
+export function buildUserContent(caption: string, today?: string): string {
   const total = charLength(caption);
   const truncated = total > CAPTION_MAX_CHARS;
   const body = escapeCaptionTags(truncated ? truncate(caption, CAPTION_MAX_CHARS) : caption);
   const note = truncated
     ? `\n\n(참고: 캡션이 길어 전체 ${total}자 중 앞 ${CAPTION_MAX_CHARS}자만 포함했습니다. 잘린 뒷부분의 정보는 추측하지 마세요.)`
     : "";
-  return `다음 캡션에서 장소 정보를 추출하세요.${note}\n\n<caption>\n${body}\n</caption>`;
+  const todayLine = today ? `오늘 날짜(한국 시간): ${today}\n` : "";
+  return `${todayLine}다음 캡션에서 장소 정보를 추출하세요.${note}\n\n<caption>\n${body}\n</caption>`;
 }
 
-/** Claude API 요청 body */
-export function buildRequestBody(caption: string): Record<string, unknown> {
+/** Claude API 요청 body. today는 buildUserContent 참고 */
+export function buildRequestBody(caption: string, today?: string): Record<string, unknown> {
   return {
     model: CLAUDE_MODEL,
     max_tokens: CLAUDE_MAX_TOKENS,
@@ -91,7 +103,7 @@ export function buildRequestBody(caption: string): Record<string, unknown> {
     // 짧은 추출 작업이라 끈다. temperature는 보내지 않는다: Haiku 5.5는 기본값이 아닌 temperature에 400을 반환.
     thinking: { type: "disabled" },
     system: SYSTEM_PROMPT,
-    messages: [{ role: "user", content: buildUserContent(caption) }],
+    messages: [{ role: "user", content: buildUserContent(caption, today) }],
   };
 }
 
@@ -199,8 +211,17 @@ function toNullableString(v: unknown): string | null {
   return s;
 }
 
-/** 파싱된 객체 → 계약의 result 스키마. recommended_menu는 항상 string[] */
-export function normalizePlaceResult(raw: unknown): PlaceResult {
+/** 마감일 검증 맥락: 원본 캡션(날짜가 실제로 적혀 있는지 확인)과 분석 시각 */
+export interface DeadlineContext {
+  caption: string;
+  now: Date;
+}
+
+/**
+ * 파싱된 객체 → 계약의 result 스키마. recommended_menu는 항상 string[].
+ * ctx가 있으면 검증을 통과한 마감일만 ends_on·ends_reason으로 붙인다 (없으면 필드 생략)
+ */
+export function normalizePlaceResult(raw: unknown, ctx?: DeadlineContext): PlaceResult {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new AnalyzeError("LLM_FAILED", "Claude 응답 JSON이 객체가 아님");
   }
@@ -219,6 +240,7 @@ export function normalizePlaceResult(raw: unknown): PlaceResult {
     category: toNullableString(o.category),
     recommended_menu: menu,
     mood: toNullableString(o.mood),
+    ...(ctx ? readDeadline(o, ctx.caption, ctx.now) : {}),
   };
 }
 
@@ -232,7 +254,7 @@ export function nameKey(s: string): string {
  *   {"places":[...]} (프롬프트 형식) / [...] / {"place_name":...} (단일 객체, 구 형식)
  * place_name이 없는 항목·이름 중복은 버리고 MAX_PLACES개까지.
  */
-export function normalizePlaces(raw: unknown): PlaceResult[] {
+export function normalizePlaces(raw: unknown, ctx?: DeadlineContext): PlaceResult[] {
   let items: unknown[];
   if (Array.isArray(raw)) {
     items = raw;
@@ -249,7 +271,7 @@ export function normalizePlaces(raw: unknown): PlaceResult[] {
   const seen = new Set<string>();
   for (const item of items) {
     if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-    const p = normalizePlaceResult(item);
+    const p = normalizePlaceResult(item, ctx);
     if (p.place_name === null) continue;
     const key = nameKey(p.place_name);
     if (!key || seen.has(key)) continue;
@@ -272,6 +294,7 @@ export function extractResponseText(body: unknown): string {
 export async function extractPlaces(caption: string, deps: ClaudeDeps): Promise<PlaceResult[]> {
   if (!deps.apiKey) throw new AnalyzeError("LLM_FAILED", "ANTHROPIC_API_KEY가 설정되지 않음");
   const secrets = [deps.apiKey];
+  const now = deps.now ?? new Date();
 
   let res: Response;
   try {
@@ -282,7 +305,7 @@ export async function extractPlaces(caption: string, deps: ClaudeDeps): Promise<
         "x-api-key": deps.apiKey,
         "anthropic-version": "2023-06-01",
       },
-      body: JSON.stringify(buildRequestBody(caption)),
+      body: JSON.stringify(buildRequestBody(caption, formatDate(kstToday(now)))),
       signal: AbortSignal.timeout(deps.timeoutMs ?? CLAUDE_TIMEOUT_MS),
     });
   } catch (e) {
@@ -299,5 +322,5 @@ export async function extractPlaces(caption: string, deps: ClaudeDeps): Promise<
     throw new AnalyzeError("LLM_FAILED", "Claude API 응답 JSON 파싱 실패", safeDetail(e, secrets));
   }
   deps.onUsage?.(readUsage(body));
-  return normalizePlaces(parseJsonFromText(extractResponseText(body)));
+  return normalizePlaces(parseJsonFromText(extractResponseText(body)), { caption, now });
 }

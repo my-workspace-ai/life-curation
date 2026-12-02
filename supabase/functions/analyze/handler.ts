@@ -305,6 +305,7 @@ async function analyzeFresh(
       apiKey: deps.anthropicApiKey,
       fetch: deps.fetch,
       timeoutMs: claudeMs,
+      now: deps.now?.(),
       onUsage: (u) => {
         ev.claudeInputTokens += u.inputTokens;
         ev.claudeOutputTokens += u.outputTokens;

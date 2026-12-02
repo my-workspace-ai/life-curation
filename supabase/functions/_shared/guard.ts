@@ -3,6 +3,7 @@
 import type { AnalyzeEventRow } from "./events.ts";
 import type { PlatformInfo } from "./platform.ts";
 import { CLAUDE_MODEL, MAX_PLACES } from "./claude.ts";
+import { readStoredDeadline } from "./endsOn.ts";
 import { httpsUrlOrNull, safeDetail } from "./types.ts";
 import type { LocatedPlace, Platform } from "./types.ts";
 
@@ -16,7 +17,8 @@ export const CACHE_TTL_SECONDS = 30 * 24 * 3600;
  * 지도 링크와 deprecated result는 캐시에 넣지 않고 응답 때 다시 만든다.
  */
 // v2: 카카오 좌표 보강 추가 (2026-12-02). v1 항목은 보강 전 결과라 읽지 않는다
-export const CACHE_VERSION = `v2:${CLAUDE_MODEL}`;
+// v3: 장소 마감일(ends_on·ends_reason) 추출 추가 (2026-12-02). v2 항목은 마감일을 찾지 않은 결과라 읽지 않는다
+export const CACHE_VERSION = `v3:${CLAUDE_MODEL}`;
 
 /** 호출 한도. 캐시 적중·잘못된 요청은 세지 않고, 외부 호출(캡션 수집 + Claude)을 하는 요청만 센다. 0 이하 = 제한 없음 */
 export interface RateLimits {
@@ -117,6 +119,7 @@ export function parseCachedAnalysis(raw: unknown): CachedAnalysis | null {
       mood: strOrNull(p.mood),
       lat,
       lng,
+      ...readStoredDeadline(p),
     });
   }
   return { caption: raw.caption, thumbnailUrl: httpsUrlOrNull(raw.thumbnailUrl), places };
