@@ -348,3 +348,41 @@ export const reminderCard = {
   /** 메모 줄 글자 기울임 (과거의 나에게서 온 메모 톤) */
   memoFontStyle: 'italic',
 } as const;
+
+/**
+ * 코스 지도 (components/CourseMap.ios.tsx·CourseSheet.tsx·CourseTimelineRow.tsx). 설계: docs/product/course-map.md
+ */
+export const courseMap = {
+  /** 핀 알약 높이 / 고른 핀 높이 / 아래 꼬리 높이 (좌표는 꼬리 끝) */
+  pinHeight: 28,
+  pinSelectedHeight: 36,
+  pinTail: 6,
+  pinBorder: 2,
+  /** 고른 핀 이름 최대 너비 */
+  pinNameMaxWidth: 160,
+  /** 코스를 잇는 선: 굵기, 아래 깔리는 테두리 굵기, 점선 간격 */
+  lineWidth: 3,
+  lineCasingWidth: 6,
+  lineDash: [8, 6],
+  /** 같은 자리에 겹친 핀을 벌리는 간격 (번호 핀 너비 + 틈) */
+  pinSpread: 32,
+  /** 핀·번호 배지·화살표 글자의 확대 상한 (크기가 정해진 동그라미라 더 커지면 잘린다) */
+  badgeMaxFontScale: 1.2,
+  /** 방향 화살표 원 지름 */
+  arrow: 20,
+  /** 핀이 화면 가장자리·시트에 붙지 않게 두는 여백 */
+  edge: { top: 64, side: 48, bottom: 28 },
+  /** 작은 지도 미리보기 높이와 안쪽 여백 */
+  previewHeight: 200,
+  previewEdge: { top: 48, side: 48, bottom: 24 },
+  /** 카메라 이동 시간 (ms) */
+  cameraMs: duration.slow,
+  /** 핀을 누른 뒤 이 시간 안의 지도 누름은 같은 누름으로 본다 (ms, 두 번 누르기 판정 대기 포함) */
+  pinPressGuardMs: 600,
+  /** 하단 시트: 접었을 때 보이는 높이, 다 펼쳤을 때 위 여백, 처음 높이 비율 */
+  sheet: { peek: 104, topGap: 12, halfRatio: 0.52, handleWidth: 40, handleHeight: 4 },
+  /** 시트 위 그림자 (지도와 구분) */
+  shadow: { opacity: 0.12, radius: 12, offsetY: -2 },
+  /** 타임라인 세로줄 굵기 */
+  railWidth: 2,
+} as const;

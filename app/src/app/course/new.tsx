@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { router, useFocusEffect } from 'expo-router';
-import { ActivityIndicator, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { Button } from '@/components/Button';
 import { ChoiceChips, type Choice } from '@/components/ChoiceChips';
+import { CourseMapPreview } from '@/components/CourseMap';
 import { CourseStopRow } from '@/components/CourseStopRow';
 import { Message } from '@/components/Message';
 import { authDeps, useSession } from '@/lib/auth';
@@ -27,9 +28,9 @@ import {
   type CourseSlot,
   type Transport,
 } from '@/lib/course';
+import { courseMapVisible, courseTotalLabel, previewNotice } from '@/lib/courseMap';
 import { haptic } from '@/lib/haptics';
 import { selectPostsWithFallback, toSavedPosts, type SavedPost } from '@/lib/myPosts';
-import { formatDistance } from '@/lib/nearby';
 import { describePlacesFailure, placesClient, withPlacesAuth } from '@/lib/placesClient';
 import { SUPABASE_URL, supabase } from '@/lib/supabase';
 import { fontSize, fontWeight, lineHeight, radius, size, spacing, type Colors } from '@/theme/tokens';
@@ -195,7 +196,8 @@ function CourseForm({ posts }: { posts: SavedPost[] }) {
     router.replace(`/course/${data}`);
   };
 
-  const distance = plan ? formatDistance(plan.totalDistanceM) : null;
+  const total = plan ? courseTotalLabel(plan.stops.map((s) => s.leg_distance_m), plan.transport) : null;
+  const notice = plan ? previewNotice(plan.stops.length, courseMapVisible(Platform.OS, plan.stops)) : null;
 
   return (
     <ScrollView style={styles.flex} contentContainerStyle={styles.padded} keyboardShouldPersistTaps="handled">
@@ -270,12 +272,14 @@ function CourseForm({ posts }: { posts: SavedPost[] }) {
       {plan ? (
         <View style={styles.section}>
           <Text style={styles.sectionTitle} accessibilityRole="header">
-            {`추천 코스 · ${TRANSPORT_LABEL[plan.transport]}${distance ? ` · 총 ${distance} (직선 거리)` : ''}`}
+            {`추천 코스 · ${TRANSPORT_LABEL[plan.transport]}${total ? ` · ${total}` : ''}`}
           </Text>
           {plan.taste.summary ? <Text style={styles.summary}>{plan.taste.summary}</Text> : null}
           {tasteNotice(plan.taste) ? <Text style={styles.hint}>{tasteNotice(plan.taste)}</Text> : null}
+          <CourseMapPreview stops={plan.stops} />
+          {notice ? <Text style={styles.meta}>{notice}</Text> : null}
           {plan.stops.map((s, i) => (
-            <CourseStopRow key={`${s.slot}-${s.place_name}`} stop={s} index={i + 1} />
+            <CourseStopRow key={`${s.slot}-${s.place_name}`} stop={s} index={i + 1} transport={plan.transport} />
           ))}
           {uncategorizedNotice(current?.places ?? [], placeIds) ? (
             <Text style={styles.hint}>{uncategorizedNotice(current?.places ?? [], placeIds)}</Text>

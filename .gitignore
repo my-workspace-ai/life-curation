@@ -1,7 +1,8 @@
 node_modules/
 .expo/
-ios/
-android/
+# prebuild 가 만드는 폴더만. app/modules 의 네이티브 소스는 올린다 (EAS 는 하위 .gitignore 의 예외를 읽지 않는다)
+app/ios
+app/android
 .env
 .env.*
 supabase/.temp/
