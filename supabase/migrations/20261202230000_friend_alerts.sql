@@ -61,10 +61,19 @@ create table public.friend_alert_sends (
 );
 create index friend_alert_sends_status_idx on public.friend_alert_sends (status, day);
 
+-- 저녁 작업의 상태 한 행. 회원과 무관하며 저녁 알림을 켤 수 있는지 판단한다 (friend_alert_ready)
+create table public.friend_alert_health (
+  only_row boolean primary key default true check (only_row),
+  prepared_at timestamptz,
+  delivered_at timestamptz,
+  rejected_at timestamptz
+);
+insert into public.friend_alert_health default values;
+
 do $$
 declare t text;
 begin
-  foreach t in array array['friend_save_usage', 'friend_compare_attempts', 'friend_push_tokens', 'friend_alert_runs', 'friend_alerts', 'friend_alert_sends'] loop
+  foreach t in array array['friend_save_usage', 'friend_compare_attempts', 'friend_push_tokens', 'friend_alert_runs', 'friend_alerts', 'friend_alert_sends', 'friend_alert_health'] loop
     execute format('alter table public.%I enable row level security', t);
     execute format('revoke all on table public.%I from public, anon, authenticated, service_role', t);
   end loop;
@@ -411,7 +420,17 @@ end;
 $$;
 
 -- 4. 푸시 토큰 -----------------------------------------------------------------------
--- 이 기기가 이 회원에게 등록됐으면 true. 같은 기기(기기 키가 같음)면 마지막에 등록한 회원에게 옮긴다.
+-- 저녁 알림을 보낼 수 있는지: 최근 48시간에 저녁 작업이 실행됐고(하루 쉬어도 유지), 같은 기간의 발송이 전부 자격 증명 오류가 아니다.
+-- 자격 증명 오류 기록도 48시간이 지나면 세지 않아, 등록한 기기가 없어 다시 보내 보지 못하는 상태로 남지 않는다
+create function public.friend_alert_ready() returns boolean language sql stable security definer set search_path = '' as $$
+  select exists (
+    select 1 from public.friend_alert_health h
+     where h.prepared_at > public.friend_now() - interval '48 hours'
+       and (coalesce(h.rejected_at, '-infinity') <= public.friend_now() - interval '48 hours' or h.delivered_at > public.friend_now() - interval '48 hours'))
+$$;
+
+-- 이 기기가 이 회원에게 등록됐고 저녁 알림을 보낼 수 있으면 true. 보낼 수 없으면 등록을 바꾸지 않고 false (앞서 켠 기기는 그대로 두어 작업이 다시 실행되면 이어서 받는다).
+-- 같은 기기(기기 키가 같음)면 마지막에 등록한 회원에게 옮긴다.
 -- 토큰만 알고 기기 키를 모르면 아무것도 바꾸지 않고 false
 create function public.friend_register_push(p_token text, p_device_key text) returns boolean language plpgsql security definer set search_path = '' as $$
 declare
@@ -421,6 +440,7 @@ begin
   if coalesce(p_token, '') !~ '^Expo(nent)?PushToken\[[A-Za-z0-9_-]{10,64}\]$' or coalesce(p_device_key, '') !~ '^[0-9a-f]{64}$' then
     raise exception 'BAD_REQUEST' using errcode = '22023';
   end if;
+  if not public.friend_alert_ready() then return false; end if;
   v_hash := sha256(convert_to(p_device_key, 'UTF8'));
   -- 회원 하나의 동시 등록이 기기 상한을 넘지 않게
   perform pg_advisory_xact_lock(hashtextextended('friend_push:' || v_uid::text, 0));
@@ -436,11 +456,12 @@ begin
 end;
 $$;
 
--- 이 기기가 지금 이 회원에게 등록돼 있는지
+-- 이 기기가 지금 이 회원에게 등록돼 있고 저녁 알림을 보낼 수 있는지
 create function public.friend_push_registered(p_device_key text) returns boolean language plpgsql stable security definer set search_path = '' as $$
 declare v_uid uuid := public.friend_me();
 begin
-  return exists (select 1 from public.friend_push_tokens t where t.user_id = v_uid and t.device_hash = sha256(convert_to(coalesce(p_device_key, ''), 'UTF8')));
+  return public.friend_alert_ready()
+     and exists (select 1 from public.friend_push_tokens t where t.user_id = v_uid and t.device_hash = sha256(convert_to(coalesce(p_device_key, ''), 'UTF8')));
 end;
 $$;
 
@@ -496,6 +517,10 @@ declare
   v_user uuid;
   v_pair uuid;
 begin
+  -- 대상이나 시각과 관계없이 작업이 실행된 것을 남긴다. 동시에 실행 중인 다른 호출이 적고 있으면 기다리지 않는다
+  update public.friend_alert_health h set prepared_at = public.friend_now()
+   where h.only_row = (select x.only_row from public.friend_alert_health x
+                        where x.prepared_at is null or x.prepared_at < public.friend_now() - interval '1 minute' for update skip locked);
   if v_day is null then return null; end if;
   -- 대상은 저녁 시각 전의 저장이라 하루에 한 번 만든다
   if not exists (select 1 from public.friend_alert_runs r where r.day = v_day) then
@@ -621,11 +646,14 @@ begin
 end;
 $$;
 
--- 결과 [{ id, status: sent | retry | failed | done | gone, ticket }]. gone이면 그 뒤에 다시 등록하지 않은 토큰을 지운다. 세 번까지 보낸다
+-- 결과 [{ id, status: sent | retry | failed | done | gone, ticket, reason }]. reason이 credentials면 APNs 키나 Expo 토큰 때문에 거절된 것이다. gone이면 그 뒤에 다시 등록하지 않은 토큰을 지운다. 세 번까지 보낸다
 create function public.friend_alert_result(p_results jsonb) returns void language plpgsql security definer set search_path = '' as $$
-declare r record;
+declare
+  r record;
+  v_delivered boolean := false;
+  v_rejected boolean := false;
 begin
-  for r in select x.id, x.status, x.ticket from jsonb_to_recordset(p_results) x (id uuid, status text, ticket text) loop
+  for r in select x.id, x.status, x.ticket, x.reason from jsonb_to_recordset(p_results) x (id uuid, status text, ticket text, reason text) loop
     continue when r.status is null or r.status not in ('sent', 'retry', 'failed', 'done', 'gone');
     if r.status = 'gone' then
       delete from public.friend_push_tokens t using public.friend_alert_sends s
@@ -635,7 +663,16 @@ begin
        set status = case when r.status = 'gone' or (r.status = 'retry' and s.attempts >= 3) then 'failed' else r.status end,
            ticket = coalesce(r.ticket, s.ticket), updated_at = public.friend_now()
      where s.id = r.id and ((s.status = 'claimed' and r.status <> 'done') or (s.status = 'sent' and r.status in ('done', 'gone', 'failed')));
+    if found then
+      v_delivered := v_delivered or r.status = 'done';
+      v_rejected := v_rejected or (r.status = 'failed' and r.reason = 'credentials');
+    end if;
   end loop;
+  -- 발송 행을 잠근 뒤 마지막에 잠근다
+  if v_delivered or v_rejected then
+    update public.friend_alert_health h set delivered_at = case when v_delivered then public.friend_now() else h.delivered_at end,
+                                            rejected_at = case when v_rejected then public.friend_now() else h.rejected_at end;
+  end if;
 end;
 $$;
 
@@ -653,7 +690,7 @@ declare r record;
 begin
   for r in select p.oid::regprocedure as sig, p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace
             where n.nspname = 'public' and p.proname = any (array['friend_evening_at', 'friend_today', 'friend_next_evening', 'friend_was_revealed', 'friend_instant_allowed',
-              'friend_day_seen', 'friend_day_used', 'friend_compare_saves', 'friend_saved_overlaps', 'friend_ack_notices', 'friend_set_alert', 'friend_register_push', 'friend_push_registered',
+              'friend_day_seen', 'friend_day_used', 'friend_compare_saves', 'friend_saved_overlaps', 'friend_ack_notices', 'friend_set_alert', 'friend_alert_ready', 'friend_register_push', 'friend_push_registered',
               'friend_unregister_push', 'friend_alert_day', 'friend_alert_items', 'friend_alert_prepare', 'friend_alert_compare', 'friend_alert_finish', 'friend_alert_claim',
               'friend_alert_result', 'friend_alert_tickets']) loop
     execute format('revoke all on function %s from public, anon, authenticated, service_role', r.sig);

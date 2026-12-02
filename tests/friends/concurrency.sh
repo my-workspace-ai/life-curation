@@ -103,6 +103,7 @@ sql >/dev/null <<'X3'
 create or replace function public.friend_now() returns timestamptz language sql stable set search_path = '' as $f$ select (((now() at time zone 'Asia/Seoul')::date + time '19:00:30' + case when extract(isodow from (now() at time zone 'Asia/Seoul')) = 4 then interval '1 hour' else interval '0' end) at time zone 'Asia/Seoul') $f$;
 update public.friend_matches set shared_at = public.friend_evening_at(public.friend_today());
 X3
+sql -c "update public.friend_alert_health set prepared_at = public.friend_now()" >/dev/null
 for n in 70 71 72 73 74; do q "$(login $n) select public.friend_register_push('ExponentPushToken[device${n}xxxxxxxx]', encode(sha256('$n'::bytea), 'hex'))" >/dev/null; done
 for k in 1 2 3 4; do
   q "do \$\$ declare u uuid; begin loop u := public.friend_alert_prepare(); exit when u is null; perform public.friend_alert_compare(u); end loop; end \$\$" >"$tmp/p$k" &

@@ -252,3 +252,15 @@ test("깨진 응답의 내용을 로그에 남기지 않는다", async () => {
   assert.equal(s.logs.join().includes("SECRET"), false);
   assert.equal(s.logs.join().includes("Token"), false);
 });
+
+test("자격 증명 오류만 이유를 함께 기록한다", async () => {
+  const denied = setup({ friend_alert_claim: once(items(1)), send: () => new Response("", { status: 401 }) });
+  await denied.run();
+  assert.equal(denied.results()[0].reason, "credentials");
+  const ticket = setup({ friend_alert_claim: once(items(2)), send: () => new Response(JSON.stringify({ data: [
+    { status: "error", details: { error: "InvalidCredentials" } },
+    { status: "error", details: { error: "MessageTooBig" } },
+  ] })) });
+  await ticket.run();
+  assert.deepEqual(ticket.results().map((r: any) => r.reason ?? null), ["credentials", null]);
+});

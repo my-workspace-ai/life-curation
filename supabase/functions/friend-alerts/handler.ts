@@ -53,6 +53,8 @@ interface Result {
   id: string;
   status: Status;
   ticket?: string;
+  /** APNs 키나 Expo 액세스 토큰 문제로 거절됐다 */
+  reason?: "credentials";
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -91,11 +93,20 @@ export function parseClaims(raw: unknown): Claimed[] {
 /** Expo 티켓 하나 → 결과 */
 export function ticketResult(id: string, ticket: unknown): Result {
   if (isObject(ticket) && ticket.status === "ok" && typeof ticket.id === "string") return { id, status: "sent", ticket: ticket.id };
-  return { id, status: errorStatus(ticket) };
+  return errorResult(id, ticket);
+}
+
+function errorCode(v: unknown): unknown {
+  return isObject(v) && isObject(v.details) ? v.details.error : null;
+}
+
+function errorResult(id: string, v: unknown): Result {
+  const status = errorStatus(v);
+  return status === "failed" && errorCode(v) === "InvalidCredentials" ? { id, status, reason: "credentials" } : { id, status };
 }
 
 function errorStatus(v: unknown): Status {
-  const code = isObject(v) && isObject(v.details) ? v.details.error : null;
+  const code = errorCode(v);
   if (code === "DeviceNotRegistered") return "gone";
   return code === "MessageRateExceeded" ? "retry" : "failed";
 }
@@ -184,7 +195,7 @@ export async function handleFriendAlerts(req: Request, deps: FriendAlertDeps): P
   let accepted = false;
   /** 한 묶음을 보내고 바로 결과를 기록한다. 요청 자체가 거절되면(다른 프로젝트의 토큰이 섞임 등) 나눠 보내 나머지를 살린다 */
   const send = async (items: Claimed[]): Promise<void> => {
-    const all = (status: Status) => report(items.map((c) => ({ id: c.id, status })));
+    const all = (status: Status, reason?: "credentials") => report(items.map((c) => ({ id: c.id, status, ...(reason ? { reason } : {}) })));
     // 남은 시간이나 요청 수가 없으면 다음 실행에 맡긴다
     if (requests >= MAX_SEND_REQUESTS || left() < EXPO_TIMEOUT_MS + RPC_TIMEOUT_MS) return all("retry");
     requests += 1;
@@ -198,7 +209,7 @@ export async function handleFriendAlerts(req: Request, deps: FriendAlertDeps): P
     if (!res.ok) {
       log(`[friend-alerts] send status=${res.status} size=${items.length}`);
       // 인증 거절은 나눠도 같다
-      if (res.status === 401 || res.status === 403) return all("failed");
+      if (res.status === 401 || res.status === 403) return all("failed", "credentials");
       let body: unknown = null;
       try {
         body = await res.json();
@@ -253,7 +264,8 @@ export async function handleFriendAlerts(req: Request, deps: FriendAlertDeps): P
       const r = data[ticket];
       if (!isObject(r)) continue;
       // 영수증의 MessageRateExceeded는 다시 보내지 않는다 (이미 보낸 것으로 세었다)
-      results.push({ id, status: r.status === "ok" ? "done" : errorStatus(r) === "gone" ? "gone" : "failed" });
+      const e = errorResult(id, r);
+      results.push(r.status === "ok" ? { id, status: "done" } : e.status === "retry" ? { id, status: "failed" } : e);
     }
     await report(results);
   });

@@ -45,8 +45,10 @@ begin
 end $$;
 create function t.token(n integer, p_mark text default 'a') returns text language sql immutable as $$ select 'ExponentPushToken[device' || n || p_mark || 'xxxxxxxxxx]' $$;
 create function t.key(n integer, p_mark text default 'a') returns text language sql immutable as $$ select encode(sha256(convert_to('key' || n || p_mark, 'UTF8')), 'hex') $$;
+-- 저녁 작업이 실행되고 있는 서버로 만든다
+create function t.ready() returns void language sql as $$ update public.friend_alert_health set prepared_at = public.friend_now(), delivered_at = null, rejected_at = null $$;
 create function t.push(n integer, p_mark text default 'a') returns void language plpgsql as $$
-begin perform t.login(n); perform public.friend_register_push(t.token(n, p_mark), t.key(n, p_mark)); end $$;
+begin perform t.ready(); perform t.login(n); perform public.friend_register_push(t.token(n, p_mark), t.key(n, p_mark)); end $$;
 -- 비교할 회원이 없을 때까지 발송 서버처럼 한 명씩 비교한다
 create function t.prepare() returns integer language plpgsql as $$
 declare u uuid; n integer := 0;
@@ -66,4 +68,4 @@ begin
   return (select coalesce(array_agg((e ->> 'token') || '=' || (e ->> 'count') order by e ->> 'token'), '{}') from jsonb_array_elements(public.friend_alert_claim(100)) e);
 end $$;
 create function t.clean() returns void language plpgsql as $$
-begin perform t.reset(); perform t.at('2026-12-02 10:00'); end $$;
+begin perform t.reset(); perform t.at('2026-12-02 10:00'); perform t.ready(); end $$;
