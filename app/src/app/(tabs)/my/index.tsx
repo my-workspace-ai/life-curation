@@ -161,7 +161,7 @@ function SavedList({ userId }: { userId: string }) {
       const fell = droppedSince(r.posts, lastSeen, at).length;
       if (fell > 0 || lastSeen !== todayDate(at)) setDropped(fell);
       void writeLastSeen(userId, at);
-      void syncDrawerNudges(userId, r.posts);
+      void syncDrawerNudges(userId, r.posts, r.seq);
     }
     setError(null);
     // 지우는 중인 게시물은 서버에 아직 있어도 다시 보여 주지 않는다

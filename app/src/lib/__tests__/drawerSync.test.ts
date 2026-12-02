@@ -8,7 +8,7 @@ import { REMINDER_LOG_KEY } from '../reminderLog.ts';
 import type { SavedPost } from '../myPosts.ts';
 
 register('./support/drawerHook.mjs', import.meta.url);
-const { ctl, emit, scheduled, store } = await import('./support/drawerStub.mjs');
+const { ctl, emit, scheduled, store, supabase } = await import('./support/drawerStub.mjs');
 const client = await import('../drawerClient.ts');
 const sync = await import('../drawerNudgeSync.ts');
 const { placeFadeStage } = await import('../fading.ts');
@@ -23,6 +23,8 @@ const row = (id: string, over: object = {}) => ({ id, place_name: id, drawer_on:
 const rows = (...places: object[]) => [{ id: 'p', source_platform: 'youtube', caption: '', created_at: '2026-01-01T00:00:00Z', places }];
 const posts = (...ids: string[]) => [{ id: 'p', createdAt: null, places: ids.map((id, i) => ({ id, place_name: id, drawerOn: inDays(9 + i * 7) })) }] as unknown as SavedPost[];
 const tick = () => new Promise((r) => setTimeout(r, 20));
+/** 방금 읽기 시작한 목록의 순서 */
+const seq = async () => (await client.loadSavedPosts('u', { postId: 'p' })).seq;
 const fail = () => ({ data: null, error: { code: '57014' } });
 const held = () => ({ data: [{ place_id: 'h', kind: 'course', until_on: inDays(3) }], error: null });
 
@@ -90,12 +92,12 @@ test('서랍 시작은 내 장소 목록에서만 한다', async () => {
 
 test('알림: 목록을 읽는 동안 로그아웃하면 예약하지 않는다', async () => {
   emit('SIGNED_OUT');
-  await sync.syncDrawerNudges('u', posts('a'));
+  await sync.syncDrawerNudges('u', posts('a'), await seq());
   assert.equal(scheduled.size, 0);
   assert.ok(!store.has(STATE_KEY));
   // 다른 회원으로 로그인한 뒤 이전 회원의 목록이 도착해도 같다
   emit('SIGNED_IN', { user: { id: 'other' } });
-  await sync.syncDrawerNudges('u', posts('a'));
+  await sync.syncDrawerNudges('u', posts('a'), await seq());
   assert.equal(scheduled.size, 0);
   // 이전 회원의 목록을 기억했다가 설정에서 다시 예약하지도 않는다
   await sync.setNudgeEnabled(true);
@@ -110,7 +112,7 @@ test('알림: 예약하는 도중에 로그아웃해도 남지 않는다', async
     ctl.onSchedule = () => {
       if (n++ === stop) emit('SIGNED_OUT');
     };
-    await sync.syncDrawerNudges('u', posts('a', 'b', 'c'));
+    await sync.syncDrawerNudges('u', posts('a', 'b', 'c'), await seq());
     await tick();
     assert.equal(scheduled.size, 0, `${stop}번째`);
     assert.ok(!store.has(STATE_KEY));
@@ -119,13 +121,13 @@ test('알림: 예약하는 도중에 로그아웃해도 남지 않는다', async
 
 test('알림: 세션 저장값만 사라지고 이벤트가 늦어도 되돌린다', async () => {
   ctl.onSchedule = () => (ctl.session = null);
-  await sync.syncDrawerNudges('u', posts('a', 'b'));
+  await sync.syncDrawerNudges('u', posts('a', 'b'), await seq());
   assert.equal(scheduled.size, 0);
   assert.ok(!store.has(STATE_KEY));
 });
 
 test('알림: 앱을 열었을 때 세션이 끝나 있으면 남은 예약을 지운다', async () => {
-  await sync.syncDrawerNudges('u', posts('a'));
+  await sync.syncDrawerNudges('u', posts('a'), await seq());
   assert.equal(scheduled.size, 1);
   emit('INITIAL_SESSION', null);
   await tick();
@@ -141,7 +143,7 @@ test('알림 해제: 보낸 것만 기록하고 남은 예정은 저장값까지
   await sync.setNudgeEnabled(false);
   assert.equal(scheduled.size, 0);
   assert.ok(!store.has(STATE_KEY));
-  await sync.syncDrawerNudges('u', []);
+  await sync.syncDrawerNudges('u', [], await seq());
   assert.deepEqual(logged(), []);
   store.clear();
   sentState(ago(3_600_000));
@@ -152,7 +154,7 @@ test('알림 해제: 보낸 것만 기록하고 남은 예정은 저장값까지
 test('알림: 권한을 거부했으면 노출로 기록하지 않고 저장값을 지운다', async () => {
   sentState(ago(3_600_000));
   ctl.permission = 'denied';
-  await sync.syncDrawerNudges('u', posts('a'));
+  await sync.syncDrawerNudges('u', posts('a'), await seq());
   assert.deepEqual(logged(), []);
   assert.equal(scheduled.size, 0);
   assert.ok(!store.has(STATE_KEY));
@@ -163,7 +165,7 @@ test('알림: 권한을 거부했으면 노출로 기록하지 않고 저장값�
 });
 
 test('알림: 게시물 화면에서 바꾸면 목록을 다시 읽어 예약한다. 약속을 모르면 그대로 둔다', async () => {
-  await sync.syncDrawerNudges('u', posts('a'));
+  await sync.syncDrawerNudges('u', posts('a'), await seq());
   assert.equal(scheduled.size, 1);
   ctl.rows = rows(row('a', { later_at: ago(0) }));
   ctl.rpc.drawer_holds = fail;
@@ -172,4 +174,58 @@ test('알림: 게시물 화면에서 바꾸면 목록을 다시 읽어 예약한
   ctl.rpc = {};
   await sync.refreshDrawerNudges();
   assert.equal(scheduled.size, 0);
+});
+
+const delayed = (ms: number, data: () => unknown) => () => {
+  const q: any = { select: () => q, eq: () => q, order: () => q, then: (f: any, r: any) => new Promise((ok) => setTimeout(ok, ms)).then(() => ({ data: data(), error: null })).then(f, r) };
+  return q;
+};
+const withFrom = async (froms: (() => unknown)[], work: () => Promise<unknown>) => {
+  const plain = supabase.from;
+  supabase.from = (() => froms.shift()!()) as typeof plain;
+  try {
+    await work();
+  } finally {
+    supabase.from = plain;
+  }
+};
+const far = () => rows(row('a', { drawer_on: inDays(60) }));
+
+test('알림: 늦게 온 이전 목록이 최신 예약을 덮지 않는다', async () => {
+  const soon = () => rows(row('a', { drawer_on: inDays(9) }));
+  await withFrom([delayed(60, soon), delayed(5, far)], () => Promise.all([sync.refreshDrawerNudges(), sync.refreshDrawerNudges()]));
+  assert.equal(scheduled.size, 0);
+  // 순서대로 오면 나중 목록을 쓴다
+  await withFrom([delayed(5, far), delayed(60, soon)], () => Promise.all([sync.refreshDrawerNudges(), sync.refreshDrawerNudges()]));
+  assert.equal(scheduled.size, 1);
+});
+
+test('알림: 화면 목록 읽기가 늦게 끝나도 게시물에서 바꾼 뒤의 예약을 덮지 않는다', async () => {
+  const soon = () => rows(row('a', { drawer_on: inDays(9) }));
+  let screen!: ReturnType<typeof client.loadSavedPosts>;
+  await withFrom([delayed(60, soon), delayed(5, far)], async () => {
+    screen = client.loadSavedPosts('u');
+    await sync.refreshDrawerNudges();
+    await screen;
+  });
+  const r = await screen;
+  await sync.syncDrawerNudges('u', r.posts!, r.seq);
+  assert.equal(scheduled.size, 0);
+  // 설정을 다시 켜도 최신 목록으로 예약한다
+  await sync.setNudgeEnabled(true);
+  assert.equal(scheduled.size, 0);
+});
+
+test('약속: 계정이 바뀐 뒤에 온 이전 회원의 응답을 남기지 않는다', async () => {
+  let done!: (v: unknown) => void;
+  ctl.rpc.drawer_holds = () => new Promise((resolve) => (done = resolve));
+  const loading = client.loadSavedPosts('u');
+  await tick();
+  emit('SIGNED_IN', { user: { id: 'other' } });
+  ctl.rpc.drawer_holds = () => ({ data: [], error: null });
+  await client.loadSavedPosts('other');
+  done(held());
+  await loading;
+  await tick();
+  assert.equal(JSON.parse(store.get(HOLDS_KEY)!).userId, 'other');
 });

@@ -307,3 +307,17 @@ test('연출: 동작 줄이기면 이동 없이 옅어진다', () => {
   assert.ok(drawerFrame(1, 'up', false).translateY < 0);
   assert.deepEqual(drawerFrame(1, 'up', true), { opacity: 0, translateY: 0 });
 });
+
+test('끝난 약속(ended): 시듦을 멈추지 않고 끝난 날부터 7일 여유만 준다', () => {
+  const held = (kind: string, n: number) => {
+    const holds = parseHolds([{ place_id: 'a', kind, until_on: inDays(n) }]);
+    return applyHolds([post('p', [place('a', { drawerOn: inDays(-20) })])], holds)[0].places[0];
+  };
+  assert.deepEqual([stage(held('ended', 0)), fadeBadgeLabel({ createdAt: ago(60) }, held('ended', 0), NOW)], ['forgotten', '7일 뒤 서랍']);
+  assert.equal(stage(held('ended', -6)), 'forgotten');
+  assert.equal(stage(held('ended', -7)), 'drawer');
+  assert.equal(stage(held('poll', 0)), 'fresh');
+  // 같은 날 끝나는 남아 있는 약속이 있으면 그 약속을 쓴다 (순서와 무관)
+  const rows = [{ place_id: 'a', kind: 'ended', until_on: inDays(0) }, { place_id: 'a', kind: 'course', until_on: inDays(0) }];
+  for (const r of [rows, [...rows].reverse()]) assert.equal(parseHolds(r).get('a')?.kind, 'course');
+});

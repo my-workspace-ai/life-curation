@@ -326,11 +326,11 @@
 | 함수 | 입력 | 결과 |
 | --- | --- | --- |
 | `start_drawer()` | 없음 | 서랍을 시작한 시각. 예정일이 없는 안 간 장소에 예정일을 정한다. 내 장소 목록에서만 부른다. 여러 번 불러도 시작 시각은 그대로다 |
-| `drawer_holds()` | 없음 | `[{place_id, kind, until_on}]`. 약속에 들어 시듦을 멈춘 장소와 마지막 날(한국 날짜). 다녀온 코스는 코스 날짜(없으면 다녀온 날)까지, 떨어진 투표 후보는 마감한 날까지, 숨긴 투표는 숨긴 날까지다. `kind`는 `course`, `poll`이며 앱은 모르는 값도 약속으로 처리한다. 약속이 끝나고 7일까지 포함한다 |
+| `drawer_holds()` | 없음 | `[{place_id, kind, until_on}]`. 약속에 들어 시듦을 멈춘 장소와 마지막 날(한국 날짜). 다녀온 코스는 코스 날짜(없으면 다녀온 날)까지, 떨어진 투표 후보는 마감한 날까지, 숨긴 투표는 숨긴 날까지다. `kind`는 `course`, `poll`, `ended`다. `ended`는 지우거나 짧아져 끝난 약속과 그 끝난 날이며, 앱은 시듦을 멈추지 않고 7일 여유만 준다. 앱은 모르는 값을 약속으로 처리한다. 약속이 끝나고 7일까지 포함한다 |
 | `take_out_places(p_place_ids)` | 장소 id 1~1000개 | 바뀐 장소의 `[{id, fade_from, drawer_on}]`. 없는 장소, 남의 장소, 가 본 곳, 나중에 갈 곳은 건너뛴다 |
 | `set_place_later(p_place_id, p_later)` | 장소 id, 여부 | `[{id, fade_from, later_at, drawer_on}]`. 장소가 없으면 P0002 `NOT_FOUND` |
 
-`places`에 `fade_from`, `later_at`, `drawer_on`이 추가됐고 조회 권한은 기존과 같다(본인 행). `drawer_on`은 서랍으로 내려갈 예정일(한국 날짜)이며 null이면 예정이 없다. 지금 서랍에 있는지는 앱이 예정일, 마감일, 약속으로 계산한다(`app/src/lib/fading.ts` `placeFadeStage`). 코스나 투표를 지우거나 투표 약속이 짧아지면 서버가 `drawer_on`을 그날부터 7일 뒤보다 이르지 않게 늦춘다.
+`places`에 `fade_from`, `later_at`, `drawer_on`이 추가됐고 조회 권한은 기존과 같다(본인 행). `drawer_on`은 서랍으로 내려갈 예정일(한국 날짜)이며 null이면 예정이 없다. 지금 서랍에 있는지는 앱이 예정일, 마감일, 약속으로 계산한다(`app/src/lib/fading.ts` `placeFadeStage`). 코스나 투표를 지우거나 투표 약속이 짧아져도 `drawer_on`은 그대로이며, `drawer_holds()`의 `ended`로 7일 여유를 준다. `set_place_visit` 응답 행의 `drawer_on`과 `fade_from`을 화면에 반영한다.
 
 ## 알려진 한계 (2026-12-01)
 - 사용자 토큰처럼 보이는 위조 JWT 중 서명 키로 판단할 수 없는 것(HS256, 모르는 `kid`)을 보내면 요청마다 `GET /auth/v1/user`를 한 번 부른다. 그 경로의 한도가 차도 ES256 토큰을 가진 회원은 영향이 없다. 이 호출 자체에는 호출 제한이 없다 (IP 한도는 분석 단계에서만 쓴다).

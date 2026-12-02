@@ -2,7 +2,7 @@
  * 서랍 — 순수 함수 (Node 테스트용). 규칙: docs/product/bookmark-drawer.md, 시듦 단계는 fading.ts.
  * 서버가 정한 예정일(drawerOn)과 약속(hold)으로 지금 서랍에 있는 장소를 나눈다.
  */
-import { daysToDrawer, drawerDayOf, DRAWER_RULES, placeFadeStage } from './fading.ts';
+import { daysToDrawer, drawerDayOf, DRAWER_RULES, ENDED_HOLD, placeFadeStage } from './fading.ts';
 import { dateDayNumber, dayNumberToDate, localDayNumber } from './localDay.ts';
 import type { SavedPlace, SavedPost } from './myPosts.ts';
 import { KST_OFFSET_MINUTES } from './placeDeadline.ts';
@@ -31,7 +31,7 @@ function isObject(v: unknown): v is Record<string, unknown> {
 }
 const textOrNull = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
 
-/** drawer_holds 응답 → 장소별 약속. 같은 장소가 여러 약속에 있으면 늦게 끝나는 약속 */
+/** drawer_holds 응답 → 장소별 약속. 같은 장소가 여러 약속에 있으면 늦게 끝나는 약속. 같은 날이면 끝난 기록보다 남아 있는 약속 */
 export function parseHolds(rows: unknown): Map<string, Hold> {
   const out = new Map<string, Hold>();
   if (!Array.isArray(rows)) return out;
@@ -42,7 +42,7 @@ export function parseHolds(rows: unknown): Map<string, Hold> {
     const until = textOrNull(r.until_on);
     if (id === null || kind === null || until === null || dateDayNumber(until) === null) continue;
     const prev = out.get(id);
-    if (!prev || prev.until < until) out.set(id, { kind, until });
+    if (!prev || prev.until < until || (prev.until === until && prev.kind === ENDED_HOLD)) out.set(id, { kind, until });
   }
   return out;
 }

@@ -39,6 +39,7 @@ import {
   checkVisitNote,
   describeVisitError,
   isVisited,
+  optimisticVisit,
   setPlaceVisit,
   visitOf,
   withVisit,
@@ -321,15 +322,12 @@ export default function PostScreen() {
     const placeId = place.id as string;
     const before = visitOf(place);
     markBusy(placeId, true);
-    setPost((prev) =>
-      prev
-        ? withVisit(prev, placeId, visited ? { visitedAt: before.visitedAt ?? new Date().toISOString(), visitNote: note } : { visitedAt: null, visitNote: null })
-        : prev,
-    );
+    setPost((prev) => (prev ? withVisit(prev, placeId, optimisticVisit(before, visited, note)) : prev));
     const r = await setPlaceVisit((fn, args) => (supabase ? supabase.rpc(fn, args) : Promise.reject(new Error('no client'))), placeId, visited, note);
     markBusy(placeId, false);
     if (r.ok) {
-      setPost((prev) => (prev ? withVisit(prev, placeId, r.visit) : prev));
+      // 서랍 열이 없는 서버의 응답이면 예정일은 바꾸기 전 값을 쓴다
+      setPost((prev) => (prev ? withVisit(prev, placeId, { ...before, ...r.visit }) : prev));
       void refreshDrawerNudges();
       return r;
     }

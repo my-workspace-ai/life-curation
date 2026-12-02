@@ -29,6 +29,9 @@ export const DRAWER_RULES = {
   holdTailDays: 7,
 } as const;
 
+/** 서버가 남긴 끝난 약속의 종류. 시듦을 멈추지 않고 7일 여유만 준다 */
+export const ENDED_HOLD = 'ended';
+
 /** 묶음·필터 이름 */
 export const SOON_FORGOTTEN_LABEL = '곧 잊힐 곳';
 export const LATER_LABEL = '나중에 갈 곳';
@@ -80,8 +83,9 @@ export function daysToDrawer(place: FadingPlace, now: Date, offsetMinutes: numbe
   return day === null ? null : day - localDayNumber(now, offsetMinutes);
 }
 
-/** 약속(코스·투표)에 들어 있어 시듦을 멈춘 중인지 */
+/** 약속(코스·투표)에 들어 있어 시듦을 멈춘 중인지. 지우거나 짧아져 끝난 약속(ended)은 멈추지 않는다 */
 export function isHeld(place: FadingPlace, now: Date, offsetMinutes: number = KST_OFFSET_MINUTES): boolean {
+  if (place.hold?.kind === ENDED_HOLD) return false;
   const until = dateDayNumber(place.hold?.until);
   return until !== null && until >= localDayNumber(now, offsetMinutes);
 }

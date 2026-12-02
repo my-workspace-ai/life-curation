@@ -9,7 +9,7 @@ import { PressableScale } from '@/components/PressableScale';
 import { useSession } from '@/lib/auth';
 import { applySchedule, drawerSections, splitDrawer, type DrawerItem } from '@/lib/drawer';
 import { loadSavedPosts, takeOutPlaces, type HoldSource } from '@/lib/drawerClient';
-import { syncDrawerNudges } from '@/lib/drawerNudgeSync';
+import { refreshDrawerNudges, syncDrawerNudges } from '@/lib/drawerNudgeSync';
 import { writeLastSeen } from '@/lib/drawerStorage';
 import { alertFailure, haptic } from '@/lib/haptics';
 import type { SavedPost } from '@/lib/myPosts';
@@ -44,7 +44,7 @@ export default function DrawerScreen() {
       setPosts(r.posts);
       setHolds(r.holds);
       if (r.holds === 'fresh') {
-        void syncDrawerNudges(userId, r.posts);
+        void syncDrawerNudges(userId, r.posts, r.seq);
         void writeLastSeen(userId, new Date());
       }
     }
@@ -73,7 +73,7 @@ export default function DrawerScreen() {
       return;
     }
     haptic('success');
-    if (holds === 'fresh') void syncDrawerNudges(userId, applySchedule(posts, rows));
+    void refreshDrawerNudges();
     setLeaving(new Set(ids));
     // 카드가 올라가며 사라진 뒤 목록에서 뺀다. 화면 밖의 카드도 함께 빠져야 하므로 애니메이션 완료가 아니라 시간으로 센다
     timer.current = setTimeout(() => {

@@ -17,7 +17,9 @@ let queue: Promise<void> = Promise.resolve();
 let generation = 0;
 let currentUserId: string | null | undefined;
 /** 설정을 다시 켤 때 예약할 목록 */
-let latest: { userId: string; posts: SavedPost[] } | null = null;
+let latest: { userId: string; posts: SavedPost[]; seq: number } | null = null;
+/** 예약에 쓴 목록을 읽기 시작한 순서. 이보다 먼저 읽기 시작한 목록은 늦게 와도 쓰지 않는다 */
+let appliedSeq = 0;
 
 function enqueue(work: () => Promise<void>): Promise<void> {
   queue = queue.then(work).catch((e) => console.log(`[drawer-nudge] error=${String(e)}`));
@@ -60,11 +62,13 @@ async function clearAll(): Promise<void> {
   await AsyncStorage.removeItem(NUDGE_STATE_KEY);
 }
 
-async function reschedule(userId: string, posts: SavedPost[], started: number): Promise<void> {
+async function reschedule(userId: string, posts: SavedPost[], seq: number, started: number): Promise<void> {
   // 목록을 읽는 동안 로그아웃했거나 계정이 바뀌었으면 예약하지 않는다
   const valid = async () => started === generation && (await sessionUserId()) === userId && started === generation;
   if (!(await valid())) return;
-  latest = { userId, posts };
+  if (seq < appliedSeq) return;
+  appliedSeq = seq;
+  latest = { userId, posts, seq };
   const now = new Date();
   const permission = await readNotificationPermission();
   const enabled = await readNudgeEnabled();
@@ -92,13 +96,13 @@ async function reschedule(userId: string, posts: SavedPost[], started: number): 
   console.log(`[drawer-nudge] planned=${plan.length}`);
 }
 
-/** 내 장소를 읽거나 서랍에서 꺼낸 뒤 부른다. 실패해도 화면을 막지 않는다 */
-export function syncDrawerNudges(userId: string, posts: SavedPost[]): Promise<void> {
+/** 내 장소를 읽은 뒤 부른다. seq 는 loadSavedPosts 가 준 값. 실패해도 화면을 막지 않는다 */
+export function syncDrawerNudges(userId: string, posts: SavedPost[], seq: number): Promise<void> {
   const started = generation;
-  return enqueue(() => reschedule(userId, posts, started));
+  return enqueue(() => reschedule(userId, posts, seq, started));
 }
 
-/** 게시물 화면처럼 전체 목록이 없는 곳에서 바꾼 뒤, 목록을 다시 읽어 예약한다. 약속을 모르면 그대로 둔다 */
+/** 장소를 바꾸거나 서랍에서 꺼낸 뒤 목록을 다시 읽어 예약한다. 약속을 모르면 그대로 둔다 */
 export async function refreshDrawerNudges(): Promise<void> {
   const started = generation;
   try {
@@ -106,8 +110,8 @@ export async function refreshDrawerNudges(): Promise<void> {
     if (!userId) return;
     const r = await loadSavedPosts(userId);
     if (r.error !== null || r.holds !== 'fresh') return;
-    const { posts } = r;
-    await enqueue(() => reschedule(userId, posts, started));
+    const { posts, seq } = r;
+    await enqueue(() => reschedule(userId, posts, seq, started));
   } catch (e) {
     console.log(`[drawer-nudge] refresh error=${String(e)}`);
   }
@@ -126,7 +130,7 @@ export async function setNudgeEnabled(enabled: boolean): Promise<void> {
     }
     await AsyncStorage.setItem(NUDGE_ENABLED_KEY, '1').catch(() => {});
     // 목록을 아직 읽지 않았으면 다음에 내 장소를 열 때 예약한다
-    if (latest) await reschedule(latest.userId, latest.posts, started);
+    if (latest) await reschedule(latest.userId, latest.posts, latest.seq, started);
   });
 }
 
@@ -134,7 +138,7 @@ export async function setNudgeEnabled(enabled: boolean): Promise<void> {
 export function resyncDrawerNudges(): Promise<void> {
   const started = generation;
   return enqueue(async () => {
-    if (latest) await reschedule(latest.userId, latest.posts, started);
+    if (latest) await reschedule(latest.userId, latest.posts, latest.seq, started);
   });
 }
 

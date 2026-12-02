@@ -13,6 +13,9 @@ export const SET_PLACE_VISIT_RPC = 'set_place_visit';
 export interface VisitState {
   visitedAt: string | null;
   visitNote: string | null;
+  /** 방문 기록을 바꾸면 서버가 다시 정하는 값. 서랍 열이 없는 서버면 없다 */
+  drawerOn?: string | null;
+  fadeFrom?: string | null;
 }
 
 /** 다녀온 곳인지 */
@@ -51,20 +54,37 @@ export function formatVisitedLabel(iso: string | null | undefined, now: Date = n
   return d.getFullYear() === now.getFullYear() ? `${day} 다녀옴` : `${d.getFullYear()}년 ${day} 다녀옴`;
 }
 
-/** 게시물 안 장소 하나의 방문 상태만 바꾼 새 게시물 (낙관적 갱신·되돌리기용) */
+/** 게시물 안 장소 하나의 방문 상태와 서랍 예정일을 바꾼 새 게시물 (낙관적 갱신·되돌리기용) */
 export function withVisit(post: SavedPost, placeId: string, visit: VisitState): SavedPost {
   let changed = false;
   const places = post.places.map((p) => {
     if (p.id !== placeId) return p;
     changed = true;
-    return { ...p, visitedAt: visit.visitedAt, visitNote: visit.visitNote };
+    return { ...p, ...visit };
   });
   return changed ? { ...post, places } : post;
 }
 
 /** 장소의 현재 방문 상태 (되돌리기용 스냅샷) */
-export function visitOf(place: Pick<SavedPlace, 'visitedAt' | 'visitNote'>): VisitState {
-  return { visitedAt: place.visitedAt ?? null, visitNote: place.visitNote ?? null };
+export function visitOf(place: Pick<SavedPlace, 'visitedAt' | 'visitNote' | 'drawerOn' | 'fadeFrom'>): VisitState {
+  return {
+    visitedAt: place.visitedAt ?? null,
+    visitNote: place.visitNote ?? null,
+    ...(place.drawerOn !== undefined ? { drawerOn: place.drawerOn } : {}),
+    ...(place.fadeFrom !== undefined ? { fadeFrom: place.fadeFrom } : {}),
+  };
+}
+
+const textOrNull = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
+
+/** 서버 응답 전에 보여 줄 상태. 예정일은 비우고, 기록을 지우면 시듦을 지금부터 다시 센다. 정확한 값은 응답으로 채운다 */
+export function optimisticVisit(before: VisitState, visited: boolean, note: string | null, now: Date = new Date()): VisitState {
+  return {
+    visitedAt: visited ? (before.visitedAt ?? now.toISOString()) : null,
+    visitNote: visited ? note : null,
+    drawerOn: null,
+    ...(visited ? {} : { fadeFrom: now.toISOString() }),
+  };
 }
 
 /** RPC 반환 행(public.places) → 방문 상태. 배열로 오면 첫 행. 읽을 수 없으면 null */
@@ -74,8 +94,10 @@ export function visitFromRow(data: unknown): VisitState | null {
   const r = row as Record<string, unknown>;
   if (!('visited_at' in r)) return null;
   return {
-    visitedAt: typeof r.visited_at === 'string' && r.visited_at !== '' ? r.visited_at : null,
+    visitedAt: textOrNull(r.visited_at),
     visitNote: typeof r.visit_note === 'string' && r.visit_note.trim() !== '' ? r.visit_note : null,
+    ...('drawer_on' in r ? { drawerOn: textOrNull(r.drawer_on) } : {}),
+    ...('fade_from' in r ? { fadeFrom: textOrNull(r.fade_from) } : {}),
   };
 }
 
