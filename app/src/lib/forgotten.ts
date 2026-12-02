@@ -31,7 +31,7 @@ export const REMINDER_RULES = {
 const BASE_COLUMNS = 'id, post_id, place_name, address, category, created_at, visited_at';
 const POST_EMBED = 'posts(id, source_url, source_platform, thumbnail_path, thumbnail_source_url, created_at, places(id, place_name))';
 export const REMINDER_SELECT = `${BASE_COLUMNS}, ends_on, ends_reason, ${POST_EMBED}`;
-/** 마감일 마이그레이션(20261202130000) 전 서버용 */
+/** 마감일 마이그레이션(20261202160000) 전 서버용 */
 export const REMINDER_SELECT_NO_DEADLINE = `${BASE_COLUMNS}, ${POST_EMBED}`;
 /** 한 번에 읽는 후보 상한 (오래된 순). 저장이 이보다 많아지면 마감 임박 전용 조회를 따로 둔다 */
 export const REMINDER_FETCH_LIMIT = 500;
@@ -167,7 +167,8 @@ export function pickForgottenPlace(
     if (savedNames.has(normalizePlaceName(c.placeName))) continue;
     const age = daysSince(c.savedAt, now, offsetMinutes);
     if (age === null) continue;
-    const daysLeft = c.endsOn ? daysUntil(c.endsOn, now, offsetMinutes) : null;
+    // 마감 남은 날은 기기 시간대가 아니라 한국 날짜 기준 (ends_on이 한국 달력 날짜)
+    const daysLeft = c.endsOn ? daysUntil(c.endsOn, now) : null;
     if (daysLeft !== null && daysLeft < 0) continue; // 이미 끝남
     const urgent = daysLeft !== null && daysLeft <= DEADLINE_URGENT_DAYS;
     if (!urgent && age < REMINDER_RULES.minAgeDays) continue;

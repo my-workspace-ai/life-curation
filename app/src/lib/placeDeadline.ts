@@ -2,7 +2,7 @@
  * 장소 마감일(ends_on·ends_reason) — 순수 함수 (Node 테스트용).
  * 규칙: docs/product/forgotten-revive.md 5절, 계약: docs/api-contract.md "마감일".
  */
-import { dateDayNumber, deviceOffsetMinutes, localDayNumber } from './localDay.ts';
+import { dateDayNumber, localDayNumber } from './localDay.ts';
 
 export type EndsReason = 'popup' | 'limited' | 'seasonal';
 
@@ -40,8 +40,11 @@ export function readPlaceDeadline(raw: unknown): PlaceDeadline | null {
   };
 }
 
-/** 오늘부터 마감까지 남은 날 (오늘 = 0, 지났으면 음수). 날짜를 읽을 수 없으면 null */
-export function daysUntil(endsOn: string | null | undefined, now: Date, offsetMinutes: number = deviceOffsetMinutes(now)): number | null {
+/** ends_on 은 한국 달력 날짜라 남은 날도 한국 시간(UTC+9)으로 센다. 기기 시간대와 무관 */
+export const KST_OFFSET_MINUTES = 540;
+
+/** 오늘(한국 날짜)부터 마감까지 남은 날 (오늘 = 0, 지났으면 음수). 날짜를 읽을 수 없으면 null */
+export function daysUntil(endsOn: string | null | undefined, now: Date, offsetMinutes: number = KST_OFFSET_MINUTES): number | null {
   const end = dateDayNumber(endsOn);
   if (end === null) return null;
   return end - localDayNumber(now, offsetMinutes);

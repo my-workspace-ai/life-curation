@@ -43,8 +43,9 @@ export function timeOfDay(hour: number): TimeOfDay {
   return '밤';
 }
 
-/** 13 → '낮 1시', 1 → '새벽 1시', 0 → '새벽 12시', 12 → '낮 12시' */
+/** 13 → '낮 1시', 1 → '새벽 1시', 0 → '자정', 12 → '낮 12시' */
 export function hourLabel(hour: number): string {
+  if (hour === 0) return '자정';
   const h12 = hour % 12 === 0 ? 12 : hour % 12;
   return `${timeOfDay(hour)} ${h12}시`;
 }

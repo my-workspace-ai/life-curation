@@ -6,8 +6,6 @@ export type EndsReason = "popup" | "limited" | "seasonal";
 
 export const ENDS_REASONS: readonly EndsReason[] = ["popup", "limited", "seasonal"];
 
-/** 캡션에 연도가 없을 때: 분석일보다 이 일수 넘게 지난 월·일이면 다음 해로 본다 */
-export const PAST_GRACE_DAYS = 30;
 /** 분석일 기준 이 일수를 넘게 벗어난 날짜는 잘못 읽은 것으로 보고 버린다 */
 export const MAX_DISTANCE_DAYS = 366;
 
@@ -51,28 +49,76 @@ function dayNumber(p: DateParts): number {
 }
 
 /**
- * 캡션 속 숫자 날짜 표현: "12월 31일", "12.31", "12/31", "2026.12.31", "26.12.31", "2026년 12월 31일".
+ * 캡션 속 숫자 날짜 표현: "12월 31일", "12.31", "12/31", "2026.12.31", "26.12.31", "2026년 12월 24일".
  * 앞뒤가 숫자면(전화번호·가격) 날짜로 보지 않는다. 월·일 범위를 벗어나면 뺀다.
+ * 범위("2025.12.1~2.28", "12월 1일부터 2월 28일")의 끝 날짜에 연도가 없으면 앞 날짜의 연도를 물려받고,
+ * 끝 월이 시작 월보다 작으면 다음 해로 본다.
  */
 export function captionDates(caption: string): CaptionDate[] {
-  const re = /(?<!\d)(?:(\d{4}|\d{2})\s*(?:년|[./-])\s*)?(\d{1,2})\s*(?:월|[./-])\s*(\d{1,2})(?!\d)/g;
+  // 네 자리 연도 | 두 자리 연도(뒤에 날짜가 더 이어지면 "12/1-12/31" 같은 범위이므로 연도로 보지 않음) | 월·일만
+  const sep = String.raw`\s*(?:년|[./-])\s*`;
+  const md = String.raw`(\d{1,2})\s*(?:월|[./-])\s*(\d{1,2})`;
+  const re = new RegExp(
+    String.raw`(?<!\d)(?:(\d{4})${sep}${md}(?!\d)|(\d{2})${sep}${md}(?!\d|\s*[./-]\s*\d)|${md}(?!\d))`,
+    "g",
+  );
+  const rangeGap = /^\s*일?\s*(?:~|〜|∼|-|–|—|부터)\s*$/;
   const out: CaptionDate[] = [];
+  let prev: { date: CaptionDate; end: number } | null = null;
   for (const m of caption.matchAll(re)) {
-    const month = Number(m[2]);
-    const day = Number(m[3]);
-    if (month < 1 || month > 12 || day < 1 || day > 31) continue;
+    const end = m.index + m[0].length;
     let year: number | null = null;
-    if (m[1] !== undefined) year = m[1].length === 2 ? 2000 + Number(m[1]) : Number(m[1]);
-    out.push({ year, month, day });
+    let month: number;
+    let day: number;
+    if (m[1] !== undefined) {
+      year = Number(m[1]);
+      month = Number(m[2]);
+      day = Number(m[3]);
+    } else if (m[4] !== undefined) {
+      year = 2000 + Number(m[4]);
+      month = Number(m[5]);
+      day = Number(m[6]);
+    } else {
+      month = Number(m[7]);
+      day = Number(m[8]);
+    }
+    if (month < 1 || month > 12 || day < 1 || day > 31) {
+      prev = null;
+      continue;
+    }
+    if (year === null && prev !== null && prev.date.year !== null && rangeGap.test(caption.slice(prev.end, m.index))) {
+      year = month < prev.date.month ? prev.date.year + 1 : prev.date.year;
+    }
+    const date = { year, month, day };
+    out.push(date);
+    prev = { date, end };
   }
   return out;
+}
+
+/**
+ * 연도 없는 월·일 → 작년·올해·내년 중 분석일에 가장 가까운 날짜 (거리가 같으면 모델 연도, 그다음 미래 쪽).
+ * 지난 날짜가 더 가까우면 그대로 둔다 (다음 해로 밀면 끝난 행사가 내년 마감이 된다).
+ * 그해에 없는 날짜(2월 29일)는 후보에서 뺀다. 후보가 없으면 null.
+ */
+function nearestYear(month: number, day: number, today: DateParts, claimedYear: number): number | null {
+  const base = dayNumber(today);
+  let best: { year: number; dist: number } | null = null;
+  for (const year of [today.year + 1, today.year, today.year - 1]) {
+    const p = { year, month, day };
+    if (!isRealDate(p)) continue;
+    const dist = Math.abs(dayNumber(p) - base);
+    if (best === null || dist < best.dist || (dist === best.dist && year === claimedYear)) best = { year, dist };
+  }
+  return best?.year ?? null;
 }
 
 /**
  * 모델이 낸 ends_on → 검증한 YYYY-MM-DD 또는 null.
  * 1. 형식 YYYY-MM-DD (실제 있는 날짜)
  * 2. 같은 월·일이 캡션 날짜 표현에 있어야 한다 (없으면 지어낸 것으로 본다)
- * 3. 캡션에 그 월·일의 연도가 적혀 있으면 그 연도(모델 연도와 같은 것이 있으면 그것), 없으면 분석일 기준으로 서버가 정한다
+ * 3. 캡션에 그 월·일의 연도가 적혀 있으면(범위 끝 날짜는 앞 날짜의 연도를 물려받음) 그 연도(모델 연도와 같은 것이 있으면 그것).
+ *    연도가 없으면 작년·올해·내년 중 분석일에 가장 가까운 날짜. 지난 날짜를 다음 해로 밀지 않는다
  * 4. 분석일 ±366일 밖이면 버린다
  */
 export function resolveEndsOn(raw: unknown, caption: string, now: Date): string | null {
@@ -91,9 +137,10 @@ export function resolveEndsOn(raw: unknown, caption: string, now: Date): string 
   if (years.length > 0) {
     year = years.includes(claimed.year) ? claimed.year : years[0];
   } else {
-    year = today.year;
-    if (dayNumber({ year, month: claimed.month, day: claimed.day }) < dayNumber(today) - PAST_GRACE_DAYS) year += 1;
-    // 2월 29일처럼 그해에 없는 날짜면 다음 윤년까지 가지 않고 버린다
+    const nearest = nearestYear(claimed.month, claimed.day, today, claimed.year);
+    // 2월 29일처럼 가까운 해에 없는 날짜면 버린다
+    if (nearest === null) return null;
+    year = nearest;
   }
   const resolved = { year, month: claimed.month, day: claimed.day };
   if (!isRealDate(resolved)) return null;

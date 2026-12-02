@@ -29,7 +29,7 @@ export const SAVE_LIMITS = {
 
 /**
  * 저장분 조회 select (DB 전용 id·user_id·is_public 등은 읽지 않음, position은 정렬 확인용).
- * ends_on·ends_reason은 마감일 마이그레이션(20261202130000) 이후 컬럼 → 함수보다 마이그레이션을 먼저 반영한다
+ * ends_on·ends_reason은 마감일 마이그레이션(20261202160000) 이후 컬럼 → 함수보다 마이그레이션을 먼저 반영한다
  */
 export const SAVED_POST_SELECT =
   "id,caption,thumbnail_path,thumbnail_source_url,places(position,place_name,address,category,recommended_menu,mood,lat,lng,naver_map_url,kakao_map_url,ends_on,ends_reason)";

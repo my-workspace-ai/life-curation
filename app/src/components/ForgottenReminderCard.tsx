@@ -8,6 +8,7 @@ import { FadingBookmark } from '@/components/FadingBookmark';
 import { Thumbnail } from '@/components/Thumbnail';
 import { PLATFORM_LABEL } from '@/lib/analyzeClient';
 import { fadeStage } from '@/lib/fading';
+import { deadlineBadge } from '@/lib/placeDeadline';
 import type { ForgottenReminder } from '@/lib/forgottenReminder';
 import { markReminderShown } from '@/lib/reminderLogStorage';
 import { fontSize, fontWeight, lineHeight, reminderCard, spacing, type Colors } from '@/theme/tokens';
@@ -39,11 +40,14 @@ export function ForgottenReminderCard({ reminder, onOpenPlace, recordShown = tru
     if (c.sourceUrl) Linking.openURL(c.sourceUrl).catch((e) => console.log(`[reminder] open failed: ${String(e)}`));
   };
   const deadline = c.endsOn ? { endsOn: c.endsOn, endsReason: c.endsReason } : null;
+  // 행이 accessible 이라 안쪽 배지 라벨은 읽히지 않는다 → 행 라벨에 배지 내용을 붙인다
+  const badge = deadlineBadge(deadline, new Date());
+  const rowLabel = badge ? `${copy.a11yLabel}, ${badge.a11yLabel}` : copy.a11yLabel;
 
   return (
     <Card>
       <FadingBookmark stage={fadeStage({ savedAt: c.savedAt, visitedAt: c.visitedAt }, new Date())} />
-      <View style={styles.row} accessible accessibilityLabel={copy.a11yLabel}>
+      <View style={styles.row} accessible accessibilityLabel={rowLabel}>
         <Thumbnail uri={c.thumbnailUrl} label={`${c.placeName} 저장 영상 썸네일`} />
         <View style={styles.texts}>
           <Text style={styles.headline}>{copy.headline}</Text>

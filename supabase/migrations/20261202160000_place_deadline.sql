@@ -60,6 +60,7 @@ declare
   v_menu jsonb;
   v_ends_on jsonb;
   v_ends_reason jsonb;
+  v_clean jsonb := '[]'::jsonb;
 begin
   if v_uid is null then
     raise exception 'save_analysis: 로그인 필요' using errcode = '42501';
@@ -108,19 +109,22 @@ begin
        or exists (select 1 from jsonb_array_elements(v_menu) m where jsonb_typeof(m) <> 'string' or length(m #>> '{}') > 100) then
       raise exception 'save_analysis: recommended_menu 형식·길이' using errcode = '22023';
     end if;
-    -- 마감일: 없거나 null, 또는 실제 있는 날짜 'YYYY-MM-DD'. 이유는 ends_on이 있을 때만 popup·limited·seasonal 중 하나
+    -- 마감일: 실제 있는 날짜 'YYYY-MM-DD'만, 이유는 ends_on이 있을 때만 popup·limited·seasonal 중 하나.
+    -- 부가 정보라 형식이 틀려도 저장 전체를 막지 않고 그 필드만 null로 둔다
     v_ends_on := coalesce(v_place -> 'ends_on', 'null'::jsonb);
     v_ends_reason := coalesce(v_place -> 'ends_reason', 'null'::jsonb);
-    if jsonb_typeof(v_ends_on) <> 'null' then
-      if jsonb_typeof(v_ends_on) <> 'string' or not public.is_valid_ends_on(v_ends_on #>> '{}') then
-        raise exception 'save_analysis: ends_on 형식' using errcode = '22023';
-      end if;
+    if jsonb_typeof(v_ends_on) <> 'null'
+       and (jsonb_typeof(v_ends_on) <> 'string' or not public.is_valid_ends_on(v_ends_on #>> '{}')) then
+      v_ends_on := 'null'::jsonb;
     end if;
     if jsonb_typeof(v_ends_reason) <> 'null'
        and (jsonb_typeof(v_ends_on) = 'null' or jsonb_typeof(v_ends_reason) <> 'string'
             or (v_ends_reason #>> '{}') not in ('popup', 'limited', 'seasonal')) then
-      raise exception 'save_analysis: ends_reason 형식' using errcode = '22023';
+      v_ends_reason := 'null'::jsonb;
     end if;
+    v_clean := v_clean || jsonb_build_array(
+      v_place || jsonb_build_object('ends_on', v_ends_on, 'ends_reason', v_ends_reason)
+    );
   end loop;
 
   insert into public.posts (user_id, post_key, source_url, source_platform, caption, thumbnail_path, thumbnail_source_url)
@@ -153,7 +157,7 @@ begin
     t.p ->> 'kakao_map_url',
     (t.p ->> 'ends_on')::date,
     t.p ->> 'ends_reason'
-  from jsonb_array_elements(coalesce(p_places, '[]'::jsonb)) with ordinality as t (p, ord);
+  from jsonb_array_elements(v_clean) with ordinality as t (p, ord);
 
   return query select v_id, false;
 end;

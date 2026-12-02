@@ -56,7 +56,7 @@ test("resolveEndsOn: 캡션에 같은 월·일이 있을 때만 받는다", () =
   assert.equal(resolveEndsOn(20261231, caption, NOW), null);
 });
 
-test("resolveEndsOn: 연도가 캡션에 없으면 서버가 정한다 (30일 넘게 지난 월·일은 다음 해)", () => {
+test("resolveEndsOn: 연도가 캡션에 없으면 서버가 정한다 (작년·올해·내년 중 분석일에 가장 가까운 날짜)", () => {
   // 모델이 연도를 틀려도 서버 규칙으로 바로잡는다
   assert.equal(resolveEndsOn("2025-12-31", "12.31까지", NOW), "2026-12-31");
   // 1월 10일은 오늘(12/2)보다 이미 지났으므로 다음 해
@@ -70,6 +70,42 @@ test("resolveEndsOn: 캡션에 연도가 있으면 그 연도, ±366일 밖은 �
   assert.equal(resolveEndsOn("2024-12-31", "2024.12.31 종료", NOW), null);
   // 같은 월·일이 연도 다르게 두 번 나오면 모델 연도와 맞는 쪽
   assert.equal(resolveEndsOn("2027-01-15", "작년 2026.1.15 첫 오픈, 올해는 2027.1.15까지", NOW), "2027-01-15");
+});
+
+test("resolveEndsOn 회귀: 연도 없는 날짜를 작년으로도 돌린다 (QA P1-1)", () => {
+  // KST 2027-01-01에 분석한 "12월 31일까지" = 어제 끝난 행사
+  assert.equal(resolveEndsOn("2026-12-31", "12월 31일까지", new Date("2026-12-31T15:00:00Z")), "2026-12-31");
+});
+
+test("resolveEndsOn 회귀: 범위 끝 날짜는 앞 날짜의 연도를 물려받는다 (QA P1-2)", () => {
+  assert.equal(resolveEndsOn("2026-02-28", "2025.12.1~2.28 겨울 시즌 메뉴", NOW), "2026-02-28");
+  // 모델이 연도를 다르게 내도 캡션 기준
+  assert.equal(resolveEndsOn("2027-02-28", "2025.12.1~2.28 겨울 시즌 메뉴", NOW), "2026-02-28");
+});
+
+test("resolveEndsOn 회귀: 이미 끝난 월·일을 내년으로 밀지 않는다 (QA P2-1)", () => {
+  assert.equal(resolveEndsOn("2026-10-31", "10월 31일까지 팝업", NOW), "2026-10-31");
+});
+
+test("captionDates: 범위의 끝 날짜 연도 상속", () => {
+  assert.deepEqual(captionDates("2025.12.1~2.28"), [
+    { year: 2025, month: 12, day: 1 },
+    { year: 2026, month: 2, day: 28 },
+  ]);
+  assert.deepEqual(captionDates("2026년 12월 1일부터 12월 24일까지"), [
+    { year: 2026, month: 12, day: 1 },
+    { year: 2026, month: 12, day: 24 },
+  ]);
+  // 두 자리 숫자로 시작하는 범위를 연도로 잘못 읽지 않는다
+  assert.deepEqual(captionDates("12/1-12/31"), [
+    { year: null, month: 12, day: 1 },
+    { year: null, month: 12, day: 31 },
+  ]);
+  // 범위가 아니면 물려받지 않는다
+  assert.deepEqual(captionDates("2025.12.1 오픈, 2.28까지"), [
+    { year: 2025, month: 12, day: 1 },
+    { year: null, month: 2, day: 28 },
+  ]);
 });
 
 test("resolveEndsOn: 그해에 없는 2월 29일은 버림", () => {

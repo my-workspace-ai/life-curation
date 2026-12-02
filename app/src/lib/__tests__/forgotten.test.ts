@@ -80,6 +80,16 @@ test('deadlineBadge: 오늘·내일·날짜·끝남, 7일 이내는 urgent', () 
   assert.equal(isDeadlineUrgent('2026-12-01', NOW, KST), false);
 });
 
+test('daysUntil: 기본값은 기기 시간대가 아니라 한국 날짜 기준', () => {
+  // UTC 2026-12-01 15:00 = KST 12월 2일 0시 → 12월 2일 마감은 오늘(0)
+  const at = new Date('2026-12-01T15:00:00Z');
+  assert.equal(daysUntil('2026-12-02', at), 0);
+  assert.equal(daysUntil('2026-12-02', at), daysUntil('2026-12-02', at, KST));
+  // 기기 시간대(TZ)와 관계없이 같은 값
+  assert.equal(isDeadlineUrgent('2026-12-02', at), true);
+  assert.equal(deadlineBadge({ endsOn: '2026-12-01', endsReason: null }, at)?.tone, 'ended');
+});
+
 // ---------- 시듦 ----------
 
 test('fadeStage: 0~14 선명, 15~30 옅음, 31+ 곧 잊힐 곳, 다녀오면 해제', () => {
@@ -229,7 +239,7 @@ test('withJosa·agoLabel·hourLabel·seasonOf', () => {
   assert.equal(agoLabel(65), '2달 전');
   assert.equal(agoLabel(400), '1년 전');
   assert.equal(hourLabel(1), '새벽 1시');
-  assert.equal(hourLabel(0), '새벽 12시');
+  assert.equal(hourLabel(0), '자정');
   assert.equal(hourLabel(13), '낮 1시');
   assert.equal(hourLabel(22), '밤 10시');
   assert.equal(seasonOf(11), '가을');
