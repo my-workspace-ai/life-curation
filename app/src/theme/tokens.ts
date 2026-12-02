@@ -295,3 +295,24 @@ export const postCard = {
   /** 제목(캡션 첫 줄) 최대 줄 수 */
   titleLines: 2,
 } as const;
+
+/**
+ * 시들어가는 책갈피 (lib/fading.ts 단계, components/FadingBookmark.tsx). 색은 accent 하나를 투명도로 바랜다.
+ * 규칙: docs/product/forgotten-revive.md 4절. visited 는 VisitBookmark(선명)를 쓰므로 여기 값은 쓰지 않는다.
+ */
+export const fade = {
+  /** 책갈피 투명도 */
+  bookmarkOpacity: { fresh: 1, fading: 0.55, forgotten: 0.3, visited: 1 },
+  /** 카드 강조(띠·테두리) 투명도. PlaceCard 연결은 2차 통합에서 */
+  accentOpacity: { fresh: 1, fading: 0.5, forgotten: 0.2, visited: 0 },
+  /** 곧 잊힐 곳: 책갈피가 살짝 기울어 빠져나가려는 모양 (deg) */
+  forgottenTiltDeg: -8,
+  /** 책갈피 크기 (게시물 상세 다녀옴 책갈피와 같은 크기) */
+  bookmark: { width: 14, height: 22, notch: 5 },
+} as const;
+
+/** 리마인드 카드 (components/ForgottenReminderCard.tsx) */
+export const reminderCard = {
+  /** 메모 줄 글자 기울임 (과거의 나에게서 온 메모 톤) */
+  memoFontStyle: 'italic',
+} as const;
