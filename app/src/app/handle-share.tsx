@@ -9,6 +9,7 @@ import { BackgroundShareCard } from '@/components/BackgroundShareCard';
 import { SaveBookmark, staggeredEntering } from '@/components/Bookmark';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
+import { SavedOverlapCard } from '@/components/friends/FriendNotice';
 import { ForgottenReminderCard } from '@/components/ForgottenReminderCard';
 import { Caption } from '@/components/Caption';
 import { Message } from '@/components/Message';
@@ -218,6 +219,8 @@ export default function HandleShare() {
       ) : outcome?.ok ? (
         <>
           <ResultList data={outcome} notice={notice} />
+          {/* 저장 응답을 받은 뒤 따로 확인한다. 실패하거나 겹치지 않으면 아무것도 그리지 않는다 */}
+          {notice?.kind === 'saved' && outcome.saved ? <SavedOverlapCard key={outcome.saved.postId} postId={outcome.saved.postId} /> : null}
           {reminder ? (
             <Animated.View entering={FadeIn.duration(momentMotion.fadeMs)}>
               <ForgottenReminderCard

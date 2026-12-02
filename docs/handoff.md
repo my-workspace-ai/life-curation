@@ -15,6 +15,7 @@
 - 문장 추천과 투표: 설계·운영 반영 순서는 `docs/product/prompt-poll.md` 참고. 투표 페이지 주소 `https://life-curation-poll.lifecuration.workers.dev`. 운영 반영 절차는 `docs/setup.md` 6-3 참고.
 - 책갈피 서랍: 설계 `docs/product/bookmark-drawer.md`. 함수 배포 없음. 실기기 미검증.
 - 옆으로 밀어 탭 이동과 키보드: 설계 `docs/product/motion.md` 2-6·2-7절. 서버 변경과 새 네이티브 의존성 없음. 추천 화면(`/poll/new`)과 홈 문장 카드도 `KeyboardFormScroll` 사용. 실기기 미검증.
+- 친구 연결·둘 다 찜한 곳(브랜치 `claude/friends-overlap-b455db`, 빌드 9): 설계와 위협 모델 `docs/product/friends-overlap.md`, DB 검사 `tests/friends/run.sh`. 운영 미반영. 저장할 때의 겹침 안내와 저녁 알림(마이그레이션 `20261202230000`, 함수 `friend-alerts`, `enableRemoteNotifications: true`)을 추가했다. APNs 키·시크릿·cron 등록은 사용자가 `docs/setup.md` 6-3 순서로 한다. 실기기와 실제 푸시는 미검증이다.
 - 남은 사용자 결정: 앱 안 지도, 유료 기능 구분, 공개 링크 전 전체 하루 분석 한도(150) 상향, 첫 빌드의 실기기 확인.
 
 ## 이 세션에서 한 일 (요약)

@@ -74,6 +74,8 @@ supabase secrets set KAKAO_REST_API_KEY=<REST API 키>
 | `20261202120000_place_visits.sql` | 가 봤어요(`visited_at`·`visit_note`), `set_place_visit` |
 | `20261202200000_prompt_polls.sql` | 문장 추천 투표. 서랍보다 먼저 적용한다 |
 | `20261202210000_bookmark_drawer.sql` | 책갈피 서랍. 투표 테이블이 없으면 적용이 실패한다 |
+| `20261202220000_friends_overlap.sql` | 친구 연결, 둘 다 찜한 곳 |
+| `20261202230000_friend_alerts.sql` | 저장할 때의 겹침 안내, 저녁 알림 |
 Project ref와 publishable 키 위치는 스크립트가 안내한다. **secret / service_role 키는 앱에 넣지 않는다.**
 
 ## 5. 내 폰에서 앱 실행
@@ -216,6 +218,40 @@ curl -s -X POST https://txxxapjwlakspgzydgtl.supabase.co/functions/v1/polls -H '
    ```
 
    4. 하나라도 정상이 아니면 `polls/handler.ts`의 `publicIp`가 읽는 헤더를 고치고 함수를 다시 배포한 뒤 1번부터 다시 확인한다. 확인용 투표는 앱에서 지운다.
+
+## 6-4. 저녁 겹침 알림 (빌드 9, 사용자가 직접)
+아래를 마치기 전에는 알림을 보내지 않는다. 저장할 때의 안내와 친구 목록은 마이그레이션과 빌드 9만으로 동작한다. 시크릿 값은 대화나 저장소에 적지 않는다.
+
+1. **APNs 키**: `cd app && eas credentials -p ios` → production → Push Notifications에서 키를 만들거나 올린다. Apple 개발자 팀에 APNs 키가 이미 있으면 그 키를 고른다. 앱 식별자의 Push Notifications capability는 빌드 9의 첫 EAS 빌드에서 함께 켜진다. 이 빌드는 `--non-interactive` 없이 실행한다.
+   ```bash
+   cd app && eas build -p ios --profile production
+   ```
+   Apple 계정으로 로그인하고 프로비저닝 프로필을 다시 만들겠다고 물으면 동의한다(로그인은 직접 한다). 앞 빌드의 프로필에는 `aps-environment`가 없어 비대화형으로 올리면 서명에서 실패할 수 있다. 다음 빌드부터는 전처럼 `--non-interactive`로 올린다.
+2. **Expo 액세스 토큰**: expo.dev → 조직 → Robot users에서 이 프로젝트용 토큰을 만들고 Project settings → Push notifications에서 Enhanced Push Security를 켠다. 켜면 토큰을 아는 다른 사람이 알림을 보낼 수 없다.
+3. **함수 시크릿**: 전용 시크릿을 만들어 등록한다. `service_role` 키를 cron에 넣지 않는다(pg_net 대기열에 헤더가 잠시 남는다).
+   ```bash
+   openssl rand -hex 32          # 출력한 값을 4번에서도 사용한다
+   supabase secrets set FRIEND_ALERT_SECRET=<값> EXPO_ACCESS_TOKEN=<2번 토큰>
+   supabase functions deploy friend-alerts --no-verify-jwt
+   ```
+   이 함수는 CI 자동 배포에 넣지 않았다.
+4. **예약 실행**: 대시보드 → Integrations에서 Cron(`pg_cron`)과 `pg_net`을 켜고 SQL Editor에서 실행한다. cron은 UTC 기준이라 10~11시가 한국 시간 19~20시다. 보낼 시각과 중복은 서버가 확인하므로 20분마다 불러도 하루 한 통이다.
+   ```sql
+   select vault.create_secret('https://<project-ref>.supabase.co', 'friend_alert_url');
+   select vault.create_secret('<3번 값>', 'friend_alert_secret');
+   select cron.schedule('friend-alerts', '*/20 10-11 * * *', $$
+     select net.http_post(
+       url := (select decrypted_secret from vault.decrypted_secrets where name = 'friend_alert_url') || '/functions/v1/friend-alerts',
+       headers := jsonb_build_object('Content-Type', 'application/json',
+         'x-friend-alert-secret', (select decrypted_secret from vault.decrypted_secrets where name = 'friend_alert_secret')),
+       body := '{}'::jsonb,
+       timeout_milliseconds := 120000)
+   $$);
+   ```
+5. **확인**: 19시 이후 `select status_code, error_msg from net._http_response order by created desc limit 5;`가 200이고 함수 로그에 `[friend-alerts] prepared=… sent=…`가 있는지 본다. 404면 시크릿이 다르거나 등록되지 않았다.
+6. **멈추기**: `select cron.unschedule('friend-alerts');` 또는 `supabase secrets unset FRIEND_ALERT_SECRET`.
+
+빌드 9부터 `aps-environment` 자격이 들어가 무료 Apple 계정(Personal Team)으로는 실기기 로컬 빌드에 서명할 수 없다. 유료 팀으로 서명한다. 로컬에서 만든 개발 빌드의 푸시는 APNs 개발 환경을 사용한다.
 
 ## 7. (선택) `redesign/expo-supabase`에 병합되면 자동 배포
 GitHub 저장소 → Settings → Secrets and variables → Actions 에 추가:

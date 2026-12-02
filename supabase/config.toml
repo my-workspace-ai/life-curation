@@ -17,3 +17,7 @@ verify_jwt = false
 [functions.polls]
 # 문장 추천과 투표. 회원 액션은 places와 같은 방식으로 사용자 토큰을 확인하고 웹 투표 페이지의 공개 액션(view·vote·report)은 토큰 없이 받는다.
 verify_jwt = false
+
+[functions.friend-alerts]
+# 저녁 겹침 알림. pg_cron이 전용 시크릿 헤더(x-friend-alert-secret)로 부르고 함수가 확인한다. 시크릿이 없으면 꺼져 있다.
+verify_jwt = false

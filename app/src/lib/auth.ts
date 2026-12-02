@@ -10,6 +10,14 @@ import type { Session } from '@supabase/supabase-js';
 import { AUTH_REDIRECT_URL, parseAuthCallback } from './authCallback';
 import { supabase } from './supabase';
 
+/** 로그아웃 전에 할 일 (푸시 토큰 해제 등). 세션이 아직 유효할 때 부르고 늦거나 실패해도 로그아웃은 막지 않는다 */
+const beforeSignOut: Array<() => Promise<unknown>> = [];
+const BEFORE_SIGN_OUT_MS = 3_000;
+
+export function onBeforeSignOut(work: () => Promise<unknown>): void {
+  beforeSignOut.push(work);
+}
+
 export type LoginResult = { ok: true } | { ok: false; cancelled: boolean; message: string };
 
 export async function signInWithKakao(): Promise<LoginResult> {
@@ -55,6 +63,8 @@ export async function signInWithKakao(): Promise<LoginResult> {
  */
 export async function signOut(): Promise<void> {
   if (!supabase) return;
+  const tasks = Promise.all(beforeSignOut.map((work) => work().catch(() => undefined)));
+  await Promise.race([tasks, new Promise((done) => setTimeout(done, BEFORE_SIGN_OUT_MS))]);
   await supabase.auth.signOut({ scope: 'local' });
 }
 

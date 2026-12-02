@@ -26,7 +26,7 @@ const SCHEME_A11Y_LABEL: Record<ColorSchemePreference, string> = {
 };
 
 /**
- * 설정 탭 (/settings): 카카오 계정(이름·로그아웃 또는 로그인) / 관리자 링크(최고 관리자만) / 더 빠르게 저장하기(앱을 열지 않고 저장 상태 + 안내) / 화면 모드 / 처음 안내 다시 보기 / 앱 버전.
+ * 설정 탭 (/settings): 카카오 계정(이름·로그아웃 또는 로그인) / 관리자 링크(최고 관리자만) / 친구(둘 다 찜한 곳) / 더 빠르게 저장하기(앱을 열지 않고 저장 상태 + 안내) / 화면 모드 / 처음 안내 다시 보기 / 앱 버전.
  */
 export default function SettingsScreen() {
   const styles = useThemedStyles(makeStyles);
@@ -35,6 +35,23 @@ export default function SettingsScreen() {
   return (
     <ScrollView style={styles.flex} contentContainerStyle={styles.container}>
       {authAvailable ? <AccountSection /> : null}
+      {authAvailable ? (
+        <Section title="친구">
+          <PressableScale
+            feedback="row"
+            accessibilityRole="button"
+            accessibilityLabel="친구, 둘 다 찜한 곳"
+            accessibilityHint="친구를 연결하고 둘 다 찜한 곳을 봐요"
+            onPress={() => router.push('/friends')}
+            style={styles.row}
+          >
+            <Text style={styles.rowLabel}>둘 다 찜한 곳</Text>
+            <Text style={styles.chevron} importantForAccessibility="no" accessibilityElementsHidden>
+              ›
+            </Text>
+          </PressableScale>
+        </Section>
+      ) : null}
       <Section title="더 빠르게 저장하기">
         {Platform.OS === 'ios' && authAvailable ? (
           <>
