@@ -236,6 +236,17 @@
 - `rpc/set_course_status`는 그대로 `planned`·`done`만 받고 `activated_at`을 지운다(코스 끝내기 = `planned`).
 - 활성 상태는 `activated_at`에서 12시간 뒤 끝난 것으로 본다(앱이 판단). 방문 감지(지오펜싱)·도착 알림은 기기 안에서만 하고 서버로 위치를 보내지 않는다. 알림 `data.url` = `lifecuration://course/<courseId>?review=<stopId>` → 앱 경로 `/course/<courseId>?review=<stopId>`.
 
+### 공개 코스 (3차, 마이그레이션 `20261202150000_public_courses.sql`)
+- 사용자 결정 1·3·5: 무료는 동네별 최신 3개, 프리미엄(`my_plan() = 'premium'`)은 최신 50개와 가져오기. 코스는 작성자가 고를 때만 공개(기본 비공개), 작성자는 익명 닉네임. 후기는 별점만 공개하고 글은 작성자가 고를 때만. 결제는 구현하지 않는다.
+- 컬럼: `courses.published_at`(공개일 때만 값이 있다), `courses.hidden_at`(신고 3건이면 자동), `reviews.body_public boolean default false`. 테이블 `course_reports`(코스·신고자·사유 `spam|inappropriate|privacy|other`, 한 사람 한 번, service_role만 조회).
+- RPC (모두 security definer, `authenticated`만):
+  - `set_course_public(p_course_id uuid, p_public boolean) → courses`, `set_review_body_public(p_stop_id uuid, p_public boolean) → reviews`: 본인 것만(아니면 `NOT_FOUND`).
+  - `public_course_regions() → table(region text, course_count int)`: 공개·숨김 아님 코스가 있는 동네(최대 50).
+  - `public_courses(p_region text) → jsonb { plan, total, locked, courses: [{ id, title, region, transport, total_distance_m, published_at, nickname, mine, stops: [{ slot, place_name, category, address, lat, lng, naver_map_url, kakao_map_url, leg_distance_m, source, rating, review_body }] }] }`. 회원 id·날짜·인원·카카오 정보는 돌려주지 않는다. `nickname`은 회원 id에서 정해지는 "형용사 명사 #0000"(`anon_nickname`). `review_body`는 `body_public`일 때만.
+  - `copy_public_course(p_course_id uuid) → uuid`: 프리미엄만(무료는 22023 `PLAN_REQUIRED`). 장소 이름·좌표·지도 링크만 복사하고 `place_id`·후기는 가져오지 않는다(`source = 'suggested'`). 코스 200개 상한(`LIMIT_EXCEEDED`).
+  - `report_course(p_course_id uuid, p_reason text) → boolean`: 본인 코스·숨긴 코스는 `NOT_FOUND`. 서로 다른 3명이 신고하면 `hidden_at = now()`.
+- 원본 테이블 RLS는 그대로 본인 행만이다.
+
 ### DB (마이그레이션 `20261202110000_place_editing.sql`)
 - `places`에 `origin text not null default 'ai' check (origin in ('ai', 'user'))`, `updated_at timestamptz not null default now()` 추가. 함수로 추가·수정한 장소는 `origin = 'user'`.
 - `rpc/add_place(p_post_id, p_place jsonb, p_naver_map_url, p_kakao_map_url)`, `rpc/update_place(p_place_id, p_place jsonb, p_naver_map_url, p_kakao_map_url)`: security definer, `set search_path = ''`. 게시물·장소 소유자가 `auth.uid()`가 아니면 `NOT_FOUND`로 처리할 수 있게 예외를 낸다. 입력 상한과 지도 링크 접두사는 `save_analysis`와 같이 검증한다. `add_place`의 `position`은 그 게시물의 최댓값 + 1이고, 장소가 20개면 거부한다. `authenticated`에게만 실행 권한을 준다.

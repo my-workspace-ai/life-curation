@@ -244,17 +244,20 @@ export function saveCourseArgs(
 
 // ---- 저장한 코스 ----
 
-const COURSE_STOPS_SELECT =
-  'course_stops(id, position, slot, source, place_id, place_name, address, category, lat, lng, naver_map_url, kakao_map_url, leg_distance_m, ' +
-  'reviews(id, rating, body, visited_at, updated_at))';
+const STOP_COLUMNS =
+  'id, position, slot, source, place_id, place_name, address, category, lat, lng, naver_map_url, kakao_map_url, leg_distance_m';
 
-/** activated_at 은 코스 활성화 마이그레이션(20261202140000) 이후 컬럼 */
+/**
+ * activated_at 은 코스 활성화 마이그레이션(20261202140000), reviews.body_public 은 공개 코스 마이그레이션(20261202150000) 이후 컬럼
+ */
 export const COURSES_SELECT =
-  `id, title, region_label, course_date, transport, party_size, status, activated_at, total_distance_m, created_at, ${COURSE_STOPS_SELECT}`;
+  'id, title, region_label, course_date, transport, party_size, status, activated_at, is_public, total_distance_m, created_at, ' +
+  `course_stops(${STOP_COLUMNS}, reviews(id, rating, body, body_public, visited_at, updated_at))`;
 
-/** 활성화 마이그레이션 전 서버용 */
+/** 위 마이그레이션 전 서버용 (1차 컬럼만) */
 export const COURSES_SELECT_LEGACY =
-  `id, title, region_label, course_date, transport, party_size, status, total_distance_m, created_at, ${COURSE_STOPS_SELECT}`;
+  'id, title, region_label, course_date, transport, party_size, status, is_public, total_distance_m, created_at, ' +
+  `course_stops(${STOP_COLUMNS}, reviews(id, rating, body, visited_at, updated_at))`;
 
 type SelectResult = { data: unknown; error: { message: string; code?: string } | null };
 
@@ -262,7 +265,7 @@ type SelectResult = { data: unknown; error: { message: string; code?: string } |
 export async function selectCoursesWithFallback(run: (select: string) => PromiseLike<SelectResult>): Promise<SelectResult> {
   const first = await run(COURSES_SELECT);
   const e = first.error;
-  if (!e || !(e.code === '42703' || /activated_at/.test(e.message))) return first;
+  if (!e || !(e.code === '42703' || /activated_at|body_public/.test(e.message))) return first;
   return run(COURSES_SELECT_LEGACY);
 }
 
@@ -270,6 +273,8 @@ export interface StopReview {
   rating: number;
   body: string | null;
   visitedAt: string | null;
+  /** 글을 공개 코스에 함께 보일지 (별점은 코스가 공개면 항상 보인다). 마이그레이션 전 서버면 false */
+  bodyPublic?: boolean;
 }
 
 export interface SavedCourseStop extends CourseStop {
@@ -288,6 +293,8 @@ export interface SavedCourse {
   status: CourseStatus;
   /** 코스를 시작한 시각 (status active 일 때만). 활성화 마이그레이션 전 서버면 null */
   activatedAt: string | null;
+  /** 다른 사람에게 공개 (3차) */
+  isPublic: boolean;
   totalDistanceM: number;
   createdAt: string | null;
   stops: SavedCourseStop[];
@@ -298,7 +305,7 @@ export function toReview(raw: unknown): StopReview | null {
   if (!isObject(r)) return null;
   const rating = num(r.rating);
   if (rating === null || rating < 1 || rating > 5) return null;
-  return { rating: Math.round(rating), body: str(r.body), visitedAt: str(r.visited_at) };
+  return { rating: Math.round(rating), body: str(r.body), visitedAt: str(r.visited_at), bodyPublic: r.body_public === true };
 }
 
 function toSavedStop(raw: unknown): SavedCourseStop | null {
@@ -326,6 +333,7 @@ export function toSavedCourse(raw: unknown): SavedCourse | null {
     partySize: num(raw.party_size),
     status,
     activatedAt: str(raw.activated_at),
+    isPublic: raw.is_public === true,
     totalDistanceM: num(raw.total_distance_m) ?? 0,
     createdAt: str(raw.created_at),
     stops,

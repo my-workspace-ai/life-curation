@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Stack, router, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { ActivityIndicator, Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 
 import { Button } from '@/components/Button';
 import { CourseStopRow } from '@/components/CourseStopRow';
@@ -33,6 +33,7 @@ import {
 } from '@/lib/courseVisit';
 import { currentWatchCourseId, markStopReviewed, startCourseWatch, stopCourseWatch } from '@/lib/courseWatch';
 import { formatDistance } from '@/lib/nearby';
+import { SET_COURSE_PUBLIC_RPC, SET_REVIEW_BODY_PUBLIC_RPC } from '@/lib/publicCourses';
 import { supabase } from '@/lib/supabase';
 import { fontSize, fontWeight, lineHeight, radius, spacing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
@@ -191,6 +192,31 @@ export default function CourseDetailScreen() {
     setCourse({ ...course, status: next, activatedAt: null });
   };
 
+  const setPublic = async (value: boolean) => {
+    if (!supabase || !course) return;
+    const prev = course.isPublic;
+    setCourse({ ...course, isPublic: value });
+    const { error: e } = await supabase.rpc(SET_COURSE_PUBLIC_RPC, { p_course_id: course.id, p_public: value });
+    if (e) {
+      setCourse((c) => (c ? { ...c, isPublic: prev } : c));
+      const d = describeCourseError(classifyCourseError(e));
+      Alert.alert(d.title, d.message);
+    }
+  };
+
+  const setBodyPublic = async (stop: SavedCourseStop, value: boolean) => {
+    if (!supabase || !stop.review) return;
+    const update = (v: boolean) =>
+      setCourse((c) => (c ? { ...c, stops: c.stops.map((s) => (s.id === stop.id && s.review ? { ...s, review: { ...s.review, bodyPublic: v } } : s)) } : c));
+    update(value);
+    const { error: e } = await supabase.rpc(SET_REVIEW_BODY_PUBLIC_RPC, { p_stop_id: stop.id, p_public: value });
+    if (e) {
+      update(!value);
+      const d = describeCourseError(classifyCourseError(e));
+      Alert.alert(d.title, d.message);
+    }
+  };
+
   const remove = () => {
     if (!course) return;
     Alert.alert('코스를 지울까요?', '장소별 후기도 함께 지워져요. 저장한 장소는 그대로 남아요.', [
@@ -266,13 +292,32 @@ export default function CourseDetailScreen() {
                   }}
                 />
               ) : (
-                <ReviewView stop={s} onEdit={() => {
-                  setReviewError(null);
-                  setEditing(s.id);
-                }} />
+                <ReviewView
+                  stop={s}
+                  coursePublic={course.isPublic}
+                  onBodyPublic={(v) => void setBodyPublic(s, v)}
+                  onEdit={() => {
+                    setReviewError(null);
+                    setEditing(s.id);
+                  }}
+                />
               )}
             </CourseStopRow>
           ))}
+          <View style={styles.card}>
+            <View style={styles.switchRow}>
+              <Text style={styles.switchLabel}>다른 사람에게 공개</Text>
+              <Switch
+                value={course.isPublic}
+                onValueChange={(v) => void setPublic(v)}
+                trackColor={{ true: colors.accent, false: colors.surfaceMuted }}
+                accessibilityLabel="이 코스를 다른 사람에게 공개"
+              />
+            </View>
+            <Text style={styles.meta}>
+              공개하면 코스 이름·동네·장소 순서와 별점이 익명 닉네임으로 보여요. 날짜·인원과 후기 글은 보이지 않고, 글은 장소마다 따로 공개할 수 있어요.
+            </Text>
+          </View>
           <Button
             label={statusBusy ? '바꾸는 중…' : course.status === 'done' ? '다녀오지 않은 코스로 되돌리기' : '이 코스 다녀왔어요'}
             variant={course.status === 'done' ? 'secondary' : 'primary'}
@@ -357,7 +402,18 @@ function Summary({ course }: { course: SavedCourse }) {
   );
 }
 
-function ReviewView({ stop, onEdit }: { stop: SavedCourseStop; onEdit: () => void }) {
+function ReviewView({
+  stop,
+  coursePublic,
+  onBodyPublic,
+  onEdit,
+}: {
+  stop: SavedCourseStop;
+  coursePublic: boolean;
+  onBodyPublic: (value: boolean) => void;
+  onEdit: () => void;
+}) {
+  const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   if (!stop.review) {
     return (
@@ -376,6 +432,17 @@ function ReviewView({ stop, onEdit }: { stop: SavedCourseStop; onEdit: () => voi
         {ratingStars(stop.review.rating)}
       </Text>
       {stop.review.body ? <Text style={styles.muted}>{stop.review.body}</Text> : null}
+      {coursePublic && stop.review.body ? (
+        <View style={styles.switchRow}>
+          <Text style={styles.meta}>후기 글도 공개</Text>
+          <Switch
+            value={stop.review.bodyPublic === true}
+            onValueChange={onBodyPublic}
+            trackColor={{ true: colors.accent, false: colors.surfaceMuted }}
+            accessibilityLabel={`${stop.place_name} 후기 글 공개`}
+          />
+        </View>
+      ) : null}
       <Pressable accessibilityRole="button" accessibilityLabel={`${stop.place_name} 후기 고치기`} onPress={onEdit} hitSlop={spacing.sm}>
         <Text style={styles.link}>후기 고치기</Text>
       </Pressable>
@@ -402,6 +469,8 @@ const makeStyles = (c: Colors) =>
     stars: { fontSize: fontSize.bodyLarge, color: c.accent },
     link: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.accentText },
     activeCard: { borderColor: c.accent },
+    switchRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.md },
+    switchLabel: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.textPrimary },
     activeTitle: { fontSize: fontSize.bodyLarge, fontWeight: fontWeight.bold, color: c.accentText },
     deleteButton: { alignSelf: 'center', paddingVertical: spacing.md, paddingHorizontal: spacing.lg },
     deleteText: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.danger },

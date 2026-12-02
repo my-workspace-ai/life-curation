@@ -116,7 +116,7 @@ test('toSavedCourse: 칸은 position 순, 후기 붙이기, 이상한 행은 nul
   const c = toSavedCourse(row());
   assert.ok(c);
   assert.deepEqual(c.stops.map((s) => s.id), ['s1', 's2']);
-  assert.deepEqual(c.stops[0].review, { rating: 5, body: '좋아요', visitedAt: '2026-12-05T03:00:00Z' });
+  assert.deepEqual(c.stops[0].review, { rating: 5, body: '좋아요', visitedAt: '2026-12-05T03:00:00Z', bodyPublic: false });
   assert.equal(c.stops[1].review, null);
   assert.deepEqual(reviewProgress(c), { done: 1, total: 2 });
   assert.equal(toSavedCourse({ id: 'x' }), null);

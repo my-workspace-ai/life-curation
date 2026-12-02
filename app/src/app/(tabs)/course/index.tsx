@@ -130,6 +130,7 @@ function CourseList() {
         </Text>
         <Text style={styles.muted}>저장한 동네를 고르면 점심 → 볼거리 → 카페 → 저녁 순서로 동선을 짜 드려요. 빈 칸은 근처 가게로 채워요.</Text>
         <Button label="새 코스 만들기" onPress={() => router.push('/course/new')} />
+        <Button label="다른 사람 코스 둘러보기" variant="secondary" onPress={() => router.push('/course/explore')} />
       </View>
 
       {error ? (
@@ -183,6 +184,7 @@ function CourseRow({ course, past }: { course: SavedCourse; past: boolean }) {
     >
       <View style={styles.rowHeader}>
         <Text style={styles.rowTitle}>{course.title}</Text>
+        {course.isPublic ? <Text style={styles.doneBadge}>공개</Text> : null}
         {course.status === 'done' ? <Text style={styles.doneBadge}>다녀옴</Text> : null}
       </View>
       <Text style={styles.meta}>{meta}</Text>
