@@ -1,0 +1,120 @@
+import { Fragment, useState } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import Animated, { FadeIn, FadeOut, LayoutAnimationConfig, type EntryExitAnimationFunction } from 'react-native-reanimated';
+
+import { cardLayout } from '@/components/Motion';
+import { PlaceRow, type PlaceBadgeInput } from '@/components/PlaceCard';
+import type { Place } from '@/lib/analyzeClient';
+import { previewPlaces } from '@/lib/placeList';
+import { fontSize, fontWeight, motion, radius, size, spacing, type Colors } from '@/theme/tokens';
+import { useThemedStyles } from '@/theme/useTheme';
+
+/** 접힘 설정. 없으면 장소를 모두 보인다 (결과 화면) */
+export interface PlaceGroupCollapse {
+  /** "외 N곳"을 펼쳤는지 (부른 쪽이 게시물별로 기억한다) */
+  expanded: boolean;
+  onToggle: () => void;
+  /** 필터에 걸린 장소 순서 (접혀 있어도 보인다) */
+  matched?: readonly number[];
+}
+
+/**
+ * 게시물 안 장소 묶음 (2단). 연한 회색 면 위에 장소 행(PlaceRow)을 구분선으로 나눠 쌓는다.
+ * - 장소가 많으면(lib/placeList.previewPlaces) 앞 몇 곳만 보이고 마지막 줄 "외 N곳 더 보기"로 펼친다
+ * - 장소 행을 누르면 그 장소의 상세(주소·메뉴·지도)만 펼친다
+ * 처음 그릴 때는 등장 애니메이션 없이, 펼쳐서 새로 보이는 행만 옅게 나타난다. itemEntering 을 주면 처음부터 그 애니메이션으로 나타난다.
+ */
+export function PlaceGroup<P extends Place>({
+  places,
+  badgesFor,
+  collapse = null,
+  initiallyOpen = false,
+  itemEntering,
+}: {
+  places: readonly P[];
+  badgesFor?: (place: P, index: number) => PlaceBadgeInput;
+  collapse?: PlaceGroupCollapse | null;
+  /** 장소 행 상세를 처음부터 펼쳐 둘지 (결과 화면에서 장소가 한 곳일 때) */
+  initiallyOpen?: boolean;
+  itemEntering?: (index: number) => EntryExitAnimationFunction;
+}) {
+  const styles = useThemedStyles(makeStyles);
+  const [open, setOpen] = useState<ReadonlySet<string>>(() =>
+    initiallyOpen ? new Set(places.map((p, i) => rowKey(p, i))) : new Set(),
+  );
+  if (places.length === 0) return null;
+
+  const numbered = places.length > 1;
+  const preview = collapse
+    ? previewPlaces(places.length, { expanded: collapse.expanded, matched: collapse.matched })
+    : { indices: places.map((_, i) => i), hidden: 0 };
+  // 접었을 때 숨는 장소가 있을 때만 "외 N곳 더 보기"·"접기" 줄을 둔다
+  const showToggle =
+    collapse !== null && previewPlaces(places.length, { expanded: false, matched: collapse.matched }).hidden > 0;
+
+  const toggleRow = (key: string) =>
+    setOpen((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+
+  const rows = preview.indices.map((i, n) => {
+    const place = places[i];
+    const key = rowKey(place, i);
+    return (
+      <Fragment key={key}>
+        {n > 0 ? <View style={styles.separator} /> : null}
+        <Animated.View entering={itemEntering ? itemEntering(i) : FadeIn.duration(motion.enterMs)} exiting={FadeOut.duration(motion.exitMs)}>
+          <PlaceRow
+            place={place}
+            index={numbered ? i + 1 : null}
+            expanded={open.has(key)}
+            onToggle={() => toggleRow(key)}
+            badge={badgesFor ? badgesFor(place, i) : null}
+          />
+        </Animated.View>
+      </Fragment>
+    );
+  });
+
+  const body = (
+    <Animated.View layout={cardLayout} style={styles.group}>
+      {rows}
+      {showToggle && collapse ? (
+        <>
+          <View style={styles.separator} />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded: collapse.expanded }}
+            accessibilityLabel={collapse.expanded ? '장소 목록 접기' : `나머지 장소 ${preview.hidden}곳 더 보기`}
+            onPress={collapse.onToggle}
+            style={({ pressed }) => [styles.more, pressed && styles.pressed]}
+          >
+            <Text style={styles.moreText}>{collapse.expanded ? '접기' : `외 ${preview.hidden}곳 더 보기`}</Text>
+          </Pressable>
+        </>
+      ) : null}
+    </Animated.View>
+  );
+
+  return itemEntering ? body : <LayoutAnimationConfig skipEntering>{body}</LayoutAnimationConfig>;
+}
+
+/** 행 펼침 상태 키 (저장된 장소는 id, 분석 결과는 순서 + 이름) */
+function rowKey(place: Place & { id?: string | null }, index: number): string {
+  return place.id ?? `${index}-${place.place_name ?? ''}`;
+}
+
+/** 이름 글자 줄까지의 들여쓰기 (행 안쪽 여백 + 번호 배지 + 간격). 구분선과 "더 보기"를 이 선에 맞춘다 */
+const NAME_INSET = spacing.md + size.indexBadge + spacing.md;
+
+const makeStyles = (c: Colors) =>
+  StyleSheet.create({
+    group: { backgroundColor: c.surfaceMuted, borderRadius: radius.md, overflow: 'hidden' },
+    separator: { height: StyleSheet.hairlineWidth, backgroundColor: c.border, marginLeft: NAME_INSET },
+    more: { minHeight: size.minTouch, justifyContent: 'center', paddingLeft: NAME_INSET, paddingRight: spacing.md },
+    moreText: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.accentText },
+    pressed: { opacity: 0.6 },
+  });

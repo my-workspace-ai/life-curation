@@ -1,19 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { router, useFocusEffect } from 'expo-router';
-import { ActivityIndicator, Alert, Linking, Pressable, RefreshControl, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, Pressable, RefreshControl, StyleSheet, Text, TextInput, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 
 import { Button } from '@/components/Button';
-import { Caption } from '@/components/Caption';
 import { CollectionRow } from '@/components/CollectionRow';
 import { FilterChips } from '@/components/FilterChips';
 import { KakaoLoginButton } from '@/components/KakaoLoginButton';
 import { Message } from '@/components/Message';
-import { AnimatedCard, cardLayout } from '@/components/Motion';
-import { PlaceCard } from '@/components/PlaceCard';
-import { PlatformBadge } from '@/components/PlatformBadge';
-import { Thumbnail } from '@/components/Thumbnail';
-import { PLATFORM_LABEL } from '@/lib/analyzeClient';
+import { AnimatedCard, cardEntering, cardLayout } from '@/components/Motion';
+import { PostCard } from '@/components/PostCard';
 import { signInWithKakao, useSession } from '@/lib/auth';
 import {
   buildCollectionCards,
@@ -23,12 +19,13 @@ import {
   repeatedPlaces,
   type CollectionCard,
 } from '@/lib/collections';
-import { formatSavedDate, selectPostsWithFallback, THUMBNAIL_BUCKET, toSavedPosts, type SavedPost } from '@/lib/myPosts';
+import { selectPostsWithFallback, THUMBNAIL_BUCKET, toSavedPosts, type SavedPost } from '@/lib/myPosts';
 import {
   categoryOptions,
   filterPosts,
   isFiltering,
   isVisited,
+  matchedPlaceIndices,
   regionOptions,
   visitOptions,
   type VisitStatus,
@@ -39,8 +36,10 @@ import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
 /**
  * 내 장소 탭 (/my): 카카오 로그인 안내 / 저장한 게시물 목록·검색·필터·삭제.
- * 검색창 아래에 묶음 카드 줄(여러 번 본 곳·동네·카테고리·아직 안 간 곳·가 본 곳, lib/collections)을 두고, 누르면 해당 필터를 건다.
- * 칩 줄: 상태(아직 안 간 곳·가 본 곳) / 카테고리 / 지역. 다녀온 장소는 카드에 "다녀옴" 배지를 단다.
+ * 위에서부터: 검색창 + "필터" 버튼 → 묶음 카드 줄(여러 번 본 곳·동네·카테고리·아직 안 간 곳·가 본 곳, lib/collections) → 게시물 수 머리글.
+ * 칩 줄(상태·카테고리·지역)은 "필터" 버튼으로 펼칠 때만 보여 첫 화면의 밀도를 낮춘다. 묶음 카드를 누르면 해당 칩을 걸고 칩 줄을 펼친다.
+ * 게시물 카드(PostCard)는 장소가 많으면 앞 2곳만 보이고 "외 N곳 더 보기"로 펼친다. 검색·필터에 걸린 장소는 접혀 있어도 보인다.
+ * 다녀온 장소는 장소 행에 "다녀옴" 배지를 단다.
  * 계정(이름·로그아웃)과 관리자 링크는 설정 탭(/settings)에 있다.
  * posts·places 는 supabase-js 로 직접 읽고 지운다 (RLS: 본인 행만). 계정 삭제는 추후.
  * 게시물을 누르면 /post/[id] (장소 수정·삭제·추가). 돌아오면 다시 읽어 최신으로 보여 준다.
@@ -120,6 +119,10 @@ function SavedList({ userId }: { userId: string }) {
   // 지우는 중인 게시물: 화면(날아가는 카드)용 상태와 중복 삭제 방지용 ref
   const [removingIds, setRemovingIds] = useState<ReadonlySet<string>>(() => new Set());
   const deletingRef = useRef<Set<string>>(new Set());
+  // "외 N곳 더 보기"를 펼친 게시물 (이 탭을 보는 동안만 기억한다. 앱을 다시 열면 모두 접힌 상태)
+  const [expandedPosts, setExpandedPosts] = useState<ReadonlySet<string>>(() => new Set());
+  // 칩 필터 줄(방문·카테고리·지역)을 펼쳤는지. 접어도 고른 칩은 "필터 N" 버튼에 수로 남는다
+  const [filtersOpen, setFiltersOpen] = useState(false);
 
   const load = useCallback(async () => {
     if (!supabase) return;
@@ -175,6 +178,30 @@ function SavedList({ userId }: { userId: string }) {
     return filtered.filter((p) => ids.has(p.id));
   }, [posts, query, activeCategory, activeRegion, activeVisit, activeRepeat]);
   const filtering = isFiltering(filter) || activeRepeat !== null;
+  const chipCount = [activeVisit, activeCategory, activeRegion].filter((v) => v !== null).length;
+  const showChips = filtersOpen;
+  const placeCount = useMemo(() => visible.reduce((n, p) => n + p.places.length, 0), [visible]);
+  const toggleExpanded = (id: string) =>
+    setExpandedPosts((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  const badgesFor = (postId: string) => (place: SavedPost['places'][number], index: number) => {
+    const seen = repeatCounts.get(refKey(postId, index));
+    return [
+      isVisited(place) ? { label: VISITED_BADGE.label, tone: 'accent' as const, a11yLabel: VISITED_BADGE.a11yLabel } : null,
+      seen ? repeatBadgeLabel(seen) : null,
+    ];
+  };
+  // 여러 번 본 곳 묶음은 그 장소가 접혀도 보이게 한다
+  const matchedIn = (post: SavedPost): number[] => {
+    const hits = matchedPlaceIndices(post, filter);
+    if (!activeRepeat) return hits;
+    const refs = activeRepeat.refs.filter((r) => r.postId === post.id).map((r) => r.index);
+    return [...new Set([...hits, ...refs])];
+  };
   const clearFilter = () => {
     setQuery('');
     setCategory(null);
@@ -187,6 +214,8 @@ function SavedList({ userId }: { userId: string }) {
     else if (card.kind === 'region') setRegion(card.region);
     else if (card.kind === 'visit') setVisit(card.status);
     else setCategory(card.category);
+    // 고른 묶음이 어느 칩인지 보이게 칩 줄을 펼친다 (여러 번 본 곳은 칩이 없다)
+    if (card.kind !== 'repeat') setFiltersOpen(true);
   };
 
   const onRefresh = async () => {
@@ -259,19 +288,35 @@ function SavedList({ userId }: { userId: string }) {
   const filters =
     posts && posts.length > 0 ? (
       <View style={styles.filters}>
-        <TextInput
-          value={query}
-          onChangeText={setQuery}
-          placeholder="장소 이름·주소·캡션 검색"
-          placeholderTextColor={colors.textTertiary}
-          selectionColor={colors.accent}
-          keyboardAppearance={scheme}
-          autoCorrect={false}
-          clearButtonMode="while-editing"
-          returnKeyType="search"
-          accessibilityLabel="저장한 장소 검색, 장소 이름·주소·캡션"
-          style={styles.searchInput}
-        />
+        <View style={styles.searchRow}>
+          <TextInput
+            value={query}
+            onChangeText={setQuery}
+            placeholder="장소 이름·주소·캡션 검색"
+            placeholderTextColor={colors.textTertiary}
+            selectionColor={colors.accent}
+            keyboardAppearance={scheme}
+            autoCorrect={false}
+            clearButtonMode="while-editing"
+            returnKeyType="search"
+            accessibilityLabel="저장한 장소 검색, 장소 이름·주소·캡션"
+            style={styles.searchInput}
+          />
+          {visits.length + categories.length + regions.length > 0 ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ expanded: showChips }}
+              accessibilityLabel={chipCount > 0 ? `필터, ${chipCount}개 적용 중` : '필터'}
+              accessibilityHint={showChips ? '방문·카테고리·지역 칩을 접어요' : '방문·카테고리·지역 칩을 펼쳐요'}
+              onPress={() => setFiltersOpen((v) => !v)}
+              style={({ pressed }) => [styles.filterButton, chipCount > 0 && styles.filterButtonActive, pressed && styles.pressed]}
+            >
+              <Text style={chipCount > 0 ? styles.filterButtonTextActive : styles.filterButtonText}>
+                {chipCount > 0 ? `필터 ${chipCount}` : '필터'}
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
         {/* 검색·필터 중에는 숨긴다 (묶음은 처음 열었을 때 한눈에 보는 용도) */}
         {filtering ? null : <CollectionRow cards={collectionCards} onSelect={onSelectCollection} />}
         {activeRepeat ? (
@@ -290,19 +335,35 @@ function SavedList({ userId }: { userId: string }) {
             </Pressable>
           </View>
         ) : null}
-        <FilterChips
-          title="방문"
-          options={visits}
-          selected={visits.find((o) => o.value === activeVisit)?.label ?? null}
-          onSelect={(label) => setVisit(visits.find((o) => o.label === label)?.value ?? null)}
-        />
-        <FilterChips title="카테고리" options={categories} selected={activeCategory} onSelect={setCategory} />
-        <FilterChips title="지역" options={regions} selected={activeRegion} onSelect={setRegion} />
-        {filtering ? (
-          <Text style={styles.metaLabel} accessibilityLiveRegion="polite">
-            게시물 {visible.length}개
-          </Text>
+        {showChips ? (
+          <Animated.View entering={cardEntering} style={styles.chipGroups}>
+            <FilterChips
+              title="방문"
+              options={visits}
+              selected={visits.find((o) => o.value === activeVisit)?.label ?? null}
+              onSelect={(label) => setVisit(visits.find((o) => o.label === label)?.value ?? null)}
+            />
+            <FilterChips title="카테고리" options={categories} selected={activeCategory} onSelect={setCategory} />
+            <FilterChips title="지역" options={regions} selected={activeRegion} onSelect={setRegion} />
+          </Animated.View>
         ) : null}
+        <View style={styles.sectionHeader}>
+          <Text style={styles.sectionTitle} accessibilityRole="header" accessibilityLiveRegion="polite">
+            {filtering ? '찾은 게시물' : '저장한 게시물'} {visible.length}
+          </Text>
+          <Text style={styles.sectionMeta}>장소 {placeCount}곳</Text>
+          {filtering ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="검색어와 필터 모두 지우기"
+              onPress={clearFilter}
+              hitSlop={spacing.sm}
+              style={({ pressed }) => [styles.sectionAction, pressed && styles.pressed]}
+            >
+              <Text style={styles.repeatFilterClearText}>모두 지우기</Text>
+            </Pressable>
+          ) : null}
+        </View>
       </View>
     ) : null;
 
@@ -314,12 +375,19 @@ function SavedList({ userId }: { userId: string }) {
       contentContainerStyle={styles.listContent}
       data={visible}
       keyExtractor={(p) => p.id}
-      extraData={removingIds}
+      extraData={[removingIds, expandedPosts, filter, activeRepeat]}
       keyboardShouldPersistTaps="handled"
       keyboardDismissMode="on-drag"
       renderItem={({ item }) => (
         <AnimatedCard removing={removingIds.has(item.id)} onRemoved={() => onCardRemoved(item.id)}>
-          <PostCard post={item} repeatCounts={repeatCounts} onOpen={() => openPost(item)} onAddPlace={() => openPost(item, true)} onDelete={() => onDelete(item)} />
+          <PostCard
+            post={item}
+            collapse={{ expanded: expandedPosts.has(item.id), onToggle: () => toggleExpanded(item.id), matched: matchedIn(item) }}
+            badgesFor={badgesFor(item.id)}
+            onOpen={() => openPost(item)}
+            onAddPlace={() => openPost(item, true)}
+            onDelete={() => onDelete(item)}
+          />
         </AnimatedCard>
       )}
       ListHeaderComponent={
@@ -351,108 +419,12 @@ function SavedList({ userId }: { userId: string }) {
   );
 }
 
-/** 내 장소 카드의 다녀온 장소 배지 */
+/** 내 장소 장소 행의 다녀온 장소 배지 */
 const VISITED_BADGE = { label: '다녀옴', a11yLabel: '다녀온 장소' } as const;
-
-function PostCard({
-  post,
-  repeatCounts,
-  onOpen,
-  onAddPlace,
-  onDelete,
-}: {
-  post: SavedPost;
-  /** refKey(postId, index) → 이 장소를 본 게시물 수 (2 이상만) */
-  repeatCounts: Map<string, number>;
-  onOpen: () => void;
-  onAddPlace: () => void;
-  onDelete: () => void;
-}) {
-  const styles = useThemedStyles(makeStyles);
-  const platformLabel = PLATFORM_LABEL[post.platform] ?? post.platform;
-  const date = formatSavedDate(post.createdAt);
-  const numbered = post.places.length > 1;
-
-  const openSource = () => {
-    if (!post.sourceUrl) return;
-    Linking.openURL(post.sourceUrl).catch((e) => console.log(`[my] source open failed: ${String(e)}`));
-  };
-
-  return (
-    <View style={styles.card}>
-      {/* 요약 줄을 누르면 게시물 화면. 카드 전체를 누를 수 있게 하면 안의 지도·삭제 버튼이 화면 낭독기에서 묶여 버린다 */}
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={`${platformLabel} 게시물, ${post.places.length > 0 ? `장소 ${post.places.length}곳` : '찾은 장소 없음'}${date ? `, ${date} 저장` : ''}`}
-        accessibilityHint="게시물을 열어 장소를 수정하거나 추가해요"
-        onPress={onOpen}
-        style={({ pressed }) => [styles.sourceRow, pressed && styles.pressed]}
-      >
-        <Thumbnail uri={post.thumbnailUrl} label={`${platformLabel} 게시물 썸네일`} />
-        <View style={styles.sourceInfo}>
-          <PlatformBadge platform={post.platform} />
-          <Text style={styles.summaryText}>
-            {post.places.length > 0 ? `장소 ${post.places.length}곳` : '찾은 장소 없음'}
-          </Text>
-          {date ? <Text style={styles.metaLabel}>{date} 저장</Text> : null}
-        </View>
-        <Text style={styles.chevron}>장소 편집</Text>
-      </Pressable>
-
-      <Caption text={post.caption} />
-
-      {post.places.length === 0 ? (
-        <View style={styles.emptyPlaces}>
-          <Text style={styles.muted}>이 게시물에서 장소를 찾지 못했어요. 가게 이름으로 검색해서 직접 추가해 보세요.</Text>
-          <Button label="장소 추가" onPress={onAddPlace} accessibilityLabel={`${platformLabel} 게시물에 장소 추가`} />
-        </View>
-      ) : null}
-
-      {post.places.map((p, i) => {
-        const seen = repeatCounts.get(refKey(post.id, i));
-        return (
-          <PlaceCard
-            key={p.id ?? `${i}-${p.place_name}`}
-            place={p}
-            index={numbered ? i + 1 : null}
-            variant="inline"
-            badge={[
-              isVisited(p) ? { label: VISITED_BADGE.label, tone: 'accent' as const, a11yLabel: VISITED_BADGE.a11yLabel } : null,
-              seen ? repeatBadgeLabel(seen) : null,
-            ]}
-          />
-        );
-      })}
-
-      <View style={styles.postActions}>
-        {post.sourceUrl ? (
-          <View style={styles.flex1}>
-            <Button
-              label="원본 영상 열기"
-              variant="secondary"
-              onPress={openSource}
-              accessibilityLabel={`${platformLabel} 원본 영상 열기`}
-            />
-          </View>
-        ) : null}
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={`${platformLabel} 게시물 삭제`}
-          onPress={onDelete}
-          hitSlop={spacing.sm}
-          style={styles.deleteButton}
-        >
-          <Text style={styles.deleteText}>삭제</Text>
-        </Pressable>
-      </View>
-    </View>
-  );
-}
 
 const makeStyles = (c: Colors) =>
   StyleSheet.create({
     flex: { flex: 1, backgroundColor: c.background },
-    flex1: { flex: 1 },
     padded: { padding: spacing.xl, gap: spacing.lg },
     centerFill: { alignItems: 'center', justifyContent: 'center' },
     centerBlock: { alignItems: 'center', paddingVertical: spacing.xxl },
@@ -468,12 +440,24 @@ const makeStyles = (c: Colors) =>
     },
     title: { fontSize: fontSize.title, lineHeight: lineHeight.title, fontWeight: fontWeight.bold, color: c.textPrimary },
     muted: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textSecondary },
-    metaLabel: { fontSize: fontSize.caption, color: c.textTertiary },
-    sourceRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
     pressed: { opacity: 0.6 },
-    chevron: { fontSize: fontSize.caption, fontWeight: fontWeight.semibold, color: c.accentText },
-    emptyPlaces: { gap: spacing.md, backgroundColor: c.surfaceMuted, borderRadius: radius.md, padding: spacing.lg },
     filters: { gap: spacing.md },
+    searchRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+    filterButton: {
+      minHeight: size.minTouch,
+      justifyContent: 'center',
+      paddingHorizontal: spacing.lg,
+      borderRadius: radius.md,
+      backgroundColor: c.surfaceMuted,
+    },
+    filterButtonActive: { backgroundColor: c.accentMuted },
+    filterButtonText: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.textSecondary },
+    filterButtonTextActive: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.accentOnMuted },
+    chipGroups: { gap: spacing.sm },
+    sectionHeader: { flexDirection: 'row', alignItems: 'baseline', gap: spacing.sm, paddingTop: spacing.sm },
+    sectionTitle: { fontSize: fontSize.bodyLarge, fontWeight: fontWeight.bold, color: c.textPrimary },
+    sectionMeta: { flex: 1, fontSize: fontSize.caption, color: c.textTertiary },
+    sectionAction: { paddingHorizontal: spacing.xs },
     repeatFilter: {
       flexDirection: 'row',
       alignItems: 'center',
@@ -487,6 +471,7 @@ const makeStyles = (c: Colors) =>
     repeatFilterClear: { minHeight: size.minTouch, justifyContent: 'center', paddingHorizontal: spacing.md },
     repeatFilterClearText: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.accentText },
     searchInput: {
+      flex: 1,
       minHeight: size.minTouch,
       backgroundColor: c.surfaceMuted,
       borderRadius: radius.md,
@@ -496,9 +481,4 @@ const makeStyles = (c: Colors) =>
       fontSize: fontSize.body,
       color: c.textPrimary,
     },
-    sourceInfo: { flex: 1, gap: spacing.sm },
-    summaryText: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.textSecondary },
-    postActions: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
-    deleteButton: { paddingVertical: spacing.md, paddingHorizontal: spacing.lg },
-    deleteText: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.danger },
   });

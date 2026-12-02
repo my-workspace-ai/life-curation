@@ -9,7 +9,7 @@ import { Button } from '@/components/Button';
 import { Message } from '@/components/Message';
 import { AnimatedCard, AnimatedLayout, HighlightFrame } from '@/components/Motion';
 import { NearbySheet } from '@/components/NearbySheet';
-import { PlaceCard } from '@/components/PlaceCard';
+import { PlaceRow } from '@/components/PlaceCard';
 import { PlaceEditorSheet, type SubmitError } from '@/components/PlaceEditorSheet';
 import { PlatformBadge } from '@/components/PlatformBadge';
 import { Thumbnail } from '@/components/Thumbnail';
@@ -17,6 +17,7 @@ import { VisitSection, type VisitComposer, type VisitNotice } from '@/components
 import { PLATFORM_LABEL } from '@/lib/analyzeClient';
 import { authDeps, useSession } from '@/lib/auth';
 import { canShowNearby } from '@/lib/nearby';
+import { OPEN_ALL_MAX } from '@/lib/placeList';
 import { formatSavedDate, selectPostsWithFallback, toSavedPosts, type SavedPlace, type SavedPost } from '@/lib/myPosts';
 import {
   describePlacesFailure,
@@ -50,6 +51,8 @@ type NearbyTarget = { placeId: string; placeName: string };
 
 /**
  * 게시물 상세 (My Page 에서 진입): 요약 + 장소 목록(수정·삭제) + 장소 추가.
+ * 장소 카드는 머리(번호·이름·카테고리·지역)만 보이고 눌러서 상세·가 봤어요·주변 보기·수정·삭제를 펼친다 (PlaceRow).
+ * 장소가 2곳 이하면 처음부터 펼쳐 두고, 수정·추가한 장소는 펼친다.
  * 조회·삭제는 supabase-js 직접(RLS), 추가·수정·검색은 places 함수 (docs/api-contract.md).
  * 쿼리 `add=1` 이면 열자마자 추가 시트를 연다 (My Page 의 "장소 추가" 안내에서 진입).
  * 좌표가 있는 장소는 "주변 보기" 시트(places nearby)를 연다. 검색으로 좌표 있는 장소를 추가하면 그 카드 아래에 한 줄 안내를 띄운다.
@@ -86,6 +89,8 @@ export default function PostScreen() {
   const [visitBusy, setVisitBusy] = useState<ReadonlySet<string>>(() => new Set());
   const [composer, setComposer] = useState<({ placeId: string } & VisitComposer) | null>(null);
   const [visitNotice, setVisitNotice] = useState<({ placeId: string } & VisitNotice) | null>(null);
+  // 펼친 장소 카드 (place id). 처음 읽을 때 장소가 OPEN_ALL_MAX 곳 이하면 모두 펼친다. 수정·추가한 장소는 펼친다
+  const [openIds, setOpenIds] = useState<ReadonlySet<string> | null>(null);
 
   const load = useCallback(async () => {
     if (!supabase || !postId) return;
@@ -102,6 +107,10 @@ export default function PostScreen() {
     const next = toSavedPosts(data, SUPABASE_URL)[0] ?? null;
     // 지우는 중인 장소는 서버에 아직 있어도 다시 보여 주지 않는다
     setPost(next && deletingRef.current.size > 0 ? { ...next, places: next.places.filter((p) => !p.id || !deletingRef.current.has(p.id)) } : next);
+    // 처음 한 번만 정한다 (다시 읽어도 사용자가 접고 편 상태를 지킨다)
+    setOpenIds((prev) =>
+      prev ?? new Set(next && next.places.length <= OPEN_ALL_MAX ? next.places.flatMap((p) => (p.id ? [p.id] : [])) : []),
+    );
   }, [postId]);
 
   // 처음 열 때와 다른 화면에서 돌아올 때마다 최신으로
@@ -110,6 +119,14 @@ export default function PostScreen() {
       if (session) void load();
     }, [load, session]),
   );
+
+  const toggleOpen = (id: string) =>
+    setOpenIds((prev) => {
+      const next = new Set(prev ?? []);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
 
   const openEditor = (e: Editor) => {
     setEditorKey((k) => k + 1);
@@ -215,6 +232,7 @@ export default function PostScreen() {
     if (target.mode === 'edit' && target.place.id) {
       const id = target.place.id;
       setHighlight((h) => ({ id, key: (h?.key ?? 0) + 1 }));
+      setOpenIds((prev) => new Set(prev ?? []).add(id));
     }
     return null;
   };
@@ -419,59 +437,67 @@ export default function PostScreen() {
               onRemoved={() => p.id && onPlaceCardRemoved(p.id)}
             >
               <HighlightFrame highlightKey={highlight && highlight.id === p.id ? highlight.key : 0}>
-                <PlaceCard place={p} index={post.places.length > 1 ? i + 1 : null} />
+                <PlaceRow
+                  variant="card"
+                  place={p}
+                  index={post.places.length > 1 ? i + 1 : null}
+                  expanded={p.id ? (openIds?.has(p.id) ?? false) : true}
+                  onToggle={() => p.id && toggleOpen(p.id)}
+                  badge={isVisited(p) ? { label: '다녀옴', tone: 'accent', a11yLabel: '다녀온 장소' } : null}
+                >
+                  {p.id ? (
+                    <VisitSection
+                      place={p}
+                      busy={visitBusy.has(p.id)}
+                      composer={composer && composer.placeId === p.id ? composer : null}
+                      notice={visitNotice && visitNotice.placeId === p.id ? visitNotice : null}
+                      onToggle={() => onToggleVisit(p)}
+                      onOpenComposer={() => p.id && setComposer({ placeId: p.id, error: null, saving: false })}
+                      onSubmitNote={(text) => onSubmitNote(p, text)}
+                      onSkipNote={() => setComposer(null)}
+                      onDismissNotice={() => setVisitNotice(null)}
+                    />
+                  ) : null}
+                  {p.id ? (
+                    <View style={styles.placeActions}>
+                      {p.origin === 'user' ? <Text style={styles.meta}>직접 고친 장소</Text> : <View />}
+                      <View style={styles.actionButtons}>
+                        {canShowNearby(p) ? (
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={`${p.place_name} 주변 보기`}
+                            accessibilityHint="근처에 저장한 장소와 가 볼 만한 곳을 보여 줘요"
+                            onPress={() => openNearby({ placeId: p.id as string, placeName: p.place_name ?? '이 장소' })}
+                            hitSlop={spacing.sm}
+                            style={styles.textButton}
+                          >
+                            <Text style={styles.link}>주변 보기</Text>
+                          </Pressable>
+                        ) : null}
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={`${p.place_name} 수정`}
+                          onPress={() => openEditor({ mode: 'edit', place: p })}
+                          hitSlop={spacing.sm}
+                          style={styles.textButton}
+                        >
+                          <Text style={styles.link}>수정</Text>
+                        </Pressable>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={`${p.place_name} 삭제`}
+                          onPress={() => onDeletePlace(p)}
+                          hitSlop={spacing.sm}
+                          style={styles.textButton}
+                        >
+                          <Text style={styles.deleteText}>삭제</Text>
+                        </Pressable>
+                      </View>
+                    </View>
+                  ) : null}
+                </PlaceRow>
                 {p.id ? <VisitBookmark visited={isVisited(p)} /> : null}
               </HighlightFrame>
-              {p.id ? (
-                <VisitSection
-                  place={p}
-                  busy={visitBusy.has(p.id)}
-                  composer={composer && composer.placeId === p.id ? composer : null}
-                  notice={visitNotice && visitNotice.placeId === p.id ? visitNotice : null}
-                  onToggle={() => onToggleVisit(p)}
-                  onOpenComposer={() => p.id && setComposer({ placeId: p.id, error: null, saving: false })}
-                  onSubmitNote={(text) => onSubmitNote(p, text)}
-                  onSkipNote={() => setComposer(null)}
-                  onDismissNotice={() => setVisitNotice(null)}
-                />
-              ) : null}
-              {p.id ? (
-                <View style={styles.placeActions}>
-                  {p.origin === 'user' ? <Text style={styles.meta}>직접 고친 장소</Text> : <View />}
-                  <View style={styles.actionButtons}>
-                    {canShowNearby(p) ? (
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={`${p.place_name} 주변 보기`}
-                        accessibilityHint="근처에 저장한 장소와 가 볼 만한 곳을 보여 줘요"
-                        onPress={() => openNearby({ placeId: p.id as string, placeName: p.place_name ?? '이 장소' })}
-                        hitSlop={spacing.sm}
-                        style={styles.textButton}
-                      >
-                        <Text style={styles.link}>주변 보기</Text>
-                      </Pressable>
-                    ) : null}
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={`${p.place_name} 수정`}
-                      onPress={() => openEditor({ mode: 'edit', place: p })}
-                      hitSlop={spacing.sm}
-                      style={styles.textButton}
-                    >
-                      <Text style={styles.link}>수정</Text>
-                    </Pressable>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={`${p.place_name} 삭제`}
-                      onPress={() => onDeletePlace(p)}
-                      hitSlop={spacing.sm}
-                      style={styles.textButton}
-                    >
-                      <Text style={styles.deleteText}>삭제</Text>
-                    </Pressable>
-                  </View>
-                </View>
-              ) : null}
               {nearbyHint && p.id === nearbyHint.placeId ? (
                 <View style={styles.hint}>
                   <Pressable

@@ -274,3 +274,24 @@ export const onboarding = {
   /** 책갈피가 위에서 꽂히는 거리 (pt) */
   ribbonDrop: 20,
 } as const;
+
+/**
+ * 장소 행 (components/PlaceCard.tsx PlaceRow). 접힌 한 줄 요약 → 눌러서 상세를 펼친다.
+ * 게시물(1단) 안 장소(2단)는 연한 회색 묶음(PlaceGroup) 위에 행으로 놓아 계층을 나눈다.
+ */
+export const placeRow = {
+  /** 행 최소 높이 (이름 + 요약 두 줄, 터치 영역 44pt 이상) */
+  minHeight: 56,
+  /** 배지 위아래 여백 (요약 줄 글자 높이에 맞춘 작은 배지) */
+  badgePaddingVertical: 2,
+  /** 펼침 꺾쇠 자리 */
+  chevronBox: 24,
+} as const;
+
+/** 내 장소 게시물 카드 (components/PostCard.tsx). 썸네일은 목록을 훑기 좋게 결과 화면보다 작게 (9:16에 가까운 세로형) */
+export const postCard = {
+  thumbWidth: 54,
+  thumbHeight: 72,
+  /** 제목(캡션 첫 줄) 최대 줄 수 */
+  titleLines: 2,
+} as const;
