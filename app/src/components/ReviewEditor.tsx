@@ -3,24 +3,28 @@ import { StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { Button } from '@/components/Button';
 import { PressableScale } from '@/components/PressableScale';
-import { checkReview, REVIEW_BODY_MAX, type StopReview } from '@/lib/course';
+import { checkReview, REVIEW_BODY_MAX } from '@/lib/course';
+import type { ReviewDraft } from '@/lib/reviewDraft';
 import { fontSize, fontWeight, radius, size, spacing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
 /**
  * 코스 한 칸의 후기 입력: 별점 1~5(필수) + 글(선택, 500자). 저장은 부모가 rpc/save_stop_review 로 한다.
+ * 입력값(초안)은 부모가 칸 id 별로 보관해 다른 칸을 골라도 남는다. 저장 중에는 고칠 수 없다.
  * error 는 부모가 저장 실패 시 넘긴다.
  */
 export function ReviewEditor({
   placeName,
-  initial,
+  draft,
+  onChange,
   busy,
   error,
   onSubmit,
   onCancel,
 }: {
   placeName: string;
-  initial: StopReview | null;
+  draft: ReviewDraft;
+  onChange: (draft: ReviewDraft) => void;
   busy: boolean;
   error: string | null;
   onSubmit: (rating: number, body: string | null) => void;
@@ -28,8 +32,7 @@ export function ReviewEditor({
 }) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const [rating, setRating] = useState<number | null>(initial?.rating ?? null);
-  const [body, setBody] = useState(initial?.body ?? '');
+  const { rating, body } = draft;
   const [message, setMessage] = useState<string | null>(null);
   const length = [...body.trim()].length;
 
@@ -54,9 +57,10 @@ export function ReviewEditor({
               feedback="chip"
               key={n}
               accessibilityRole="radio"
-              accessibilityState={{ selected: rating === n }}
+              accessibilityState={{ selected: rating === n, disabled: busy }}
               accessibilityLabel={`별 ${n}개`}
-              onPress={() => setRating(n)}
+              disabled={busy}
+              onPress={() => onChange({ ...draft, rating: n })}
               style={styles.star}
             >
               <Text style={[styles.starText, on && styles.starOn]}>{on ? '★' : '☆'}</Text>
@@ -66,7 +70,8 @@ export function ReviewEditor({
       </View>
       <TextInput
         value={body}
-        onChangeText={setBody}
+        onChangeText={(text) => onChange({ ...draft, body: text })}
+        editable={!busy}
         placeholder="어땠는지 남겨 두세요 (선택)"
         placeholderTextColor={colors.textTertiary}
         multiline

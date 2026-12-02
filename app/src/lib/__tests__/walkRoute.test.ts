@@ -32,6 +32,7 @@ test('routeRequests: 걷는 구간만, 바로 옆·좌표 없음·먼 자동차 
   assert.deepEqual(routeRequests([stop(A), stop({ ...A, latitude: 37.5445 })], 'walk'), []);
   assert.deepEqual(routeRequests([stop(A), stop(null), stop(B)], 'walk'), []);
   assert.deepEqual(routeRequests([stop(A)], 'walk'), []);
+  assert.deepEqual(routeRequests([stop(A), stop({ ...A, latitude: 37.61 })], 'walk'), []); // 약 7.3km
 });
 
 test('toWalkRoute: 핀 좌표를 앞뒤에 이어 붙이고 분으로 바꾼다', () => {
@@ -138,6 +139,10 @@ test('legText·낭독: 경로가 있으면 "약" 없이 실제 값', () => {
   assert.equal(legText(2, null, 'walk', routes), null);
   assert.equal(legRouteAccessibilityLabel(1, routes), '앞 장소에서 2.1킬로미터, 걸어서 29분');
   assert.equal(legRouteAccessibilityLabel(2, routes), null);
+  const far = new Map([[1, route({ distanceM: 9000, minutes: 121 })]]);
+  assert.equal(legText(1, 6000, 'walk', far), '9km');
+  assert.equal(legRouteAccessibilityLabel(1, far), '앞 장소에서 9킬로미터');
+  assert.equal(totalText([null, 6000], 'walk', far), '총 9km');
 });
 
 test('totalText: 모든 구간을 받았을 때만 실제 값', () => {
@@ -149,6 +154,7 @@ test('totalText: 모든 구간을 받았을 때만 실제 값', () => {
 
 test('routeNotice', () => {
   assert.equal(routeNotice(1, 0), null);
+  assert.equal(routeNotice(3, 0, false), '거리는 직선 거리, 시간은 어림값이니 실제 길은 길찾기로 확인해 주세요.');
   assert.match(routeNotice(3, 0)!, /들르는 순서/);
   assert.match(routeNotice(3, 1)!, /실선은.*점선은/);
   assert.match(routeNotice(3, 2)!, /^실선은 Apple 지도의 도보 경로예요/);

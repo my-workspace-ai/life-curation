@@ -6,6 +6,7 @@ import {
   coursePins,
   courseTotalLabel,
   curveBetween,
+  dragOffset,
   fitRegion,
   focusRegion,
   formatMinutes,
@@ -16,7 +17,9 @@ import {
   legArrowVisible,
   legLabel,
   legTransport,
-  pinAccessibilityLabel,
+  mapAccessibilityLabel,
+  pinSpread,
+  previewNotice,
   pinsCrowded,
   settleSnap,
   sheetHeights,
@@ -62,7 +65,7 @@ test('isMappable: 없음·범위 밖·(0,0)은 제외', () => {
 test('coursePins: 좌표 없는 칸을 빼도 번호는 목록과 같다', () => {
   const pins = coursePins([COURSE[0], stop({ lat: null, lng: null }), COURSE[2]]);
   assert.deepEqual(pins.map((p) => [p.number, p.index, p.slotLabel, p.saved]), [[1, 0, '점심', true], [3, 2, '카페', true]]);
-  assert.equal(pinAccessibilityLabel(coursePins(COURSE)[1]), '2번 볼거리, 서울숲, 근처 추천');
+  assert.equal(mapAccessibilityLabel(COURSE.slice(0, 2)), '코스 지도. 1번 점심 온고지신, 2번 볼거리 서울숲');
 });
 
 test('unmappedNotice', () => {
@@ -181,6 +184,40 @@ test('courseTotalLabel: 전부 걷는 구간일 때만 시간을 더한다', () 
   assert.equal(courseTotalLabel([null, 388, 3200], 'transit'), '총 3.6km');
   assert.equal(courseTotalLabel([null], 'walk'), null);
   assert.equal(courseTotalLabel([], 'walk'), null);
+});
+
+test('걷는 시간 상한과 같은 곳', () => {
+  assert.equal(legLabel(6400, 'walk'), '6.4km · 걸어서 약 1시간 59분');
+  assert.equal(legLabel(7000, 'walk'), '7km');
+  assert.equal(legAccessibilityLabel(7000, 'walk'), '앞 장소에서 직선 거리 7킬로미터');
+  assert.equal(legLabel(0, 'walk'), '같은 곳');
+  assert.equal(legLabel(0.4, 'car'), '같은 곳');
+  assert.equal(legAccessibilityLabel(0, 'walk'), '앞 장소와 같은 곳');
+  assert.equal(courseTotalLabel([null, 388, 7000], 'walk'), '총 7.4km');
+  assert.equal(courseTotalLabel([null, 0, 520], 'walk'), '총 520m · 걸어서 약 10분');
+  assert.equal(courseTotalLabel([null, 0], 'walk'), '모두 같은 곳');
+});
+
+test('previewNotice: 지도가 없으면 선 이야기를 뺀다', () => {
+  assert.match(previewNotice(2, true)!, /^선은/);
+  assert.equal(previewNotice(2, false), '거리는 직선 거리, 시간은 어림값이에요.');
+  assert.equal(previewNotice(1, true), null);
+});
+
+test('pinSpread: 같은 자리 핀만 가운데 기준으로 벌린다', () => {
+  const same = { lat: 37.5444, lng: 127.0374 };
+  const pins = coursePins([stop(same), COURSE[1], stop(same), stop({ ...same, lat: 37.54441 })]);
+  assert.deepEqual([...pinSpread(pins)], [[0, -1], [2, 0], [3, 1]]);
+  assert.deepEqual([...pinSpread(coursePins([stop(same), stop(same)]))], [[0, -0.5], [1, 0.5]]);
+  assert.equal(pinSpread(coursePins(COURSE)).size, 0);
+});
+
+test('dragOffset: 잡은 위치에서 움직이고 범위 안에 둔다', () => {
+  const h = { peek: 120, half: 350, full: 676 };
+  assert.equal(dragOffset(200, 0, h), 200); // 스프링 도중에 잡아도 그대로
+  assert.equal(dragOffset(200, -50, h), 150);
+  assert.equal(dragOffset(200, -900, h), 0);
+  assert.equal(dragOffset(200, 900, h), 556);
 });
 
 test('kakaoRouteUrl: 이동수단·순서·이름 정리', () => {

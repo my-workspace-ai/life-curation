@@ -6,7 +6,7 @@ import { Button } from '@/components/Button';
 import { fadeEntering } from '@/components/Motion';
 import { PressableScale } from '@/components/PressableScale';
 import { ratingStars, SLOT_LABEL, type SavedCourseStop, type Transport } from '@/lib/course';
-import { isMappable, kakaoRouteUrl, legAccessibilityLabel, legTransport } from '@/lib/courseMap';
+import { isMappable, isSamePlace, kakaoRouteUrl, legAccessibilityLabel, legTransport } from '@/lib/courseMap';
 import { legRouteAccessibilityLabel, legText, type WalkRoutes } from '@/lib/walkRoute';
 import { courseMap, fontSize, fontWeight, lineHeight, radius, size, spacing, type Colors } from '@/theme/tokens';
 import { useThemedStyles } from '@/theme/useTheme';
@@ -27,6 +27,7 @@ export function CourseTimelineRow({
   transport,
   routes,
   selected,
+  hasMap,
   onPress,
   onLayout,
   children,
@@ -37,6 +38,8 @@ export function CourseTimelineRow({
   transport: Transport;
   routes: WalkRoutes;
   selected: boolean;
+  /** 화면에 지도가 있는지. 없으면 지도 이야기를 하지 않는다 */
+  hasMap: boolean;
   onPress: () => void;
   onLayout?: (e: LayoutChangeEvent) => void;
   children?: ReactNode;
@@ -45,7 +48,7 @@ export function CourseTimelineRow({
   const slot = SLOT_LABEL[stop.slot];
   const saved = stop.source === 'saved';
   const leg = previous ? legText(index, stop.leg_distance_m, transport, routes) : null;
-  const route = previous && leg ? kakaoRouteUrl([previous, stop], legTransport(stop.leg_distance_m ?? 0, transport)) : null;
+  const route = previous && leg && !isSamePlace(stop.leg_distance_m) ? kakaoRouteUrl([previous, stop], legTransport(stop.leg_distance_m ?? 0, transport)) : null;
   const source = saved ? '저장한 곳' : '근처 추천';
 
   return (
@@ -76,12 +79,12 @@ export function CourseTimelineRow({
         accessibilityRole="button"
         accessibilityState={{ selected, expanded: selected }}
         accessibilityLabel={`${index + 1}번 ${slot}, ${stop.place_name}, ${source}`}
-        accessibilityHint={selected ? '다시 누르면 코스 전체를 보여 줘요' : '지도에서 이곳을 보여 줘요'}
+        accessibilityHint={hasMap ? (selected ? '다시 누르면 코스 전체를 보여 줘요' : '지도에서 이곳을 보여 줘요') : selected ? '다시 누르면 접어요' : '지도 버튼과 후기를 펼쳐요'}
         onPress={onPress}
         style={[styles.row, selected && styles.rowSelected]}
       >
         <View style={[styles.badge, saved ? styles.badgeSaved : styles.badgeSuggested]}>
-          <Text style={[styles.badgeText, saved ? styles.badgeTextSaved : styles.badgeTextSuggested]}>{index + 1}</Text>
+          <Text maxFontSizeMultiplier={courseMap.badgeMaxFontScale} style={[styles.badgeText, saved ? styles.badgeTextSaved : styles.badgeTextSuggested]}>{index + 1}</Text>
         </View>
         <View style={styles.info}>
           <Text style={styles.slot}>{`${slot} · ${source}`}</Text>
@@ -91,7 +94,7 @@ export function CourseTimelineRow({
               {[stop.category, stop.address].filter(Boolean).join(' · ')}
             </Text>
           ) : null}
-          {isMappable(stop) ? null : <Text style={styles.meta}>지도 위치를 몰라 목록에만 있어요.</Text>}
+          {!hasMap || isMappable(stop) ? null : <Text style={styles.meta}>지도 위치를 몰라 목록에만 있어요.</Text>}
         </View>
         {stop.review && !selected ? (
           <Text style={styles.stars} accessibilityLabel={`별점 ${stop.review.rating}점`}>

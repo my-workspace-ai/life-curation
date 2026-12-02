@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { router, useFocusEffect } from 'expo-router';
-import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { Button } from '@/components/Button';
 import { ChoiceChips } from '@/components/ChoiceChips';
@@ -11,6 +11,7 @@ import { PressableScale } from '@/components/PressableScale';
 import { useSession } from '@/lib/auth';
 import { classifyCourseError, describeCourseError, ratingStars, TRANSPORT_LABEL } from '@/lib/course';
 import { alertFailure, haptic } from '@/lib/haptics';
+import { courseMapVisible, previewNotice } from '@/lib/courseMap';
 import { formatDistance } from '@/lib/nearby';
 import {
   BLOCK_COURSE_AUTHOR_RPC,
@@ -202,6 +203,7 @@ export default function ExploreCoursesScreen() {
       {page?.courses.map((c) => {
         const expanded = open === c.id;
         const distance = formatDistance(c.totalDistanceM);
+        const notice = previewNotice(c.stops.length, courseMapVisible(Platform.OS, c.stops));
         const meta = [c.nickname, TRANSPORT_LABEL[c.transport], distance ? `총 ${distance}` : null, `장소 ${c.stops.length}곳`].filter(Boolean).join(' · ');
         return (
           <View key={c.id} style={styles.card}>
@@ -222,6 +224,7 @@ export default function ExploreCoursesScreen() {
             {expanded ? (
               <View style={styles.stops}>
                 <CourseMapPreview stops={c.stops} />
+                {notice ? <Text style={styles.meta}>{notice}</Text> : null}
                 {c.stops.map((s, i) => (
                   <CourseStopRow key={`${c.id}-${i}`} stop={{ ...s, place_id: null }} index={i + 1} transport={c.transport}>
                     {s.rating !== null ? (

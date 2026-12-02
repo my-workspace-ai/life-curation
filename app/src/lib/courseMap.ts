@@ -79,9 +79,40 @@ export function coursePins(stops: readonly MapStop[]): CoursePin[] {
   return out;
 }
 
-/** 핀 화면 낭독: "1번 점심, 온고지신, 저장한 곳" */
-export function pinAccessibilityLabel(pin: CoursePin): string {
-  return `${pin.number}번 ${pin.slotLabel}, ${pin.name}, ${pin.saved ? '저장한 곳' : '근처 추천'}`;
+/** 지도 전체의 화면 낭독: "코스 지도. 1번 점심 온고지신, 2번 볼거리 서울숲" (핀은 따로 읽지 않는다) */
+export function mapAccessibilityLabel(stops: readonly MapStop[]): string {
+  return `코스 지도. ${coursePins(stops).map((p) => `${p.number}번 ${p.slotLabel} ${p.name}`).join(', ')}`;
+}
+
+/** 이 안에 있는 핀은 같은 자리로 본다 (m) */
+const SAME_SPOT_M = 5;
+
+/**
+ * 같은 자리에 겹친 핀을 옆으로 벌리는 칸 수: 핀 순서(index) → -0.5, 0.5 처럼 가운데 기준.
+ * 겹치지 않는 핀은 넣지 않는다. 화면 간격은 부르는 쪽이 곱한다.
+ */
+export function pinSpread(pins: readonly CoursePin[]): Map<number, number> {
+  const groups: CoursePin[][] = [];
+  for (const pin of pins) {
+    const group = groups.find((g) => haversineMeters(g[0].coordinate, pin.coordinate) <= SAME_SPOT_M);
+    if (group) group.push(pin);
+    else groups.push([pin]);
+  }
+  const out = new Map<number, number>();
+  for (const g of groups) {
+    if (g.length > 1) g.forEach((p, i) => out.set(p.index, i - (g.length - 1) / 2));
+  }
+  return out;
+}
+
+/** 코스가 이보다 넓으면 지도를 그리지 않는다 (m). 좌표가 잘못됐을 가능성이 크고 한 화면에서 읽을 수 없다 */
+export const MAX_COURSE_SPAN_M = 500_000;
+
+/** 지도를 그릴 코스인지: 지원 플랫폼이고, 핀이 있고, 범위가 지나치게 넓지 않고, 날짜변경선을 넘지 않는다 */
+export function courseMapVisible(os: string, stops: readonly MapStop[]): boolean {
+  if (!courseMapSupported(os)) return false;
+  const pts = coursePins(stops).map((p) => p.coordinate);
+  return pts.length > 0 && pts.every((a, i) => pts.slice(i + 1).every((b) => Math.abs(a.longitude - b.longitude) <= 180 && haversineMeters(a, b) <= MAX_COURSE_SPAN_M));
 }
 
 /** 지도에 없는 칸 안내. 모두 지도에 있으면 null */
@@ -101,15 +132,18 @@ interface Pt {
   y: number;
 }
 
+const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
+
 function project(c: LatLng): Pt {
-  const s = Math.sin((c.latitude * Math.PI) / 180);
+  // 극에서는 투영이 무한대가 된다
+  const s = Math.sin((clamp(c.latitude, -MAX_LAT, MAX_LAT) * Math.PI) / 180);
   return { x: c.longitude / 360 + 0.5, y: 0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI) };
 }
 
 function unproject(p: Pt): LatLng {
   return {
     latitude: (Math.atan(Math.sinh(Math.PI * (1 - 2 * p.y))) * 180) / Math.PI,
-    longitude: (p.x - 0.5) * 360,
+    longitude: clamp((p.x - 0.5) * 360, -180, 180),
   };
 }
 
@@ -121,13 +155,32 @@ export const MIN_SPAN_M = 200;
 export const FOCUS_SPAN_M = 600;
 const MIN_AVAILABLE_PT = 40;
 
+/** MapKit 이 받는 한계(위도 180도·경도 360도)보다 조금 작게 */
+const MAX_LAT_DELTA = 170;
+const MAX_LNG_DELTA = 350;
+
+/**
+ * 지도에 넘겨도 되는 영역. 폭과 중심을 유효한 범위로 자르고, 유한하지 않거나 폭이 없으면 null.
+ * 범위를 벗어난 영역을 MapKit 에 주면 앱이 종료된다 (NSInvalidArgumentException: Invalid Region).
+ */
+export function safeRegion(r: MapRegion): MapRegion | null {
+  if (![r.latitude, r.longitude, r.latitudeDelta, r.longitudeDelta].every(Number.isFinite)) return null;
+  if (r.latitudeDelta <= 0 || r.longitudeDelta <= 0) return null;
+  const latitudeDelta = Math.min(r.latitudeDelta, MAX_LAT_DELTA);
+  const longitudeDelta = Math.min(r.longitudeDelta, MAX_LNG_DELTA);
+  const maxLat = 90 - latitudeDelta / 2;
+  const maxLng = 180 - longitudeDelta / 2;
+  return { latitude: clamp(r.latitude, -maxLat, maxLat), longitude: clamp(r.longitude, -maxLng, maxLng), latitudeDelta, longitudeDelta };
+}
+
 /**
  * 모든 점이 padding 안쪽(시트·헤더에 가리지 않는 영역)에 들어오고 그 가운데에 오는 지도 영역.
- * 점이 없거나 화면 크기를 모르면 null.
+ * 유효한 점이 없거나 화면 크기를 모르면 null. 결과는 늘 safeRegion 을 거친다.
  */
 export function fitRegion(points: readonly LatLng[], viewport: Viewport, padding: EdgePadding, minSpanM: number = MIN_SPAN_M): MapRegion | null {
-  if (points.length === 0 || viewport.width <= 0 || viewport.height <= 0) return null;
-  const pts = points.map(project);
+  const valid = points.filter((p) => Number.isFinite(p.latitude) && Number.isFinite(p.longitude));
+  if (valid.length === 0 || !(viewport.width > 0 && viewport.height > 0)) return null;
+  const pts = valid.map(project);
   const xs = pts.map((p) => p.x);
   const ys = pts.map((p) => p.y);
   const minX = Math.min(...xs);
@@ -147,11 +200,11 @@ export function fitRegion(points: readonly LatLng[], viewport: Viewport, padding
   const cy = (minY + maxY) / 2 - offsetY * unitsPerPt;
   const halfH = (viewport.height * unitsPerPt) / 2;
   const center = unproject({ x: cx, y: cy });
-  return {
+  return safeRegion({
     ...center,
     latitudeDelta: unproject({ x: cx, y: cy - halfH }).latitude - unproject({ x: cx, y: cy + halfH }).latitude,
     longitudeDelta: viewport.width * unitsPerPt * 360,
-  };
+  });
 }
 
 /** 장소 하나를 가운데 두고 가까이 보는 영역 */
@@ -273,6 +326,14 @@ export function walkMinutes(meters: number | null | undefined): number | null {
   return Math.max(1, Math.round((meters * DETOUR_FACTOR) / WALK_M_PER_MIN));
 }
 
+/** 이보다 오래 걸리는 구간은 걷는 시간을 적지 않는다 (분) */
+export const MAX_WALK_MIN = 120;
+
+/** 반올림하면 0m 인 구간 */
+export function isSamePlace(meters: number | null | undefined): boolean {
+  return typeof meters === 'number' && meters >= 0 && Math.round(meters) === 0;
+}
+
 /** 75 → "1시간 15분", 60 → "1시간", 8 → "8분" */
 export function formatMinutes(min: number): string {
   const h = Math.floor(min / 60);
@@ -288,32 +349,40 @@ function isWalkLeg(meters: number, transport: Transport): boolean {
   return transport === 'walk' || meters <= WALKABLE_M;
 }
 
-/** 칸 사이 이동 안내: "520m · 걸어서 약 10분" / "3.2km · 대중교통 이동". 거리를 모르면 null */
+/** 칸 사이 이동 안내: "520m · 걸어서 약 10분" / "3.2km · 대중교통 이동" / "같은 곳". 너무 먼 걷기 구간은 거리만, 거리를 모르면 null */
 export function legLabel(meters: number | null | undefined, transport: Transport): string | null {
   const d = formatDistance(meters);
   const min = walkMinutes(meters);
   if (d === null || min === null) return null;
-  return isWalkLeg(meters as number, transport)
-    ? `${d} · 걸어서 약 ${formatMinutes(min)}`
-    : `${d} · ${RIDE_LABEL[transport as Exclude<Transport, 'walk'>]}`;
+  if (isSamePlace(meters)) return '같은 곳';
+  if (!isWalkLeg(meters as number, transport)) return `${d} · ${RIDE_LABEL[transport as Exclude<Transport, 'walk'>]}`;
+  return min > MAX_WALK_MIN ? d : `${d} · 걸어서 약 ${formatMinutes(min)}`;
 }
 
 /** 화면 낭독: "앞 장소에서 직선 거리 520미터, 걸어서 약 10분" */
 export function legAccessibilityLabel(meters: number | null | undefined, transport: Transport): string | null {
   const label = legLabel(meters, transport);
   if (label === null) return null;
-  return `앞 장소에서 직선 거리 ${spokenDistance(meters)}, ${label.split(' · ')[1]}`;
+  if (isSamePlace(meters)) return '앞 장소와 같은 곳';
+  return [`앞 장소에서 직선 거리 ${spokenDistance(meters)}`, ...label.split(' · ').slice(1)].join(', ');
 }
 
-/** 코스 전체 요약: "총 1.8km · 걸어서 약 33분". 걷지 않는 구간이 있으면 거리만. 구간이 없으면 null */
+/** 코스 전체 요약: "총 1.8km · 걸어서 약 33분". 걷지 않거나 너무 먼 구간이 있으면 거리만. 구간이 없으면 null */
 export function courseTotalLabel(distancesM: ReadonlyArray<number | null>, transport: Transport): string | null {
   const legs = distancesM.filter((d): d is number => typeof d === 'number' && Number.isFinite(d) && d >= 0);
   if (legs.length === 0) return null;
+  if (legs.every(isSamePlace)) return '모두 같은 곳';
   const total = formatDistance(legs.reduce((s, d) => s + d, 0));
   if (total === null) return null;
-  if (!legs.every((d) => isWalkLeg(d, transport))) return `총 ${total}`;
-  const min = legs.reduce((s, d) => s + (walkMinutes(d) ?? 0), 0);
+  if (!legs.every((d) => isWalkLeg(d, transport) && (walkMinutes(d) ?? 0) <= MAX_WALK_MIN)) return `총 ${total}`;
+  const min = legs.reduce((s, d) => s + (isSamePlace(d) ? 0 : (walkMinutes(d) ?? 0)), 0);
   return `총 ${total} · 걸어서 약 ${formatMinutes(min)}`;
+}
+
+/** 코스 만들기 결과·공개 코스의 선과 숫자 안내. 지도가 없으면 선 이야기를 뺀다 */
+export function previewNotice(stopCount: number, hasMap: boolean): string | null {
+  if (stopCount < 2) return null;
+  return `${hasMap ? '선은 들르는 순서예요. ' : ''}거리는 직선 거리, 시간은 어림값이에요.`;
 }
 
 // ---- 길찾기 (카카오맵 링크, 무료) ----
@@ -366,6 +435,11 @@ export function settleSnap(visible: number, velocity: number, heights: Record<Sh
   return SHEET_SNAPS.reduce((best, s) => (Math.abs(heights[s] - visible) < Math.abs(heights[best] - visible) ? s : best), from);
 }
 const FLING_PT_PER_MS = 0.5;
+
+/** 끄는 중의 시트 위치 (full 에서 아래로 내려온 거리). 잡은 순간의 위치에서 움직여 스프링 도중에 잡아도 튀지 않는다 */
+export function dragOffset(grabbed: number, dy: number, heights: Record<SheetSnap, number>): number {
+  return clamp(grabbed + dy, 0, heights.full - heights.peek);
+}
 
 /** 낭독기·손잡이 탭으로 한 단계 올리고 내리기 */
 export function stepSnap(snap: SheetSnap, dir: 1 | -1): SheetSnap {

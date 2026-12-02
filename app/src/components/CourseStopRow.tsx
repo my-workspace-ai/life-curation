@@ -40,7 +40,7 @@ export function CourseStopRow({
       ) : null}
       <View style={styles.header}>
         <View style={[styles.badge, saved ? styles.badgeSaved : styles.badgeSuggested]}>
-          <Text style={[styles.badgeText, saved ? styles.badgeTextSaved : styles.badgeTextSuggested]}>{index}</Text>
+          <Text maxFontSizeMultiplier={courseMap.badgeMaxFontScale} style={[styles.badgeText, saved ? styles.badgeTextSaved : styles.badgeTextSuggested]}>{index}</Text>
         </View>
         <View style={styles.info}>
           <View style={styles.tags}>

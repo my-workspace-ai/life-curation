@@ -364,6 +364,10 @@ export const courseMap = {
   lineWidth: 3,
   lineCasingWidth: 6,
   lineDash: [8, 6],
+  /** 같은 자리에 겹친 핀을 벌리는 간격 (번호 핀 너비 + 틈) */
+  pinSpread: 32,
+  /** 핀·번호 배지·화살표 글자의 확대 상한 (크기가 정해진 동그라미라 더 커지면 잘린다) */
+  badgeMaxFontScale: 1.2,
   /** 방향 화살표 원 지름 */
   arrow: 20,
   /** 핀이 화면 가장자리·시트에 붙지 않게 두는 여백 */

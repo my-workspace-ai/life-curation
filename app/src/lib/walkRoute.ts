@@ -3,7 +3,7 @@
  * 경로는 Apple MapKit 데이터라 메모리에만 둔다. 기기 저장소·서버에 저장하거나 Apple 지도 밖에 그리지 않는다
  * (Apple Developer Program License Agreement Attachment 6, 2.4·2.5).
  */
-import { courseTotalLabel, formatMinutes, haversineMeters, isMappable, legLabel, legTransport, type CourseLeg, type LatLng, type MapStop } from './courseMap.ts';
+import { courseTotalLabel, formatMinutes, haversineMeters, isMappable, legLabel, legTransport, MAX_WALK_MIN, walkMinutes, type CourseLeg, type LatLng, type MapStop } from './courseMap.ts';
 import type { Transport } from './course.ts';
 import { formatDistance, spokenDistance } from './nearby.ts';
 
@@ -33,7 +33,7 @@ export interface RouteRequest {
   dest: LatLng;
 }
 
-/** 도보 경로를 부를 구간: 붙어 있는 두 칸에 좌표가 있고 걷는 구간일 때 */
+/** 도보 경로를 부를 구간: 붙어 있는 두 칸에 좌표가 있고 걷는 구간일 때 (걷는 시간을 적지 않을 만큼 멀면 뺀다) */
 export function routeRequests(stops: readonly MapStop[], transport: Transport): RouteRequest[] {
   const out: RouteRequest[] = [];
   for (let i = 1; i < stops.length; i++) {
@@ -43,7 +43,7 @@ export function routeRequests(stops: readonly MapStop[], transport: Transport): 
     const from = { latitude: a.lat, longitude: a.lng };
     const dest = { latitude: b.lat, longitude: b.lng };
     const straight = haversineMeters(from, dest);
-    if (straight < MIN_ROUTE_M || legTransport(straight, transport) !== 'walk') continue;
+    if (straight < MIN_ROUTE_M || legTransport(straight, transport) !== 'walk' || (walkMinutes(straight) ?? 0) > MAX_WALK_MIN) continue;
     out.push({ to: i, key: routeKey(from, dest), from, dest });
   }
   return out;
@@ -165,16 +165,18 @@ export function applyRoutes(legs: readonly CourseLeg[], routes: WalkRoutes): Dra
   });
 }
 
+const walkTime = (r: WalkRoute) => (r.minutes > MAX_WALK_MIN ? null : `걸어서 ${formatMinutes(r.minutes)}`);
+
 /** 칸 사이 안내. 경로가 있으면 "520m · 걸어서 8분", 없으면 직선 거리 어림 */
 export function legText(stopIndex: number, straightM: number | null, transport: Transport, routes: WalkRoutes): string | null {
   const r = routes.get(stopIndex);
-  return r ? `${formatDistance(r.distanceM)} · 걸어서 ${formatMinutes(r.minutes)}` : legLabel(straightM, transport);
+  return r ? [formatDistance(r.distanceM), walkTime(r)].filter(Boolean).join(' · ') : legLabel(straightM, transport);
 }
 
 /** 화면 낭독: "앞 장소에서 520미터, 걸어서 8분" (경로가 있을 때만, 없으면 null) */
 export function legRouteAccessibilityLabel(stopIndex: number, routes: WalkRoutes): string | null {
   const r = routes.get(stopIndex);
-  return r ? `앞 장소에서 ${spokenDistance(r.distanceM)}, 걸어서 ${formatMinutes(r.minutes)}` : null;
+  return r ? [`앞 장소에서 ${spokenDistance(r.distanceM)}`, walkTime(r)].filter(Boolean).join(', ') : null;
 }
 
 /** 전체 요약. 모든 구간의 경로를 받았을 때만 실제 값, 하나라도 없으면 어림값 (섞으면 무엇인지 알 수 없다) */
@@ -187,14 +189,16 @@ export function totalText(straightM: ReadonlyArray<number | null>, transport: Tr
       dist += r.distanceM;
       min += r.minutes;
     }
-    return `총 ${formatDistance(dist)} · 걸어서 ${formatMinutes(min)}`;
+    const timed = [...routes.values()].every((r) => walkTime(r) !== null);
+    return `총 ${formatDistance(dist)}${timed ? ` · 걸어서 ${formatMinutes(min)}` : ''}`;
   }
   return courseTotalLabel(straightM, transport);
 }
 
-/** 선과 숫자의 뜻. 실선(실제 길)·점선(순서)이 무엇인지 알린다. 구간이 없으면 null */
-export function routeNotice(stopCount: number, routeCount: number): string | null {
+/** 선과 숫자의 뜻. 실선(실제 길)·점선(순서)이 무엇인지 알린다. 지도가 없으면 거리·시간만, 구간이 없으면 null */
+export function routeNotice(stopCount: number, routeCount: number, hasMap = true): string | null {
   if (stopCount < 2) return null;
+  if (!hasMap) return '거리는 직선 거리, 시간은 어림값이니 실제 길은 길찾기로 확인해 주세요.';
   if (routeCount === 0) return '지도의 선은 들르는 순서예요. 거리는 직선 거리, 시간은 어림값이니 실제 길은 길찾기로 확인해 주세요.';
   if (routeCount >= stopCount - 1) return '실선은 Apple 지도의 도보 경로예요. 실제 시간은 걷는 속도에 따라 달라요.';
   return '실선은 Apple 지도의 도보 경로, 점선은 들르는 순서예요. "약"이 붙은 시간과 점선 구간의 거리는 직선 거리로 어림한 값이에요.';

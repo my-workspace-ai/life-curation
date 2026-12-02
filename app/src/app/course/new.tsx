@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { router, useFocusEffect } from 'expo-router';
-import { ActivityIndicator, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { Button } from '@/components/Button';
 import { ChoiceChips, type Choice } from '@/components/ChoiceChips';
@@ -28,7 +28,7 @@ import {
   type CourseSlot,
   type Transport,
 } from '@/lib/course';
-import { courseTotalLabel } from '@/lib/courseMap';
+import { courseMapVisible, courseTotalLabel, previewNotice } from '@/lib/courseMap';
 import { haptic } from '@/lib/haptics';
 import { selectPostsWithFallback, toSavedPosts, type SavedPost } from '@/lib/myPosts';
 import { describePlacesFailure, placesClient, withPlacesAuth } from '@/lib/placesClient';
@@ -197,6 +197,7 @@ function CourseForm({ posts }: { posts: SavedPost[] }) {
   };
 
   const total = plan ? courseTotalLabel(plan.stops.map((s) => s.leg_distance_m), plan.transport) : null;
+  const notice = plan ? previewNotice(plan.stops.length, courseMapVisible(Platform.OS, plan.stops)) : null;
 
   return (
     <ScrollView style={styles.flex} contentContainerStyle={styles.padded} keyboardShouldPersistTaps="handled">
@@ -276,7 +277,7 @@ function CourseForm({ posts }: { posts: SavedPost[] }) {
           {plan.taste.summary ? <Text style={styles.summary}>{plan.taste.summary}</Text> : null}
           {tasteNotice(plan.taste) ? <Text style={styles.hint}>{tasteNotice(plan.taste)}</Text> : null}
           <CourseMapPreview stops={plan.stops} />
-          {plan.stops.length > 1 ? <Text style={styles.meta}>선은 들르는 순서예요. 거리는 직선 거리, 시간은 어림값이에요.</Text> : null}
+          {notice ? <Text style={styles.meta}>{notice}</Text> : null}
           {plan.stops.map((s, i) => (
             <CourseStopRow key={`${s.slot}-${s.place_name}`} stop={s} index={i + 1} transport={plan.transport} />
           ))}
