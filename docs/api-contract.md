@@ -369,7 +369,7 @@
 - `rpc/friend_set_profile(p_nickname text, p_paused boolean) → void`: 친구에게 보이는 이름(한글·영문·숫자·가운데 공백 1~12자)과 잠시 숨기기. 숨기기를 끄면 다음 월요일부터 다시 보인다.
 - `rpc/friend_create_invite() → jsonb { id, code, expires_at }`: 코드 16자(80비트), 48시간, 한 번. 열린 초대 3개, 24시간에 10개, 친구 10명까지. 코드 원문은 이 응답에만 있다.
 - `rpc/friend_cancel_invite(p_id uuid) → void`: 초대한 사람의 취소·거절 또는 수락한 사람의 취소.
-- `rpc/friend_peek_invite(p_code text) → jsonb { nickname, expires_at }`, `rpc/friend_accept_invite(p_code text, p_nickname text) → jsonb { id, nickname, check_code }`: 수락만으로는 연결되지 않는다.
+- `rpc/friend_peek_invite(p_code text) → jsonb { nickname, expires_at }`, `rpc/friend_accept_invite(p_code text, p_nickname text) → jsonb { id, nickname, check_code }`: 수락만으로는 연결되지 않는다. 유효한 초대에서만 본인이 만든 초대는 `SELF_INVITE`, 이미 연결된 상대의 초대는 `ALREADY_FRIENDS`(둘 다 P0002)를 낸다. 만료·사용·차단·정지는 먼저 확인해 `NOT_FOUND`로 같으므로 두 오류로 상대의 차단이나 끊김을 알 수 없다.
 - `rpc/friend_confirm_invite(p_id uuid, p_check_code text) → jsonb { result: 'connected', pair_id } | { result: 'mismatch', attempts_left }`: 초대한 사람만, 수락 뒤 48시간 안에. 다섯 번 틀리면 초대가 끝난다. 연결만 확정한다. 앱은 이어서 `friend_overlaps`를 불러 첫 비교를 실행한다.
 - `rpc/friend_disconnect(p_pair_id uuid)`, `rpc/friend_block(p_pair_id uuid, p_invite_id uuid)`(둘 중 하나), `rpc/friend_unblock(p_id uuid)`: 알림 없음. 상대의 응답은 해제와 차단이 같다. `friend_disconnect`는 상대가 정지 중이거나 이미 끊긴 연결이어도 성공한다(남의 연결·없는 연결만 `NOT_FOUND`).
 - `rpc/friend_candidates() → jsonb [{ place_id, place_name, address, category, excluded, returns_at }]`: 비교에 쓰는 최근 내 장소(최근 2,000행 안에서 최대 1,000). `returns_at`은 다시 넣은 곳이 돌아오는 시각이며 계속 숨긴 곳은 null. `rpc/friend_set_place_excluded(p_place_id uuid, p_excluded boolean)`: 이름 키가 같고 300m 안인 내 저장까지 함께 뺀다. 좌표가 없거나 유효하지 않은 장소는 거리와 관계없이 이름 키가 같은 내 저장을 모두 뺀다. 빼기는 바로, 다시 넣기는 다음 월요일부터 반영한다.
@@ -382,11 +382,11 @@
 - `rpc/friend_saved_overlaps(p_post_id uuid) → jsonb { notices: [{ pair_id, nickname, post_id, places: [{ place_id, place_name }] }], pending }`: 저장한 지 3일 안인 내 장소를 친구와 비교하고 안내를 돌려준다. 장소는 모두 요청한 회원의 행이다. `p_post_id`가 있으면 그 게시물의 안내(다시 불러도 같다), null이면 아직 보지 않은 최근 7일의 안내다. 본 것으로 기록하지 않으므로 앱이 그린 뒤 `friend_ack_notices`를 부른다. 비교가 시간 안에 끝나지 않거나 하루 시도 상한(비교할 곳이 없던 호출은 세지 않는다)을 넘으면 이미 열린 안내만 돌려준다. `pending = true`면 방금 저장한 게시물의 분석 증거가 아직 없으니 잠시 뒤 다시 부른다. 상한 때문에 열지 않은 곳과 겹치지 않은 곳의 응답은 같다.
 - `rpc/friend_ack_notices(p_pair_ids uuid[], p_place_ids uuid[]) → void`: 안내를 본 것으로 기록한다. 같은 순서의 연결 id와 내 장소 id이며 1~100개다. 본인이 저장해 열린 안내만 바뀐다. 길이가 다르거나 비어 있으면 `BAD_REQUEST`.
 - `rpc/friend_set_alert(p_pair_id uuid, p_on boolean) → void`: 이 친구와의 안내와 저녁 알림을 켜고 끈다. 상대의 응답은 바뀌지 않는다.
-- `rpc/friend_register_push(p_token text, p_device_key text) → boolean`: Expo 푸시 토큰 등록. `p_device_key`는 앱이 만든 무작위 16진수 64자다. 이 회원에게 등록됐으면 true. 다른 회원의 토큰은 기기 키가 같을 때만 옮기고 다르면 아무것도 바꾸지 않고 false. 형식 오류는 `BAD_REQUEST`.
-- `rpc/friend_push_registered(p_device_key text) → boolean`: 이 기기가 지금 이 회원에게 등록돼 있는지.
+- `rpc/friend_register_push(p_token text, p_device_key text) → boolean`: Expo 푸시 토큰 등록. `p_device_key`는 앱이 만든 무작위 16진수 64자다. 이 회원에게 등록됐으면 true. 다른 회원의 토큰은 기기 키가 같을 때만 옮기고 다르면 아무것도 바꾸지 않고 false. 형식 오류는 `BAD_REQUEST`. 서버가 저녁 알림을 보낼 수 없으면(48시간 안에 `friend_alert_prepare`가 실행된 기록이 없거나, 48시간 안의 발송이 자격 증명 오류로 거절됐고 그 안에 전달한 알림이 없으면) 등록을 바꾸지 않고 false. `friend_unregister_push`는 이 조건과 관계없이 해제한다.
+- `rpc/friend_push_registered(p_device_key text) → boolean`: 이 기기가 지금 이 회원에게 등록돼 있는지. 서버가 저녁 알림을 보낼 수 없으면 등록이 남아 있어도 false.
 - `rpc/friend_unregister_push(p_device_key text) → void`: 기기 키가 같은 등록을 지운다. 로그인하지 않아도(`anon`) 부를 수 있다. 없거나 형식이 다르면 아무것도 하지 않는다.
 - 저녁 알림의 `data.url`은 `lifecuration://friends` 또는 `lifecuration://friends/{pair_id}`다.
-- 함수 `POST /functions/v1/friend-alerts`(헤더 `x-friend-alert-secret`): pg_cron 전용. 시크릿이 없거나 다르면 404, 실행하면 `200 { ok }`. `service_role`로 `friend_alert_prepare() → uuid | null`(비교할 다음 회원), `friend_alert_compare(p_user uuid) → boolean`, `friend_alert_finish(p_user uuid, p_ok boolean)`, `friend_alert_claim`, `friend_alert_result`, `friend_alert_tickets`만 부른다. 비교할 회원이나 다시 시도할 회원이 남았으면 `friend_alert_claim`은 저녁 시각부터 40분까지 새 알림을 돌려주지 않는다. 알림의 수는 3곳까지 적는다.
+- 함수 `POST /functions/v1/friend-alerts`(헤더 `x-friend-alert-secret`): pg_cron 전용. 시크릿이 없거나 다르면 404, 실행하면 `200 { ok }`. `service_role`로 `friend_alert_prepare() → uuid | null`(비교할 다음 회원), `friend_alert_compare(p_user uuid) → boolean`, `friend_alert_finish(p_user uuid, p_ok boolean)`, `friend_alert_claim`, `friend_alert_result`, `friend_alert_tickets`만 부른다. 비교할 회원이나 다시 시도할 회원이 남았으면 `friend_alert_claim`은 저녁 시각부터 40분까지 새 알림을 돌려주지 않는다. 알림의 수는 3곳까지 적는다. `friend_alert_prepare`는 비교할 회원이 없거나 저녁이 아니어도 실행 시각을 기록한다. `friend_alert_result`의 각 항목은 선택 필드 `reason: "credentials"`를 받으며, APNs 키나 Expo 액세스 토큰 문제로 거절된 발송에 적는다.
 - 앱은 이 RPC가 없는 서버(`PGRST202`)에서 안내와 저녁 알림 설정만 동작하지 않는다.
 
 ## 알려진 한계 (2026-12-01)

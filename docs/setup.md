@@ -258,7 +258,9 @@ curl -s -X POST https://txxxapjwlakspgzydgtl.supabase.co/functions/v1/polls -H '
 5. **확인**: 19시 이후 `select status_code, error_msg from net._http_response order by created desc limit 5;`가 200이고 함수 로그에 `[friend-alerts] prepared=… sent=…`가 있는지 본다. 404면 시크릿이 다르거나 등록되지 않았다.
 6. **멈추기**: `select cron.unschedule('friend-alerts');` 또는 `supabase secrets unset FRIEND_ALERT_SECRET`.
 
-APNs 키나 시크릿을 등록하기 전에도 앱과 서버는 동작한다. 저녁 알림을 켜면 앱이 Expo 푸시 토큰을 받아 서버에 등록하고(마이그레이션 전이면 "지금은 켤 수 없어요" 안내), cron이 없으면 발송하지 않는다. cron만 있고 APNs 키가 없으면 Expo가 발송을 거절해 `failed`로 기록된다. 이때도 앱의 스위치는 켜짐으로 보이므로 키와 cron을 등록한 뒤 테스터에게 알림을 켜도록 안내한다.
+APNs 키나 시크릿을 등록하기 전에도 앱과 서버는 동작한다. 다만 저녁 알림 스위치는 cron이 함수를 한 번 실행한 뒤에 켤 수 있다. 첫 실행은 등록한 기기가 없어도 기록되므로 cron을 등록하고 다음 실행(매일 19:00~20:40, 20분 간격)을 기다리거나 함수를 한 번 직접 호출한다. 마지막 실행에서 48시간이 지나면 스위치가 꺼진 것으로 보이고, 작업이 다시 돌면 다시 등록하지 않아도 켜진다.
+
+APNs 키가 없으면 Expo가 발송을 거절한다. 거절이 기록되면 48시간 동안 스위치를 켤 수 없고, 그 안에 전달한 알림이 있으면 막지 않는다. 키를 고친 뒤 바로 켜려면 SQL Editor에서 `update public.friend_alert_health set rejected_at = null;`을 실행한다.
 
 자격은 `npx expo config --type introspect`와 `npx expo prebuild -p ios` 결과로 확인했다(2026-12-03). 메인 앱 entitlements에 `aps-environment`(`development`)와 App Group이 함께 들어가고 공유 확장에는 App Group만 있다. 값은 EAS의 App Store 서명에서 `production`으로 바뀌어야 하므로 빌드 8을 받은 뒤 TestFlight 기기에서 5번으로 확인한다.
 
