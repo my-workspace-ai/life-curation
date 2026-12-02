@@ -2,6 +2,10 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react
 import { ActivityIndicator, Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { Message } from '@/components/Message';
+import { FailuresTab } from '@/components/admin/FailuresTab';
+import { LimitWarningBanner } from '@/components/admin/LimitWarningBanner';
+import { LimitsTab } from '@/components/admin/LimitsTab';
+import { MetricsTab } from '@/components/admin/MetricsTab';
 import { useSession } from '@/lib/auth';
 import {
   USAGE_DAYS,
@@ -37,16 +41,22 @@ import {
 import { fontSize, fontWeight, lineHeight, radius, spacing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
-type Tab = 'users' | 'usage' | 'money' | 'reports';
+type Tab = 'metrics' | 'users' | 'usage' | 'money' | 'limits' | 'failures' | 'reports';
 const TABS: { id: Tab; label: string }[] = [
+  { id: 'metrics', label: '지표' },
   { id: 'users', label: '회원' },
   { id: 'usage', label: '사용' },
   { id: 'money', label: '비용·수입' },
+  { id: 'limits', label: '한도' },
+  { id: 'failures', label: '실패' },
   { id: 'reports', label: '신고' },
 ];
+/** 자기 데이터를 따로 불러오는 탭 (components/admin/). 나머지 탭은 loadAdminDashboard 결과를 사용한다 */
+const SELF_LOADING_TABS: ReadonlySet<Tab> = new Set<Tab>(['metrics', 'limits', 'failures', 'reports']);
 
 /**
- * 관리자 화면 (최고 관리자만): 회원 목록 / 사용 현황 / 비용 추정·수입 시뮬레이션 / 공개 코스 신고(숨기기·복구).
+ * 관리자 화면 (최고 관리자만): 핵심 지표 / 회원 목록 / 사용 현황 / 비용 추정·수입 시뮬레이션 / 한도 설정 / 분석 실패 / 공개 코스 신고.
+ * 지표·한도·실패 탭과 상단 한도 경고는 components/admin/ 에 있다 (docs/product/admin.md).
  * 데이터는 security definer RPC(admin_*)로만 읽고, DB가 매 호출마다 역할을 검사한다 (lib/admin.ts).
  */
 export default function AdminPage() {
@@ -75,7 +85,10 @@ export default function AdminPage() {
 function Dashboard({ myUserId }: { myUserId: string | null }) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const [tab, setTab] = useState<Tab>('users');
+  const [tab, setTab] = useState<Tab>('metrics');
+  // 당겨서 새로 고침·한도 변경 때 자체 로딩 탭과 경고 배너를 다시 읽게 한다
+  const [refreshKey, setRefreshKey] = useState(0);
+  const bumpRefresh = useCallback(() => setRefreshKey((k) => k + 1), []);
   const [data, setData] = useState<AdminDashboard | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -108,6 +121,7 @@ function Dashboard({ myUserId }: { myUserId: string | null }) {
 
   const onRefresh = async () => {
     setRefreshing(true);
+    bumpRefresh();
     await load();
     setRefreshing(false);
   };
@@ -118,6 +132,7 @@ function Dashboard({ myUserId }: { myUserId: string | null }) {
       contentContainerStyle={styles.content}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.accent} colors={[colors.accent]} />}
     >
+      <LimitWarningBanner refreshKey={refreshKey} onPress={() => setTab('limits')} />
       <View style={styles.segment} accessibilityRole="tablist">
         {TABS.map((t) => {
           const on = t.id === tab;
@@ -137,11 +152,17 @@ function Dashboard({ myUserId }: { myUserId: string | null }) {
 
       {tab === 'reports' ? (
         <ReportsTab reports={reports} error={reportsError} onChanged={loadReports} />
+      ) : tab === 'metrics' ? (
+        <MetricsTab refreshKey={refreshKey} />
+      ) : tab === 'limits' ? (
+        <LimitsTab refreshKey={refreshKey} hikerCallsAllTime={data?.month?.hikerapiCallsAllTime ?? null} onChanged={bumpRefresh} />
+      ) : tab === 'failures' ? (
+        <FailuresTab refreshKey={refreshKey} />
       ) : error ? (
         <Message tone="error" title="관리자 데이터를 불러오지 못했어요" body={error} />
       ) : null}
 
-      {tab === 'reports' ? null : data === null ? (
+      {SELF_LOADING_TABS.has(tab) ? null : data === null ? (
         error ? null : (
           <View style={styles.centerBlock}>
             <ActivityIndicator color={colors.accent} accessibilityLabel="불러오는 중" />
@@ -515,7 +536,7 @@ const makeStyles = (c: Colors) =>
     centerFill: { alignItems: 'center', justifyContent: 'center' },
     centerBlock: { alignItems: 'center', paddingVertical: spacing.xxl },
     content: { padding: spacing.xl, gap: spacing.lg },
-    segment: { flexDirection: 'row', gap: spacing.sm },
+    segment: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
     segmentItem: { paddingVertical: spacing.sm, paddingHorizontal: spacing.lg, borderRadius: radius.pill, backgroundColor: c.surfaceMuted },
     segmentItemOn: { backgroundColor: c.accent },
     segmentText: { fontSize: fontSize.body, color: c.textSecondary, fontWeight: fontWeight.medium },

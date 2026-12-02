@@ -7,6 +7,7 @@ import { Platform } from 'react-native';
 
 import shareConstants from '../../plugins/share-extension/constants.json';
 import { loadForgottenReminders } from './forgottenReminder';
+import { logReminderShown } from './reminderEvents';
 import { markReminderShown } from './reminderLogStorage';
 import { sharedKeychain } from './sharedKeychain';
 import { buildShareReminderStore, consumedReminders, parseShareReminderStore, serializeShareReminderStore, SHARE_REMINDER_MAX } from './shareReminder';
@@ -34,7 +35,11 @@ export async function absorbShareReminderUsage(): Promise<void> {
     const userId = await currentUserId();
     if (!userId) return;
     const store = parseShareReminderStore(await sharedKeychain.getItem(KEY));
-    for (const { placeId, at } of consumedReminders(store, userId)) await markReminderShown(placeId, at);
+    for (const { placeId, at } of consumedReminders(store, userId)) {
+      await markReminderShown(placeId, at);
+      // 관리자 지표용 서버 기록 (알림을 보낸 시각 기준, 같은 날 같은 장소는 한 번). 기다리지 않는다
+      void logReminderShown(placeId, 'notification', at);
+    }
   } catch (e) {
     console.log(`[share-reminder] absorb error=${String(e)}`);
   }

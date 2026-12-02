@@ -1,6 +1,7 @@
 // Supabase Edge Function 진입점 (Deno). 로직은 handler.ts에 있고, 여기선 환경변수만 읽어 주입한다.
 import { handlePlaces } from "./handler.ts";
 import { createPostgrestStore } from "../_shared/store.ts";
+import { settingsFromStore } from "../_shared/settings.ts";
 
 const fetchFn = (input: string, init?: RequestInit) => fetch(input, init);
 
@@ -11,6 +12,7 @@ const store = createPostgrestStore({
   fetch: fetchFn,
 });
 if (!store) console.log("[places] store=off (SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY 없음) → 검색 호출 한도 꺼짐");
+const settings = settingsFromStore(store, (line) => console.log(line));
 const kakaoRestApiKey = Deno.env.get("KAKAO_REST_API_KEY") || undefined;
 if (!kakaoRestApiKey) console.log("[places] warn=KAKAO_REST_API_KEY 없음 → search는 CONFIG_MISSING, nearby는 추천 없이 응답");
 
@@ -22,5 +24,7 @@ Deno.serve((req: Request) =>
     kakaoRestApiKey,
     anthropicApiKey: Deno.env.get("ANTHROPIC_API_KEY") || undefined,
     store,
+    // 관리자 화면에서 바꾼 한도 (app_settings). 60초 캐시, 못 읽으면 코드 기본값
+    settings,
   })
 );

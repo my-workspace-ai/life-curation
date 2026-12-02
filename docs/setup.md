@@ -165,13 +165,14 @@ npx expo run:ios --device <UDID> --configuration Release
 - VIP: 최고 관리자는 앱 관리자 화면 "회원" 탭에서 회원을 눌러 VIP를 지정하거나 해제한다(`admin_set_user_role`, 마이그레이션 `20261202100000_admin_vip_role.sql`). VIP는 가격 정책이 도입되면 최고 등급 플랜을 결제 없이 쓴다. 지금은 `my_plan()`이 VIP·최고 관리자에게 `premium`을 돌려주는 것까지만 한다. 앱에서는 일반 ↔ VIP만 바꿀 수 있고 본인과 최고 관리자의 역할은 바꿀 수 없다.
 - 사용 현황·비용은 `analyze_events` 기록으로 계산한다. 기록은 이 마이그레이션과 함수를 배포한 뒤부터 쌓인다. URL·캡션·IP는 저장하지 않고 180일 뒤 지운다.
 - 비용 단가(환율 ₩1,400, Haiku 5.5 입력 $0.10·출력 $0.50 / 100만 토큰, HikerAPI 무료 100회)는 `app/src/lib/adminCost.ts`의 `COST_RATES`에 있다. HikerAPI 호출당 단가를 정하면 `hikerapiUsdPerCall`에 넣고 앱을 다시 빌드한다. 정하기 전에는 비용이 "₩—"로 나온다.
+- 지표·한도·실패 탭(마이그레이션 `20261202180000_admin_insights.sql`, 함수 `admin`): `supabase db push --linked` → `analyze`·`places`·`admin` 함수 배포(병합 시 CI 자동) → 앱 새 빌드 순서로 반영한다. 새 secret은 없다(`admin`은 analyze와 같은 `HIKERAPI_KEY`를 사용한다). 한도는 관리자 화면 "한도" 탭에서 바꾸고, 바꾼 값은 1분 안에 함수에 적용된다. 지표 정의와 판단 근거는 `docs/product/admin.md`에 있다.
 
 ## 7. (선택) `redesign/expo-supabase`에 병합되면 자동 배포
 GitHub 저장소 → Settings → Secrets and variables → Actions 에 추가:
 - `SUPABASE_ACCESS_TOKEN`: Supabase 대시보드 → Account → Access Tokens에서 발급
 - `SUPABASE_PROJECT_REF`: 1단계 프로젝트의 ref
 
-추가하면 `.github/workflows/ci.yml`이 **`redesign/expo-supabase`** push(병합) 때 테스트 통과 후 `analyze`를 자동 배포한다. 없으면 테스트만 돈다.
+추가하면 `.github/workflows/ci.yml`이 **`redesign/expo-supabase`** push(병합) 때 테스트 통과 후 `analyze`·`places`·`admin`을 자동 배포한다. 없으면 테스트만 돈다.
 - `main`은 재설계 이전 구버전이라 배포하지 않는다.
 - DB 마이그레이션이 들어간 변경은 **병합 전에** 마이그레이션을 먼저 적용한다(`supabase db push`). 함수가 먼저 배포돼도 분석은 되지만, 테이블이 생길 때까지 캐시·호출 제한·저장이 조용히 꺼진다(로그 `cache=error`·`quota=error`·`save_error=`).
 - 수동 배포: GitHub → Actions → ci → Run workflow → 브랜치 `redesign/expo-supabase` 선택.
