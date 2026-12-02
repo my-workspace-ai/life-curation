@@ -1,10 +1,12 @@
 import { useCallback, useState } from 'react';
 import { router, useFocusEffect } from 'expo-router';
-import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { Button } from '@/components/Button';
 import { KakaoLoginButton } from '@/components/KakaoLoginButton';
 import { Message } from '@/components/Message';
+import { Appear } from '@/components/Motion';
+import { PressableScale } from '@/components/PressableScale';
 import { signInWithKakao, useSession } from '@/lib/auth';
 import {
   classifyCourseError,
@@ -122,7 +124,7 @@ function CourseList() {
     <ScrollView
       style={styles.flex}
       contentContainerStyle={styles.padded}
-      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.accent} />}
+      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.accent} colors={[colors.accent]} />}
     >
       <View style={styles.card}>
         <Text style={styles.title} accessibilityRole="header">
@@ -154,14 +156,14 @@ function CourseList() {
 function Section({ title, courses, past = false }: { title: string; courses: SavedCourse[]; past?: boolean }) {
   const styles = useThemedStyles(makeStyles);
   return (
-    <View style={styles.section}>
+    <Appear style={styles.section}>
       <Text style={styles.sectionTitle} accessibilityRole="header">
         {title}
       </Text>
       {courses.map((c) => (
         <CourseRow key={c.id} course={c} past={past} />
       ))}
-    </View>
+    </Appear>
   );
 }
 
@@ -175,12 +177,13 @@ function CourseRow({ course, past }: { course: SavedCourse; past: boolean }) {
     .filter(Boolean)
     .join(' · ');
   return (
-    <Pressable
+    <PressableScale
+      feedback="card"
       accessibilityRole="button"
       accessibilityLabel={`${course.title}, ${meta}${past ? `, 후기 ${progress.done}/${progress.total}` : ''}`}
       accessibilityHint="코스를 열어 장소와 후기를 봐요"
       onPress={() => router.push(`/course/${course.id}`)}
-      style={({ pressed }) => [styles.card, pressed && styles.pressed]}
+      style={styles.card}
     >
       <View style={styles.rowHeader}>
         <Text style={styles.rowTitle}>{course.title}</Text>
@@ -196,7 +199,7 @@ function CourseRow({ course, past }: { course: SavedCourse; past: boolean }) {
           {progress.done === progress.total ? '후기를 모두 남겼어요' : `후기 ${progress.done}/${progress.total} · 다녀온 곳에 후기를 남겨 보세요`}
         </Text>
       ) : null}
-    </Pressable>
+    </PressableScale>
   );
 }
 
@@ -213,7 +216,6 @@ const makeStyles = (c: Colors) =>
       padding: spacing.xl,
       gap: spacing.md,
     },
-    pressed: { opacity: 0.6 },
     title: { fontSize: fontSize.title, lineHeight: lineHeight.title, fontWeight: fontWeight.bold, color: c.textPrimary },
     muted: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textSecondary },
     section: { gap: spacing.md },

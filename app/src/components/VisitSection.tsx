@@ -1,10 +1,12 @@
 import { useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
+import { ActivityIndicator, StyleSheet, Text, TextInput, View } from 'react-native';
+import Animated from 'react-native-reanimated';
 
+import { fadeEntering, fadeExiting, noticeEntering } from '@/components/Motion';
+import { PressableScale } from '@/components/PressableScale';
 import type { SavedPlace } from '@/lib/myPosts';
 import { checkVisitNote, codePointLength, formatVisitedLabel, isVisited, VISIT_NOTE_MAX } from '@/lib/placeVisit';
-import { fontSize, fontWeight, lineHeight, motion, radius, size, spacing, visitNoteInput, type Colors } from '@/theme/tokens';
+import { fontSize, fontWeight, lineHeight, radius, size, spacing, visitNoteInput, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
 export type VisitComposer = { error: string | null; saving: boolean };
@@ -46,7 +48,9 @@ export function VisitSection({
   return (
     <View style={styles.section}>
       <View style={styles.row}>
-        <Pressable
+        <PressableScale
+          feedback="chip"
+          haptic={null}
           accessibilityRole="switch"
           accessibilityLabel={`${name} 가 봤어요`}
           accessibilityState={{ checked: visited, busy, disabled: busy }}
@@ -55,14 +59,15 @@ export function VisitSection({
           onPress={onToggle}
           disabled={busy}
           hitSlop={spacing.xs}
-          style={({ pressed }) => [styles.toggle, visited ? styles.toggleOn : styles.toggleOff, pressed && styles.pressed]}
+          style={[styles.toggle, visited ? styles.toggleOn : styles.toggleOff]}
         >
           <Text style={visited ? styles.toggleTextOn : styles.toggleTextOff}>{visited ? `✓ ${label}` : label}</Text>
-        </Pressable>
+        </PressableScale>
         {busy ? <ActivityIndicator size="small" color={colors.textTertiary} accessibilityLabel="기록하는 중" /> : null}
         {visited && !composer && !busy ? (
           place.visitNote ? null : (
-            <Pressable
+            <PressableScale
+              feedback="link"
               accessibilityRole="button"
               accessibilityLabel={`${name} 한 줄 기록 남기기`}
               onPress={onOpenComposer}
@@ -70,21 +75,22 @@ export function VisitSection({
               style={styles.textButton}
             >
               <Text style={styles.link}>한 줄 남기기</Text>
-            </Pressable>
+            </PressableScale>
           )
         ) : null}
       </View>
 
       {visited && place.visitNote && !composer ? (
-        <Pressable
+        <PressableScale
+          feedback="card"
           accessibilityRole="button"
           accessibilityLabel={`한 줄 기록: ${place.visitNote}`}
           accessibilityHint="눌러서 고쳐요"
           onPress={onOpenComposer}
-          style={({ pressed }) => [styles.note, pressed && styles.pressed]}
+          style={styles.note}
         >
           <Text style={styles.noteText}>{place.visitNote}</Text>
-        </Pressable>
+        </PressableScale>
       ) : null}
 
       {composer && visited ? (
@@ -98,14 +104,14 @@ export function VisitSection({
       ) : null}
 
       {notice ? (
-        <Animated.View entering={FadeIn.duration(motion.exitMs)} exiting={FadeOut.duration(motion.exitMs)} style={styles.notice} accessibilityRole="alert">
+        <Animated.View entering={noticeEntering} exiting={fadeExiting} style={styles.notice} accessibilityRole="alert">
           <View style={styles.noticeBody}>
             <Text style={styles.noticeTitle}>{notice.title}</Text>
             <Text style={styles.noticeMessage}>{notice.message}</Text>
           </View>
-          <Pressable accessibilityRole="button" accessibilityLabel="안내 닫기" onPress={onDismissNotice} hitSlop={spacing.sm} style={styles.textButton}>
+          <PressableScale feedback="link" accessibilityRole="button" accessibilityLabel="안내 닫기" onPress={onDismissNotice} hitSlop={spacing.sm} style={styles.textButton}>
             <Text style={styles.closeText}>닫기</Text>
-          </Pressable>
+          </PressableScale>
         </Animated.View>
       ) : null}
     </View>
@@ -132,7 +138,7 @@ function NoteComposer({
   const error = check.ok ? composer.error : check.message;
 
   return (
-    <Animated.View entering={FadeIn.duration(motion.enterMs)} style={styles.composer}>
+    <Animated.View entering={fadeEntering} style={styles.composer}>
       <Text style={styles.prompt}>어땠는지 한 줄 남겨 둘까요?</Text>
       <TextInput
         value={text}
@@ -153,10 +159,11 @@ function NoteComposer({
           {error ?? `${count}/${VISIT_NOTE_MAX}`}
         </Text>
         <View style={styles.composerButtons}>
-          <Pressable accessibilityRole="button" onPress={onSkip} hitSlop={spacing.sm} style={styles.textButton} disabled={composer.saving}>
+          <PressableScale feedback="link" accessibilityRole="button" onPress={onSkip} hitSlop={spacing.sm} style={styles.textButton} disabled={composer.saving}>
             <Text style={styles.skipText}>건너뛰기</Text>
-          </Pressable>
-          <Pressable
+          </PressableScale>
+          <PressableScale
+            feedback="link"
             accessibilityRole="button"
             accessibilityState={{ disabled: !check.ok || composer.saving, busy: composer.saving }}
             onPress={() => onSubmit(text)}
@@ -169,7 +176,7 @@ function NoteComposer({
             ) : (
               <Text style={check.ok ? styles.link : styles.disabledText}>남기기</Text>
             )}
-          </Pressable>
+          </PressableScale>
         </View>
       </View>
     </Animated.View>
@@ -190,7 +197,6 @@ const makeStyles = (c: Colors) =>
     toggleOn: { backgroundColor: c.accentMuted },
     toggleTextOff: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.textSecondary },
     toggleTextOn: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.accentOnMuted },
-    pressed: { opacity: 0.6 },
     textButton: { paddingVertical: spacing.sm, paddingHorizontal: spacing.sm, minHeight: size.minTouch, justifyContent: 'center' },
     link: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.accentText },
     disabledText: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.textTertiary },

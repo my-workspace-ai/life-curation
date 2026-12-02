@@ -1,13 +1,14 @@
 import { useState, type ReactNode } from 'react';
 import { router } from 'expo-router';
 import Constants from 'expo-constants';
-import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { BackgroundShareCard } from '@/components/BackgroundShareCard';
 import { Button } from '@/components/Button';
 import { FasterSaveGuide } from '@/components/FasterSaveGuide';
 import { KakaoLoginButton } from '@/components/KakaoLoginButton';
 import { Message } from '@/components/Message';
+import { PressableScale } from '@/components/PressableScale';
 import { useIsSuperAdmin } from '@/lib/admin';
 import { displayNameOf, signInWithKakao, signOut, useSession } from '@/lib/auth';
 import { COLOR_SCHEME_OPTIONS, type ColorSchemePreference } from '@/lib/colorSchemePreference';
@@ -44,18 +45,19 @@ export default function SettingsScreen() {
       </Section>
       <SchemeSection />
       <Section title="도움말">
-        <Pressable
+        <PressableScale
+          feedback="row"
           accessibilityRole="button"
           accessibilityLabel="처음 안내 다시 보기"
           accessibilityHint="공유로 장소를 저장하는 방법을 다시 보여 줘요"
           onPress={() => router.push('/onboarding')}
-          style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+          style={styles.row}
         >
           <Text style={styles.rowLabel}>처음 안내 다시 보기</Text>
           <Text style={styles.chevron} importantForAccessibility="no" accessibilityElementsHidden>
             ›
           </Text>
-        </Pressable>
+        </PressableScale>
       </Section>
       {version ? (
         <Section title="앱 정보">
@@ -135,17 +137,18 @@ function AccountSection() {
       {error ? <Message tone="error" title="로그인하지 못했어요" body={error} /> : null}
       {session && isAdmin === true ? (
         <Section title="관리">
-          <Pressable
+          <PressableScale
+            feedback="row"
             accessibilityRole="button"
             accessibilityLabel="관리자 화면 열기"
             onPress={() => router.push('/admin')}
-            style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+            style={styles.row}
           >
             <Text style={styles.rowLabel}>관리자 화면</Text>
             <Text style={styles.chevron} importantForAccessibility="no" accessibilityElementsHidden>
               ›
             </Text>
-          </Pressable>
+          </PressableScale>
         </Section>
       ) : null}
     </>
@@ -161,16 +164,17 @@ function SchemeSection() {
         {COLOR_SCHEME_OPTIONS.map((o) => {
           const active = o.value === pref;
           return (
-            <Pressable
+            <PressableScale
+              feedback="chip"
               key={o.value}
               accessibilityRole="radio"
               accessibilityState={{ checked: active }}
               accessibilityLabel={SCHEME_A11Y_LABEL[o.value]}
               onPress={() => void setColorSchemePreference(o.value)}
-              style={({ pressed }) => [styles.segmentItem, active && styles.segmentItemActive, pressed && styles.pressed]}
+              style={[styles.segmentItem, active && styles.segmentItemActive]}
             >
               <Text style={[styles.segmentText, active && styles.segmentTextActive]}>{o.label}</Text>
-            </Pressable>
+            </PressableScale>
           );
         })}
       </View>
@@ -212,7 +216,6 @@ const makeStyles = (c: Colors) =>
     rowLabel: { fontSize: fontSize.body, fontWeight: fontWeight.medium, color: c.textPrimary },
     rowValue: { fontSize: fontSize.body, color: c.textSecondary },
     chevron: { fontSize: fontSize.bodyLarge, color: c.textTertiary },
-    pressed: { opacity: 0.6 },
     divider: { height: StyleSheet.hairlineWidth, backgroundColor: c.border },
     segment: {
       flexDirection: 'row',

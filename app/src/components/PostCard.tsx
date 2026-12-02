@@ -1,8 +1,9 @@
-import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Linking, StyleSheet, Text, View } from 'react-native';
 
 import { Button } from '@/components/Button';
 import type { PlaceBadgeInput } from '@/components/PlaceCard';
 import { PlaceGroup, type PlaceGroupCollapse } from '@/components/PlaceGroup';
+import { PressableScale } from '@/components/PressableScale';
 import { Thumbnail } from '@/components/Thumbnail';
 import { PLATFORM_LABEL } from '@/lib/analyzeClient';
 import { formatSavedDate, type SavedPlace, type SavedPost } from '@/lib/myPosts';
@@ -46,12 +47,13 @@ export function PostCard({
 
   return (
     <View style={styles.card}>
-      <Pressable
+      <PressableScale
+        feedback="row"
         accessibilityRole="button"
         accessibilityLabel={`${title}, ${meta}, ${summary}`}
         accessibilityHint="게시물을 열어 장소를 수정하거나 추가하고, 가 봤어요를 남겨요"
         onPress={onOpen}
-        style={({ pressed }) => [styles.header, pressed && styles.pressed]}
+        style={styles.header}
       >
         <Thumbnail uri={post.thumbnailUrl} label={`${platformLabel} 게시물 썸네일`} small />
         <View style={styles.headerText}>
@@ -68,7 +70,7 @@ export function PostCard({
         <Text style={styles.chevron} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
           ›
         </Text>
-      </Pressable>
+      </PressableScale>
 
       {post.places.length === 0 ? (
         <View style={styles.emptyPlaces}>
@@ -81,25 +83,27 @@ export function PostCard({
 
       <View style={styles.footer}>
         {post.sourceUrl ? (
-          <Pressable
+          <PressableScale
+            feedback="link"
             accessibilityRole="link"
             accessibilityLabel={`${platformLabel} 원본 영상 열기`}
             onPress={openSource}
             hitSlop={spacing.xs}
-            style={({ pressed }) => [styles.textButton, pressed && styles.pressed]}
+            style={styles.textButton}
           >
             <Text style={styles.sourceText}>원본 영상</Text>
-          </Pressable>
+          </PressableScale>
         ) : null}
-        <Pressable
+        <PressableScale
+          feedback="link"
           accessibilityRole="button"
           accessibilityLabel={`${title} 게시물 삭제`}
           onPress={onDelete}
           hitSlop={spacing.xs}
-          style={({ pressed }) => [styles.textButton, pressed && styles.pressed]}
+          style={styles.textButton}
         >
           <Text style={styles.deleteText}>삭제</Text>
-        </Pressable>
+        </PressableScale>
       </View>
     </View>
   );
@@ -118,7 +122,6 @@ const makeStyles = (c: Colors) =>
       gap: spacing.md,
     },
     header: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
-    pressed: { opacity: 0.6 },
     headerText: { flex: 1, gap: spacing.xs },
     meta: { fontSize: fontSize.caption, color: c.textTertiary },
     title: { fontSize: fontSize.bodyLarge, lineHeight: lineHeight.body, fontWeight: fontWeight.bold, color: c.textPrimary },

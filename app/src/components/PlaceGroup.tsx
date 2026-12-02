@@ -1,12 +1,13 @@
 import { Fragment, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
-import Animated, { FadeIn, FadeOut, LayoutAnimationConfig, type EntryExitAnimationFunction } from 'react-native-reanimated';
+import { StyleSheet, Text, View } from 'react-native';
+import Animated, { LayoutAnimationConfig, type EntryExitAnimationFunction } from 'react-native-reanimated';
 
-import { cardLayout } from '@/components/Motion';
+import { cardLayout, fadeEntering, fadeExiting } from '@/components/Motion';
 import { PlaceRow, type PlaceBadgeInput } from '@/components/PlaceCard';
+import { PressableScale } from '@/components/PressableScale';
 import type { Place } from '@/lib/analyzeClient';
 import { previewPlaces } from '@/lib/placeList';
-import { fontSize, fontWeight, motion, radius, size, spacing, type Colors } from '@/theme/tokens';
+import { fontSize, fontWeight, radius, size, spacing, type Colors } from '@/theme/tokens';
 import { useThemedStyles } from '@/theme/useTheme';
 
 /** 접힘 설정. 없으면 장소를 모두 보인다 (결과 화면) */
@@ -66,7 +67,7 @@ export function PlaceGroup<P extends Place>({
     return (
       <Fragment key={key}>
         {n > 0 ? <View style={styles.separator} /> : null}
-        <Animated.View entering={itemEntering ? itemEntering(i) : FadeIn.duration(motion.enterMs)} exiting={FadeOut.duration(motion.exitMs)}>
+        <Animated.View entering={itemEntering ? itemEntering(i) : fadeEntering} exiting={fadeExiting}>
           <PlaceRow
             place={place}
             index={numbered ? i + 1 : null}
@@ -85,15 +86,16 @@ export function PlaceGroup<P extends Place>({
       {showToggle && collapse ? (
         <>
           <View style={styles.separator} />
-          <Pressable
+          <PressableScale
+            feedback="link"
             accessibilityRole="button"
             accessibilityState={{ expanded: collapse.expanded }}
             accessibilityLabel={collapse.expanded ? '장소 목록 접기' : `나머지 장소 ${preview.hidden}곳 더 보기`}
             onPress={collapse.onToggle}
-            style={({ pressed }) => [styles.more, pressed && styles.pressed]}
+            style={styles.more}
           >
             <Text style={styles.moreText}>{collapse.expanded ? '접기' : `외 ${preview.hidden}곳 더 보기`}</Text>
-          </Pressable>
+          </PressableScale>
         </>
       ) : null}
     </Animated.View>
@@ -116,5 +118,4 @@ const makeStyles = (c: Colors) =>
     separator: { height: StyleSheet.hairlineWidth, backgroundColor: c.border, marginLeft: NAME_INSET },
     more: { minHeight: size.minTouch, justifyContent: 'center', paddingLeft: NAME_INSET, paddingRight: spacing.md },
     moreText: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.accentText },
-    pressed: { opacity: 0.6 },
   });

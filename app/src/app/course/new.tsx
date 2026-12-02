@@ -27,6 +27,7 @@ import {
   type CourseSlot,
   type Transport,
 } from '@/lib/course';
+import { haptic } from '@/lib/haptics';
 import { selectPostsWithFallback, toSavedPosts, type SavedPost } from '@/lib/myPosts';
 import { formatDistance } from '@/lib/nearby';
 import { describePlacesFailure, placesClient, withPlacesAuth } from '@/lib/placesClient';
@@ -186,9 +187,11 @@ function CourseForm({ posts }: { posts: SavedPost[] }) {
     setSaving(false);
     if (error || typeof data !== 'string') {
       console.log(`[course] save error=${error?.message ?? 'no id'}`);
+      haptic('error');
       setSaveError(describeCourseError(classifyCourseError(error)));
       return;
     }
+    haptic('success');
     router.replace(`/course/${data}`);
   };
 

@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 
+import { PressableScale } from '@/components/PressableScale';
 import { fontSize, fontWeight, lineHeight, size, spacing, type Colors } from '@/theme/tokens';
 import { useThemedStyles } from '@/theme/useTheme';
 
@@ -11,7 +12,8 @@ export function Caption({ text }: { text: string }) {
   if (!text) return null;
   return (
     <View style={styles.field}>
-      <Pressable
+      <PressableScale
+        feedback="link"
         onPress={() => setExpanded((v) => !v)}
         accessibilityRole="button"
         accessibilityLabel={expanded ? '캡션 원문 접기' : '캡션 원문 펼치기'}
@@ -20,7 +22,7 @@ export function Caption({ text }: { text: string }) {
       >
         <Text style={styles.fieldLabel}>캡션 원문</Text>
         <Text style={styles.toggle}>{expanded ? '접기' : '펼치기'}</Text>
-      </Pressable>
+      </PressableScale>
       {expanded ? <Text style={styles.captionText}>{text}</Text> : null}
     </View>
   );

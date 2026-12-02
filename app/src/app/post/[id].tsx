@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
-import { AccessibilityInfo, ActivityIndicator, Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
-import * as Haptics from 'expo-haptics';
+import { AccessibilityInfo, ActivityIndicator, Alert, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { LayoutAnimationConfig } from 'react-native-reanimated';
 
 import { VisitBookmark } from '@/components/Bookmark';
@@ -12,10 +11,12 @@ import { NearbySheet } from '@/components/NearbySheet';
 import { PlaceRow } from '@/components/PlaceCard';
 import { PlaceEditorSheet, type SubmitError } from '@/components/PlaceEditorSheet';
 import { PlatformBadge } from '@/components/PlatformBadge';
+import { PressableScale } from '@/components/PressableScale';
 import { Thumbnail } from '@/components/Thumbnail';
 import { VisitSection, type VisitComposer, type VisitNotice } from '@/components/VisitSection';
 import { PLATFORM_LABEL } from '@/lib/analyzeClient';
 import { authDeps, useSession } from '@/lib/auth';
+import { alertFailure, haptic } from '@/lib/haptics';
 import { canShowNearby } from '@/lib/nearby';
 import { OPEN_ALL_MAX } from '@/lib/placeList';
 import { formatSavedDate, selectPostsWithFallback, toSavedPosts, type SavedPlace, type SavedPost } from '@/lib/myPosts';
@@ -224,6 +225,7 @@ export default function PostScreen() {
       console.log(`[post] ${target.mode} error=${r.error.code}`);
       return toSubmitError(r);
     }
+    haptic('success');
     setEditor(null);
     await load();
     if (target.mode === 'add') {
@@ -288,7 +290,7 @@ export default function PostScreen() {
       console.log(`[post] place delete error=${e.message}`);
       // 카드를 제자리로 돌리고 서버 상태로 다시 읽는다
       setRemoving(placeId, false);
-      Alert.alert('삭제하지 못했어요', '잠시 뒤 다시 시도해 주세요.');
+      alertFailure('삭제하지 못했어요', '잠시 뒤 다시 시도해 주세요.');
       await load();
     }
     // 성공: 카드는 계속 날아가고, 끝나면 onPlaceCardRemoved 가 목록에서 뺀다
@@ -333,8 +335,10 @@ export default function PostScreen() {
     return r;
   };
 
-  const showVisitNotice = (placeId: string, kind: Parameters<typeof describeVisitError>[0]) =>
+  const showVisitNotice = (placeId: string, kind: Parameters<typeof describeVisitError>[0]) => {
+    haptic('error');
     setVisitNotice({ placeId, ...describeVisitError(kind) });
+  };
 
   const onToggleVisit = (place: SavedPlace) => {
     if (!place.id || visitBusy.has(place.id)) return;
@@ -343,7 +347,7 @@ export default function PostScreen() {
     if (!isVisited(place)) {
       void changeVisit(place, true, null).then((r) => {
         if (!r.ok) return showVisitNotice(placeId, r.kind);
-        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
+        haptic('success');
         AccessibilityInfo.announceForAccessibility('다녀온 곳으로 표시했어요');
         setComposer({ placeId, error: null, saving: false });
       });
@@ -463,7 +467,8 @@ export default function PostScreen() {
                       {p.origin === 'user' ? <Text style={styles.meta}>직접 고친 장소</Text> : <View />}
                       <View style={styles.actionButtons}>
                         {canShowNearby(p) ? (
-                          <Pressable
+                          <PressableScale
+                            feedback="link"
                             accessibilityRole="button"
                             accessibilityLabel={`${p.place_name} 주변 보기`}
                             accessibilityHint="근처에 저장한 장소와 가 볼 만한 곳을 보여 줘요"
@@ -472,9 +477,10 @@ export default function PostScreen() {
                             style={styles.textButton}
                           >
                             <Text style={styles.link}>주변 보기</Text>
-                          </Pressable>
+                          </PressableScale>
                         ) : null}
-                        <Pressable
+                        <PressableScale
+                          feedback="link"
                           accessibilityRole="button"
                           accessibilityLabel={`${p.place_name} 수정`}
                           onPress={() => openEditor({ mode: 'edit', place: p })}
@@ -482,8 +488,9 @@ export default function PostScreen() {
                           style={styles.textButton}
                         >
                           <Text style={styles.link}>수정</Text>
-                        </Pressable>
-                        <Pressable
+                        </PressableScale>
+                        <PressableScale
+                          feedback="link"
                           accessibilityRole="button"
                           accessibilityLabel={`${p.place_name} 삭제`}
                           onPress={() => onDeletePlace(p)}
@@ -491,7 +498,7 @@ export default function PostScreen() {
                           style={styles.textButton}
                         >
                           <Text style={styles.deleteText}>삭제</Text>
-                        </Pressable>
+                        </PressableScale>
                       </View>
                     </View>
                   ) : null}
@@ -500,17 +507,19 @@ export default function PostScreen() {
               </HighlightFrame>
               {nearbyHint && p.id === nearbyHint.placeId ? (
                 <View style={styles.hint}>
-                  <Pressable
+                  <PressableScale
+                    feedback="row"
                     accessibilityRole="button"
                     accessibilityLabel={`근처 가 볼 만한 곳도 볼까요? ${nearbyHint.placeName} 주변 보기`}
                     onPress={() => openNearby(nearbyHint)}
-                    style={({ pressed }) => [styles.hintMain, pressed && styles.pressed]}
+                    style={styles.hintMain}
                   >
                     <Text style={styles.hintText} numberOfLines={1}>
                       근처 가 볼 만한 곳도 볼까요?
                     </Text>
-                  </Pressable>
-                  <Pressable
+                  </PressableScale>
+                  <PressableScale
+                    feedback="link"
                     accessibilityRole="button"
                     accessibilityLabel="주변 보기 안내 닫기"
                     onPress={() => setNearbyHint(null)}
@@ -518,7 +527,7 @@ export default function PostScreen() {
                     style={styles.hintClose}
                   >
                     <Text style={styles.hintCloseText}>닫기</Text>
-                  </Pressable>
+                  </PressableScale>
                 </View>
               ) : null}
             </AnimatedCard>
@@ -591,7 +600,6 @@ const makeStyles = (c: Colors) =>
     textButton: { paddingVertical: spacing.sm, paddingHorizontal: spacing.sm },
     link: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.accentText },
     deleteText: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.danger },
-    pressed: { opacity: 0.6 },
     hint: {
       flexDirection: 'row',
       alignItems: 'center',

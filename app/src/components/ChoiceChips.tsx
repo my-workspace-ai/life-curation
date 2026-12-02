@@ -1,5 +1,6 @@
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 
+import { PressableScale } from '@/components/PressableScale';
 import { fontSize, fontWeight, radius, size, spacing, type Colors } from '@/theme/tokens';
 import { useThemedStyles } from '@/theme/useTheme';
 
@@ -35,19 +36,20 @@ export function ChoiceChips({
         {choices.map((c) => {
           const active = selected.has(c.value);
           return (
-            <Pressable
+            <PressableScale
+              feedback="chip"
               key={c.value}
               accessibilityRole={multiple ? 'checkbox' : 'radio'}
               accessibilityState={multiple ? { checked: active } : { selected: active }}
               accessibilityLabel={c.accessibilityLabel ?? `${title} ${c.label}`}
               onPress={() => onToggle(c.value)}
               hitSlop={spacing.xs}
-              style={({ pressed }) => [styles.chip, active && styles.chipActive, pressed && styles.pressed]}
+              style={[styles.chip, active && styles.chipActive]}
             >
               <Text style={[styles.chipText, active && styles.chipTextActive]}>
                 {multiple && active ? `✓ ${c.label}` : c.label}
               </Text>
-            </Pressable>
+            </PressableScale>
           );
         })}
       </View>
@@ -68,7 +70,6 @@ const makeStyles = (c: Colors) =>
       backgroundColor: c.surfaceMuted,
     },
     chipActive: { backgroundColor: c.accentMuted },
-    pressed: { opacity: 0.6 },
     chipText: { fontSize: fontSize.body, color: c.textPrimary },
     chipTextActive: { color: c.accentOnMuted, fontWeight: fontWeight.semibold },
   });

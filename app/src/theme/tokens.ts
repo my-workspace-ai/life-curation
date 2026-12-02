@@ -147,28 +147,58 @@ export const timing = {
 } as const;
 
 /**
+ * 모션 지속 시간 (ms). 화면·컴포넌트는 이 네 단계만 쓴다 (docs/product/motion.md 2절).
+ * - press: 손가락이 닿는 순간의 반응 (누름 축소·흐림)
+ * - fast: 사라짐, 작은 안내의 나타남·사라짐, 상태 되돌림
+ * - base: 카드·내용의 나타남
+ * - slow: 의미 있는 순간 (책갈피 꽂힘·접힘, 날아가는 삭제)
+ */
+export const duration = {
+  press: 90,
+  fast: 180,
+  base: 260,
+  slow: 360,
+} as const;
+
+/**
  * 카드 추가·삭제·수정 애니메이션 (components/Motion.tsx).
- * iOS '동작 줄이기' 설정을 사용하면 Reanimated 가 애니메이션을 건너뛴다.
+ * iOS '동작 줄이기'를 켜면 이동·크기 변화는 건너뛰고 투명도만 바뀐다 (lib/motionPolicy.ts).
  */
 export const motion = {
   /** 카드가 나타날 때 (ms) */
-  enterMs: 260,
+  enterMs: duration.base,
   /** 카드가 사라질 때 (ms). 짧게 사라지고 남은 카드가 스프링으로 메운다 */
-  exitMs: 180,
+  exitMs: duration.fast,
   /** 나타날 때 아래에서 올라오는 거리 (pt) */
   enterOffset: 12,
   /** 사라질 때 줄어드는 비율 */
   exitScale: 0.94,
   /** 삭제한 카드가 오른쪽으로 날아가는 시간 (ms) */
-  flyAwayMs: 320,
+  flyAwayMs: duration.slow,
   /** 날아가는 거리 (화면 너비 대비 배수) */
   flyAwayDistance: 1.1,
   /** 날아가며 기우는 각도 (deg) */
   flyAwayRotateDeg: 8,
-  /** 수정 직후 카드 강조가 사라지는 시간 (ms) */
+  /** 수정 직후 카드 강조가 사라지는 시간 (ms). 강조는 fast 동안 나타났다가 천천히 빠진다 */
   highlightMs: 900,
   /** 남은 카드가 자리를 옮길 때의 스프링 (살짝 감속, 튕김 없음) */
   spring: { damping: 22, stiffness: 220, mass: 1 },
+} as const;
+
+/**
+ * 누름 피드백 (components/PressableScale.tsx, 규칙은 lib/motionPolicy.ts pressedTarget).
+ * 누르는 동안 줄이고(scale) 흐리게(opacity) 했다가, 떼면 스프링으로 돌아온다.
+ * - button: 채운·테두리 버튼 / chip: 칩·세그먼트·별점 / card: 카드·묶음 카드
+ * - row: 화면 폭 행(설정·목록 행). 가장자리가 움직이면 어색해 흐림만 쓴다
+ * - link: 글자 버튼(수정·삭제·닫기·원본 영상). 흐림만
+ * '동작 줄이기'면 크기 변화 없이 reducedOpacity 로 흐리게만 한다.
+ */
+export const press = {
+  scale: { button: 0.97, chip: 0.95, card: 0.98, row: 1, link: 1 },
+  opacity: { button: 0.85, chip: 0.85, card: 0.9, row: 0.6, link: 0.5 },
+  reducedOpacity: 0.6,
+  /** 손을 떼면 돌아오는 스프링 (빠르게, 거의 튕김 없음) */
+  releaseSpring: { damping: 20, stiffness: 420, mass: 0.6 },
 } as const;
 
 export const fontWeight = {
@@ -184,7 +214,7 @@ export const lineHeight = {
   display: 36,
 } as const;
 
-export const tokens = { palettes, getColors, spacing, size, radius, fontSize, fontWeight, lineHeight, skeletonWidth, timing, motion };
+export const tokens = { palettes, getColors, spacing, size, radius, fontSize, fontWeight, lineHeight, skeletonWidth, timing, duration, motion, press };
 export default tokens;
 
 /** 내 장소 상단 묶음 카드 줄 (components/CollectionRow.tsx) */
@@ -218,19 +248,19 @@ export const bookmark = {
 
 /**
  * 와우 모먼트 모션 (저장 순간·가 봤어요). 0.5초 안에 끝낸다.
- * iOS '동작 줄이기'를 켜면 Reanimated 기본값(ReduceMotion.System)으로 애니메이션을 건너뛰고 끝 상태만 보인다.
+ * iOS '동작 줄이기'를 켜면 이동·접힘은 건너뛰고 투명도만 바뀐다 (lib/motionPolicy.ts).
  */
 export const momentMotion = {
   /** 책갈피가 위에서 꽂히는 시간 (ms) */
-  dropMs: 360,
+  dropMs: duration.slow,
   /** 꽂히기 전 위로 떠 있는 거리 (pt) */
   dropOffset: 28,
   /** 이미 저장한 게시물: 제자리에서 옅게 나타나는 시간 (ms) */
-  fadeMs: 220,
+  fadeMs: duration.fast,
   /** "기억해 둘게요" 문구가 책갈피 뒤에 나타나기까지 (ms) */
   phraseDelayMs: 200,
   /** 다녀옴 책갈피가 접히듯 내려오는 시간 (ms). 앞 60% 동안 살짝 길게 내려왔다가 제자리로 */
-  foldMs: 300,
+  foldMs: duration.slow,
   /** 접힐 때 살짝 더 내려오는 비율 */
   foldOvershoot: 1.15,
   /** 결과 장소 카드가 차례로 떠오르는 간격 (ms) */
@@ -268,7 +298,7 @@ export const onboarding = {
   dot: 8,
   dotActiveWidth: 20,
   /** 등장 시간 (ms), 아래에서 올라오는 거리 (pt), 요소 사이 지연 (ms) */
-  revealMs: 280,
+  revealMs: duration.base,
   revealOffset: 16,
   revealStaggerMs: 90,
   /** 책갈피가 위에서 꽂히는 거리 (pt) */

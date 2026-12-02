@@ -1,5 +1,6 @@
-import { ActivityIndicator, Pressable, StyleSheet, Text } from 'react-native';
+import { ActivityIndicator, StyleSheet, Text } from 'react-native';
 
+import { PressableScale } from '@/components/PressableScale';
 import { fontSize, fontWeight, radius, size, spacing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
@@ -8,16 +9,17 @@ export function KakaoLoginButton({ onPress, loading }: { onPress: () => void; lo
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   return (
-    <Pressable
+    <PressableScale
+      feedback="button"
       accessibilityRole="button"
       accessibilityLabel="카카오로 로그인"
       accessibilityState={{ disabled: !!loading, busy: !!loading }}
       onPress={onPress}
       disabled={loading}
-      style={({ pressed }) => [styles.base, (pressed || loading) && styles.dimmed]}
+      style={[styles.base, loading && styles.dimmed]}
     >
       {loading ? <ActivityIndicator color={colors.textOnKakao} /> : <Text style={styles.label}>카카오로 로그인</Text>}
-    </Pressable>
+    </PressableScale>
   );
 }
 

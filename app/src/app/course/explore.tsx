@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
 import { router, useFocusEffect } from 'expo-router';
-import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { Button } from '@/components/Button';
 import { ChoiceChips } from '@/components/ChoiceChips';
 import { CourseStopRow } from '@/components/CourseStopRow';
 import { Message } from '@/components/Message';
+import { PressableScale } from '@/components/PressableScale';
 import { useSession } from '@/lib/auth';
 import { classifyCourseError, describeCourseError, ratingStars, TRANSPORT_LABEL } from '@/lib/course';
+import { alertFailure, haptic } from '@/lib/haptics';
 import { formatDistance } from '@/lib/nearby';
 import {
   BLOCK_COURSE_AUTHOR_RPC,
@@ -89,14 +91,18 @@ export default function ExploreCoursesScreen() {
     const { data, error: e } = await supabase.rpc(COPY_PUBLIC_COURSE_RPC, { p_course_id: course.id });
     if (e) {
       if (isPlanRequired(e)) {
+        haptic('warning');
         Alert.alert('프리미엄에서 쓸 수 있어요', '다른 사람 코스를 내 코스로 가져오는 기능은 프리미엄에서 열려요. 프리미엄은 준비 중이에요.');
         return;
       }
       const d = describeCourseError(classifyCourseError(e));
-      Alert.alert(d.title, d.message);
+      alertFailure(d.title, d.message);
       return;
     }
-    if (typeof data === 'string') router.push(`/course/${data}`);
+    if (typeof data === 'string') {
+      haptic('success');
+      router.push(`/course/${data}`);
+    }
   };
 
   const report = (course: PublicCourse) => {
@@ -108,7 +114,7 @@ export default function ExploreCoursesScreen() {
           const { error: e } = await supabase.rpc(REPORT_COURSE_RPC, { p_course_id: course.id, p_reason: r.value });
           if (e) {
             const d = describeCourseError(classifyCourseError(e));
-            Alert.alert(d.title, d.message);
+            alertFailure(d.title, d.message);
             return;
           }
           Alert.alert('신고했어요', '관리자가 확인한 뒤 필요하면 숨겨요. 이 작성자의 코스를 바로 안 보려면 "이 작성자 숨기기"를 누르세요.');
@@ -135,7 +141,7 @@ export default function ExploreCoursesScreen() {
           const { error: e } = await supabase.rpc(BLOCK_COURSE_AUTHOR_RPC, { p_course_id: course.id });
           if (e) {
             const d = describeCourseError(classifyCourseError(e));
-            Alert.alert(d.title, d.message);
+            alertFailure(d.title, d.message);
             return;
           }
           await reload();
@@ -149,7 +155,7 @@ export default function ExploreCoursesScreen() {
     const { error: e } = await supabase.rpc(CLEAR_COURSE_AUTHOR_BLOCKS_RPC);
     if (e) {
       const d = describeCourseError(classifyCourseError(e));
-      Alert.alert(d.title, d.message);
+      alertFailure(d.title, d.message);
       return;
     }
     await reload();
@@ -198,19 +204,20 @@ export default function ExploreCoursesScreen() {
         const meta = [c.nickname, TRANSPORT_LABEL[c.transport], distance ? `총 ${distance}` : null, `장소 ${c.stops.length}곳`].filter(Boolean).join(' · ');
         return (
           <View key={c.id} style={styles.card}>
-            <Pressable
+            <PressableScale
+              feedback="row"
               accessibilityRole="button"
               accessibilityState={{ expanded }}
               accessibilityLabel={`${c.title}, ${meta}`}
               onPress={() => setOpen(expanded ? null : c.id)}
-              style={({ pressed }) => [styles.header, pressed && styles.pressed]}
+              style={styles.header}
             >
               <Text style={styles.title}>{c.title}</Text>
               <Text style={styles.meta}>{meta}</Text>
               <Text style={styles.route} numberOfLines={expanded ? undefined : 2}>
                 {c.stops.map((s) => s.place_name).join(' → ')}
               </Text>
-            </Pressable>
+            </PressableScale>
             {expanded ? (
               <View style={styles.stops}>
                 {c.stops.map((s, i) => (
@@ -236,13 +243,14 @@ export default function ExploreCoursesScreen() {
                         onPress={() => void copy(c)}
                       />
                     </View>
-                    <Pressable accessibilityRole="button" accessibilityLabel={`${c.title} 신고`} onPress={() => report(c)} style={styles.reportButton}>
+                    <PressableScale feedback="link" accessibilityRole="button" accessibilityLabel={`${c.title} 신고`} onPress={() => report(c)} style={styles.reportButton}>
                       <Text style={styles.reportText}>신고</Text>
-                    </Pressable>
+                    </PressableScale>
                   </View>
                 )}
                 {c.mine ? null : (
-                  <Pressable
+                  <PressableScale
+                    feedback="link"
                     accessibilityRole="button"
                     accessibilityLabel={`작성자 ${c.nickname} 숨기기`}
                     accessibilityHint="이 작성자가 공개한 코스를 내 화면에서 모두 숨겨요"
@@ -250,7 +258,7 @@ export default function ExploreCoursesScreen() {
                     style={styles.blockButton}
                   >
                     <Text style={styles.blockText}>이 작성자 숨기기</Text>
-                  </Pressable>
+                  </PressableScale>
                 )}
               </View>
             ) : null}
@@ -261,9 +269,9 @@ export default function ExploreCoursesScreen() {
       {lock ? <Message title={lock.title} body={lock.message} /> : null}
       {/* 숨긴 작성자 다시 보기. 공개 코스가 하나도 안 보이면(모두 숨겼을 수도 있으므로) 개수 없이 보여 준다 */}
       {(page && page.blockedAuthors > 0) || regions?.length === 0 ? (
-        <Pressable accessibilityRole="button" onPress={() => void clearBlocks()} style={styles.blockButton}>
+        <PressableScale feedback="link" accessibilityRole="button" onPress={() => void clearBlocks()} style={styles.blockButton}>
           <Text style={styles.link}>{page && page.blockedAuthors > 0 ? `숨긴 작성자 ${page.blockedAuthors}명 다시 보기` : '숨긴 작성자 다시 보기'}</Text>
-        </Pressable>
+        </PressableScale>
       ) : null}
     </ScrollView>
   );
@@ -283,7 +291,6 @@ const makeStyles = (c: Colors) =>
       gap: spacing.md,
     },
     header: { gap: spacing.xs },
-    pressed: { opacity: 0.6 },
     title: { fontSize: fontSize.bodyLarge, fontWeight: fontWeight.semibold, color: c.textPrimary },
     meta: { fontSize: fontSize.caption, color: c.textTertiary },
     route: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textSecondary },

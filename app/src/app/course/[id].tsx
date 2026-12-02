@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Stack, router, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { ActivityIndicator, Alert, Linking, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Linking, Platform, RefreshControl, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 
 import { Button } from '@/components/Button';
 import { CourseStopRow } from '@/components/CourseStopRow';
 import { Message } from '@/components/Message';
+import { Appear } from '@/components/Motion';
+import { PressableScale } from '@/components/PressableScale';
 import { ReviewEditor } from '@/components/ReviewEditor';
 import { useSession } from '@/lib/auth';
 import {
@@ -33,6 +35,7 @@ import {
   watchEndsAt,
 } from '@/lib/courseVisit';
 import { currentWatchCourseId, markStopReviewed, startCourseWatch, stopCourseWatch } from '@/lib/courseWatch';
+import { alertFailure, haptic } from '@/lib/haptics';
 import { formatDistance } from '@/lib/nearby';
 import {
   ACCEPT_COURSE_TERMS_RPC,
@@ -119,9 +122,11 @@ export default function CourseDetailScreen() {
     setReviewBusy(false);
     if (e) {
       console.log(`[course] review error=${e.message}`);
+      haptic('error');
       setReviewError(describeCourseError(classifyCourseError(e)).title);
       return;
     }
+    haptic('success');
     const review = toReview(data) ?? { rating, body, visitedAt: null };
     const stops = course ? course.stops.map((s) => (s.id === stop.id ? { ...s, review } : s)) : [];
     setCourse((c) => (c ? { ...c, stops: c.stops.map((s) => (s.id === stop.id ? { ...s, review } : s)) } : c));
@@ -157,13 +162,14 @@ export default function CourseDetailScreen() {
       const d = kind === 'bad_request'
         ? { title: '오늘 날짜의 코스만 시작할 수 있어요', message: '코스 날짜를 확인해 주세요.' }
         : describeCourseError(kind);
-      Alert.alert(d.title, d.message);
+      alertFailure(d.title, d.message);
       return;
     }
     const row = (Array.isArray(data) ? data[0] : data) as { activated_at?: unknown; course_date?: unknown } | null;
     const activatedAt = typeof row?.activated_at === 'string' ? row.activated_at : new Date().toISOString();
     const date = typeof row?.course_date === 'string' ? row.course_date : course.date;
     const next: SavedCourse = { ...course, status: 'active', activatedAt, date };
+    haptic('success');
     setCourse(next);
     const r = await startCourseWatch(next, activatedAt);
     setWatchingId(await currentWatchCourseId());
@@ -181,7 +187,7 @@ export default function CourseDetailScreen() {
     setWatchingId(await currentWatchCourseId());
     if (e) {
       const d = describeCourseError(classifyCourseError(e));
-      Alert.alert(d.title, d.message);
+      alertFailure(d.title, d.message);
       return;
     }
     setCourse({ ...course, status: 'planned', activatedAt: null });
@@ -199,9 +205,10 @@ export default function CourseDetailScreen() {
     setStatusBusy(false);
     if (e) {
       const d = describeCourseError(classifyCourseError(e));
-      Alert.alert(d.title, d.message);
+      alertFailure(d.title, d.message);
       return;
     }
+    if (next === 'done') haptic('success');
     setCourse({ ...course, status: next, activatedAt: null });
   };
 
@@ -215,7 +222,7 @@ export default function CourseDetailScreen() {
       const d = isTermsRequired(e)
         ? { title: '이용 규칙 동의가 필요해요', message: '다시 공개를 켜서 이용 규칙에 동의해 주세요.' }
         : describeCourseError(classifyCourseError(e));
-      Alert.alert(d.title, d.message);
+      alertFailure(d.title, d.message);
     }
   };
 
@@ -252,7 +259,7 @@ export default function CourseDetailScreen() {
             const { error: e } = await client.rpc(ACCEPT_COURSE_TERMS_RPC);
             if (e) {
               const d = describeCourseError(classifyCourseError(e));
-              Alert.alert(d.title, d.message);
+              alertFailure(d.title, d.message);
               return;
             }
           }
@@ -271,7 +278,7 @@ export default function CourseDetailScreen() {
     if (e) {
       update(!value);
       const d = describeCourseError(classifyCourseError(e));
-      Alert.alert(d.title, d.message);
+      alertFailure(d.title, d.message);
     }
   };
 
@@ -284,11 +291,12 @@ export default function CourseDetailScreen() {
         style: 'destructive',
         onPress: async () => {
           if (!supabase) return;
+          haptic('destructive');
           if (watchingId === course.id) await stopCourseWatch();
           const { error: e } = await supabase.from('courses').delete().eq('id', course.id);
           if (e) {
             const d = describeCourseError(classifyCourseError(e));
-            Alert.alert(d.title, d.message);
+            alertFailure(d.title, d.message);
             return;
           }
           router.back();
@@ -314,7 +322,7 @@ export default function CourseDetailScreen() {
       style={styles.flex}
       contentContainerStyle={styles.padded}
       keyboardShouldPersistTaps="handled"
-      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.accent} />}
+      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.accent} colors={[colors.accent]} />}
     >
       <Stack.Screen options={{ title: course?.title ?? '코스' }} />
       {error ? (
@@ -325,7 +333,7 @@ export default function CourseDetailScreen() {
       {course === undefined && !error ? <ActivityIndicator color={colors.accent} accessibilityLabel="코스 불러오는 중" /> : null}
       {course === null ? <Message title="코스를 찾을 수 없어요" body="이미 삭제됐을 수 있어요." /> : null}
       {course ? (
-        <>
+        <Appear style={styles.stack}>
           <Summary course={course} />
           <ActivePanel
             course={course}
@@ -383,10 +391,10 @@ export default function CourseDetailScreen() {
             onPress={() => void toggleDone()}
             disabled={statusBusy}
           />
-          <Pressable accessibilityRole="button" accessibilityLabel={`${course.title} 코스 삭제`} onPress={remove} style={styles.deleteButton}>
+          <PressableScale feedback="link" accessibilityRole="button" accessibilityLabel={`${course.title} 코스 삭제`} onPress={remove} style={styles.deleteButton}>
             <Text style={styles.deleteText}>코스 삭제</Text>
-          </Pressable>
-        </>
+          </PressableScale>
+        </Appear>
       ) : null}
     </ScrollView>
   );
@@ -510,9 +518,9 @@ function ReviewView({
           />
         </View>
       ) : null}
-      <Pressable accessibilityRole="button" accessibilityLabel={`${stop.place_name} 후기 고치기`} onPress={onEdit} hitSlop={spacing.sm}>
+      <PressableScale feedback="link" accessibilityRole="button" accessibilityLabel={`${stop.place_name} 후기 고치기`} onPress={onEdit} hitSlop={spacing.sm}>
         <Text style={styles.link}>후기 고치기</Text>
-      </Pressable>
+      </PressableScale>
     </View>
   );
 }
@@ -521,6 +529,8 @@ const makeStyles = (c: Colors) =>
   StyleSheet.create({
     flex: { flex: 1, backgroundColor: c.background },
     padded: { padding: spacing.xl, gap: spacing.lg },
+    /** 불러온 코스 내용 묶음 (padded 와 같은 간격) */
+    stack: { gap: spacing.lg },
     card: {
       backgroundColor: c.surface,
       borderRadius: radius.lg,
