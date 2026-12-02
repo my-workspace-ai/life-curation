@@ -104,7 +104,8 @@ function Overlaps({ pairId }: { pairId: string }) {
   return (
     <>
       <Name>{`${data.nickname}님과 ${mutualLabel(data.places.length)}`}</Name>
-      {data.places.length === 0 ? <Muted>같은 가게인지 확실한 곳만 보여요. 영상에서 찾은 곳을 더 저장하면 겹치는 곳이 생길 수 있어요.</Muted> : null}
+      {data.pending ? <Muted>전에 저장한 곳을 비교하고 있어요. 잠시 뒤 다시 열면 더 보일 수 있어요.</Muted> : null}
+      {data.places.length === 0 && !data.pending ? <Muted>같은 가게인지 확실한 곳만 보여요. 영상에서 찾은 곳을 더 저장하면 겹치는 곳이 생길 수 있어요.</Muted> : null}
       {data.places.map((p) => {
         const map = p.kakaoMapUrl ?? p.naverMapUrl;
         return (

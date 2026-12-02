@@ -367,3 +367,86 @@ test('끄기가 키체인과 서버 모두 실패하면 자동으로 다시 등�
     assert.equal(w.tokens, before + 2);
   }
 });
+
+/** 끄기 기록 저장소를 흉내 낸다. fails에 있는 값(null = 지우기)의 저장은 한 번씩 실패한다 */
+function offStore(fails: Array<'clear' | 'set'>) {
+  const o = { raw: null as string | null, fails };
+  const deps: Partial<PushDeps> = {
+    loadOff: async () => o.raw,
+    saveOff: async (raw) => {
+      const i = o.fails.indexOf(raw === null ? 'clear' : 'set');
+      if (i >= 0) {
+        o.fails.splice(i, 1);
+        throw new Error('storage');
+      }
+      o.raw = raw;
+    },
+  };
+  return { o, deps };
+}
+
+test('끄기를 마치지 못한 회원은 켜진 것으로 보이지 않는다', async () => {
+  const { deps } = offStore([]);
+  const { w, push, restart } = world(deps);
+  await push.turnOn();
+  w.saveFails = true;
+  await assert.rejects(push.turnOff());
+  assert.deepEqual([w.row, await push.isOn(), await restart().isOn()], [null, false, false]);
+});
+
+test('끄기 기록을 지우지 못해도 다시 켜면 앱을 다시 열어도 켜져 있다', async () => {
+  const { o, deps } = offStore(['clear']);
+  const { w, push, restart } = world(deps);
+  await push.turnOn();
+  await push.turnOff();
+  assert.notEqual(o.raw, null);
+  assert.deepEqual([await push.turnOn(), o.raw], [true, null]);
+  const again = restart();
+  await again.housekeep();
+  assert.deepEqual([await again.isOn(), w.row?.user, w.remote], [true, A, true]);
+});
+
+test('끄기 기록을 계속 지우지 못하면 켜지 않은 것으로 되돌린다', async () => {
+  const { deps } = offStore(['clear', 'clear', 'clear']);
+  const { w, push } = world(deps);
+  await push.turnOn();
+  await push.turnOff();
+  assert.equal(await push.turnOn(), false);
+  assert.deepEqual([await push.isOn(), w.row, w.remote], [false, null, false]);
+});
+
+test('늦은 끄기가 오프라인에서 끝나도 다음 복귀 때 다시 등록한다', async () => {
+  for (const offline of ['session', 'network'] as const) {
+    let end: () => void = () => undefined;
+    let hang = false;
+    const { w, push } = world({
+      stopTimeoutMs: 10,
+      stopRemote: () => {
+        if (!hang) return Promise.resolve();
+        return new Promise<void>((done) => {
+          end = () => {
+            w.remote = false;
+            done();
+          };
+        });
+      },
+    });
+    await push.turnOn();
+    hang = true;
+    const out = push.beforeSignOut();
+    await out;
+    hang = false;
+    await push.housekeep();
+    assert.equal(w.remote, true);
+    if (offline === 'session') w.uid = undefined;
+    else w.online = false;
+    end();
+    await new Promise((r) => setTimeout(r, 30));
+    w.uid = A;
+    w.online = true;
+    assert.deepEqual([w.remote, await push.isOn()], [false, false], offline);
+    w.now += PUSH_RETRY_MS;
+    await push.housekeep();
+    assert.deepEqual([w.remote, w.row?.user, await push.isOn()], [true, A, true], offline);
+  }
+});

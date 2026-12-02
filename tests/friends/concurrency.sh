@@ -146,11 +146,11 @@ create function t.heap(n integer, cnt integer, nm text, age interval) returns vo
   select p.id, p.user_id, 0, nm || split_part(p.post_key, ':', 3), '서울 성동구 왕십리로 83 ' || repeat('가', 100), 37.5 + split_part(p.post_key, ':', 3)::integer * 1e-7, 127, 'n', 'k', now() - age from public.posts p where p.user_id = t.uid(n) and p.post_key like 'youtube:h' || nm || n || ':%';
   insert into public.friend_place_evidence select distinct public.friend_evidence_hash(po.post_key, pl.place_name, pl.address, pl.lat, pl.lng) from public.places pl join public.posts po on po.id = pl.post_id where pl.user_id = t.uid(n) on conflict do nothing;
 $f$;
-select t.heap(n, 1000, repeat('가나다라마', 18), '40 days') from generate_series(101, 110) n;
-select t.heap(100, 1000, repeat('가나다라마', 18), '40 days');
-select t.heap(100, 15, repeat('가나다라마', 18) || '새', '1 hour');
+select t.heap(n, 1000, repeat('가나다라마', 11), '40 days') from generate_series(101, 110) n;
+select t.heap(100, 1000, repeat('가나다라마', 11), '40 days');
+select t.heap(100, 15, repeat('가나다라마', 11) || '새', '1 hour');
 -- 절반의 친구는 이름 키가 같은 곳을 상한만큼 저장해 판정까지 가게 한다
-select t.heap(n, 15, repeat('가나다라마', 18) || '새', '40 days') from generate_series(101, 110) n;
+select t.heap(n, 15, repeat('가나다라마', 11) || '새', '40 days') from generate_series(101, 110) n;
 insert into public.friend_pairs (user_a, user_b, requested_at, accepted_at, connected_at) select t.uid(100), t.uid(n), now(), now(), now() - interval '1 day' from generate_series(101, 109) n;
 insert into public.friend_pairs (user_a, user_b, requested_at, accepted_at, connected_at) select t.uid(a), t.uid(a + 1), now(), now(), now() - interval '1 day' from unnest(array[111, 113, 115, 131]) a;
 select t.heap(a, 1, '온량', '1 hour'), t.heap(a + 1, 1, '온량', '40 days') from unnest(array[111, 113, 115, 131]) a;
@@ -217,10 +217,10 @@ select t.uid(a), t.uid(a + 1), now() - interval '30 days', now() - interval '30 
 update public.friend_pairs set last_batch_week = public.friend_week() where user_b = t.uid(3);
 X6
   case "$1" in
-    C) body="select t.heap2(1, 100, repeat('가나다라마', 38) || '#', 1e-7, '45 days', 'a')"; more="select t.heap2(1, 900, repeat('가나다라마', 38) || '100', 1e-9, '40 days', 'b')" ;;
-    N) body="select t.heap2(1, 100, repeat('㌀', 190) || '#', 1e-7, '45 days', 'a')"; more="select t.heap2(1, 900, repeat('㌀', 190) || '100', 1e-9, '40 days', 'b')" ;;
-    S) body="select t.heap2(1, 1000, repeat('가나다라마', 38), 1e-9, '45 days', 'a'), t.heap2(2, 1000, repeat('가나다라마', 38), 1e-9, '45 days', 'a')"; more="select 1" ;;
-    D) body="select t.heap2(1, 1000, repeat('가나다라마', 38) || '#', 1e-7, '45 days', 'a'), t.heap2(2, 1000, repeat('가나다라마', 38) || '나#', 1e-7, '45 days', 'a')"; more="select 1" ;;
+    C) body="select t.heap2(1, 100, repeat('가나다라마', 11) || '#', 1e-7, '45 days', 'a')"; more="select t.heap2(1, 900, repeat('가나다라마', 11) || '100', 1e-9, '40 days', 'b')" ;;
+    N) body="select t.heap2(1, 100, repeat('㌀', 14) || '#', 1e-7, '45 days', 'a')"; more="select t.heap2(1, 900, repeat('㌀', 14) || '100', 1e-9, '40 days', 'b')" ;;
+    S) body="select t.heap2(1, 1000, repeat('가나다라마', 11), 1e-9, '45 days', 'a'), t.heap2(2, 1000, repeat('가나다라마', 11), 1e-9, '45 days', 'a')"; more="select 1" ;;
+    D) body="select t.heap2(1, 1000, repeat('가나다라마', 11) || '#', 1e-7, '45 days', 'a'), t.heap2(2, 1000, repeat('가나다라마', 11) || '나#', 1e-7, '45 days', 'a')"; more="select 1" ;;
   esac
   sql -o /dev/null -c "$body" -c "insert into public.friend_compared (pair_id, place_id, user_id) select f.id, p.id, p.user_id from public.friend_pairs f, public.places p where f.user_a = t.uid(1) and p.user_id in (f.user_a, f.user_b) and '$1' <> 'D'" -c "$more" \
     -c "select t.heap2(2, 1, '온량집', 0, '1 hour', 's'), t.heap2(3, 1, '온량집', 0, '40 days', 's')" \
@@ -240,7 +240,7 @@ for kind in C N S D; do
   t0=$(now_ms); sql -At -c "$(login 2)" -c "select public.friend_overlaps('$pid')" >/dev/null; t1=$(now_ms)
   echo "ok 주 1회 비교 $kind: 처음 ${first}ms, 끝난 뒤 $((t1 - t0))ms, 시도 $(q "select batch_tries from public.friend_pairs where id = '$pid'")"
 done
-# 계산을 일부러 느리게 해도(숨김 확인마다 0.1초) 2초 남짓에 멈추고 끝난 곳까지 남긴다. 첫 비교는 끝낼 때까지 첫 비교이고 10분 안에는 다시 계산하지 않는다
+# 계산을 일부러 느리게 해도(숨김 확인마다 0.1초) 2초 남짓에 멈추고 끝난 곳까지 남긴다. 첫 비교는 처음부터 판정한 곳을 열고 1분 안에는 다시 계산하지 않는다
 now_at() { printf "select set_config('t.now', '%s+09', false)" "$1"; }
 look() { sql -At -c "set client_min_messages = error" -c "$(now_at "$1")" -c "$(login 1)" -c "select public.friend_overlaps('$pid')" 2>&1 | tail -1; }
 progress() { q "select coalesce(last_batch_week::text, '-') || ' ' || batch_tries || ' ' || (select count(*) from public.friend_compared c where c.pair_id = f.id) || ' ' || (select count(*) from public.friend_matches m where m.pair_id = f.id) from public.friend_pairs f where f.id = '$pid'"; }
@@ -260,9 +260,9 @@ case "$out" in *ERROR*) echo "계산하는 동안 연결이 잠김: $out"; exit 
 wait $slow
 if grep -q ERROR "$tmp/slow"; then echo "느린 주 1회 비교 오류"; cat "$tmp/slow"; exit 1; fi
 set -- $(progress); n=$3
-[ "$1 $2" = "- 1" ] && [ "$n" -ge 4 ] || { echo "느린 첫 비교의 진행이 남지 않음: $*"; exit 1; }
-look '2026-12-02 10:05' >/dev/null; set -- $(progress); [ "$2 $3" = "1 $n" ] || { echo "10분 안에 다시 계산함: $*"; exit 1; }
-look '2026-12-02 10:11' >/dev/null; look '2026-12-02 10:40' >/dev/null; look '2026-12-02 11:30' >/dev/null; set -- $(progress)
+[ "$1 $2" = "- 1" ] && [ "$n" -ge 4 ] && [ "$4" -ge 1 ] || { echo "느린 첫 비교의 진행이 남지 않음: $*"; exit 1; }
+look '2026-12-02 10:00:40' >/dev/null; set -- $(progress); [ "$2 $3" = "1 $n" ] || { echo "1분 안에 다시 계산함: $*"; exit 1; }
+look '2026-12-02 10:01' >/dev/null; look '2026-12-02 10:02' >/dev/null; look '2026-12-02 10:03' >/dev/null; set -- $(progress)
 [ "$1 $2" = "- 4" ] && [ "$3" -gt "$n" ] || { echo "첫 비교의 진행이 쌓이지 않음: $*"; exit 1; }
 sql -c "$hidden" >/dev/null
 look '2026-12-02 14:00' >/dev/null; set -- $(progress)
@@ -275,6 +275,34 @@ for k in $(seq 1 45); do look "2026-12-$(printf %02d $((2 + k / 12))) $(printf %
 sql -c "$hidden" >/dev/null
 [ "$1" != - ] && [ "$3 $4" = "200 10" ] || { echo "느린 첫 비교가 끝나지 않음: $*"; exit 1; }
 echo "ok 계속 느려도 첫 비교가 끝난다 (시도 $k)"
+# 첫 비교를 끝내지 못하게 하고 여러 주에 나눠 열어도 10곳은 한 주뿐이고 첫 공개는 10곳까지다
+first_setup
+sql -o /dev/null -c "$slow_hidden" -c "update public.friend_pairs set connected_at = '2026-12-02 10:00+09' where id = '$pid'"
+for d in 02 07 14 21; do
+  look "2026-12-$d 10:00" >/dev/null
+  sql -o /dev/null -c "$(now_at "2026-12-$d 10:01")" -c "insert into public.friend_reveals (pair_id, kind, day, week, place_a, place_b, keys, lat, lng) select '$pid', 'save', public.friend_today(), public.friend_week(), t.uid(900), t.uid(901), '{}', 0, 0 from generate_series(1, public.friend_week_room('$pid'))"
+  look "2026-12-$d 12:00" >/dev/null
+done
+sql -c "$hidden" >/dev/null
+weeks=$(q "select string_agg(n::text, ' ' order by week) from (select week, count(*) n from public.friend_reveals group by 1) x"); firsts=$(q "select count(*) from public.friend_reveals where kind = 'first'")
+[ "$weeks" = "10 5 5 5" ] && [ "$firsts" -le 10 ] || { echo "끝내지 못한 첫 비교의 주 상한이 다름: $weeks (첫 공개 $firsts)"; exit 1; }
+echo "ok 끝내지 못한 첫 비교도 10곳은 한 주뿐 ($weeks)"
+# 끝내지 못하는 첫 비교는 서른 번 시도했고 두 주가 지나면 끝난다. 장애 동안 서른 번을 시도해도 끝나지 않는다
+first_setup
+sql -o /dev/null -c "$slow_hidden" -c "update public.friend_pairs set batch_tries = 40, batch_try_week = '2026-11-30' where id = '$pid'"
+look '2026-12-08 10:00' >/dev/null; set -- $(progress); [ "$1" = - ] || { echo "첫 비교가 너무 일찍 끝남: $*"; exit 1; }
+look '2026-12-15 10:00' >/dev/null; set -- $(progress); [ "$1" = 2026-12-14 ] || { echo "첫 비교가 끝나지 않음: $*"; exit 1; }
+sql -c "$hidden" >/dev/null
+echo "ok 끝내지 못하는 첫 비교의 끝"
+# 다 비교하기 전에는 나머지 저장과도 맞는 애매한 곳을 열지 않는다. 확실한 곳은 첫 시도에 연다
+first_setup
+sql -o /dev/null -c "delete from public.posts" -c "select t.heap2(1, 1, '온량집 성수점', 0, '50 days', 'p'), t.heap2(2, 1, '온량집', 0, '50 days', 'p')" -c "select t.heap2(n, 1, '난포', 1e-2, '49 days', 'o') from unnest(array[1, 2]) n" \
+  -c "select t.heap2(1, 60, '딴가게#호', 3e-3, '45 days', 'q'), t.heap2(2, 60, '또가게#호', 3e-3, '45 days', 'q')" -c "select t.heap2(1, 1, '온량집 서울숲점', 0, '40 days', 'r')" -c "$slow_hidden"
+for m in 00 11 32 59; do look "2026-12-02 10:$m" >/dev/null; done; mid=$(q "select string_agg(distinct p.place_name, ',') from public.friend_matches m join public.places p on p.id in (m.place_a, m.place_b)")
+sql -c "$hidden" >/dev/null
+look '2026-12-02 15:00' >/dev/null; set -- $(progress)
+[ "$mid" = 난포 ] && [ "$1 $4" = "2026-11-30 1" ] || { echo "애매한 곳을 먼저 열었거나 확실한 곳을 열지 않음: $mid / $*"; exit 1; }
+echo "ok 다 비교하기 전에는 애매한 곳을 열지 않는다"
 # 이미 비교한 곳이 많은 연결: 판정이 느려도(한 쌍에 5ms, 1,000쌍) 판정한 쌍을 다시 판정하지 않아 열린다
 first_setup
 sql -o /dev/null -c "update public.friend_pairs set last_batch_week = '2026-11-23' where id = '$pid'" -c "delete from public.posts where user_id in (t.uid(1), t.uid(2))" \
@@ -370,6 +398,7 @@ race() { # 이름, 두 문장
   echo "ok $1 25회 교착 0"
 }
 mine1="delete from public.posts where user_id = t.uid(1)"; mine2="delete from public.posts where user_id = t.uid(2)"
+race "한 트랜잭션에서 여러 회원을 지우는 탈퇴" "begin; delete from auth.users where id = t.uid(1); select pg_sleep(0.05); delete from auth.users where id = t.uid(2); commit" "begin; delete from auth.users where id = t.uid(2); select pg_sleep(0.05); delete from auth.users where id = t.uid(1); commit"
 race "전체 삭제 + 탈퇴" "$mine1" "delete from auth.users where id = t.uid(2)"
 race "서로 전체 삭제" "$mine1" "$mine2"
 race "서로 반대 순서로 삭제" "do \$\$ declare x uuid; begin for x in select id from public.places where user_id = t.uid(1) order by created_at loop delete from public.places where id = x; end loop; end \$\$" "do \$\$ declare x uuid; begin for x in select id from public.places where user_id = t.uid(2) order by created_at desc loop delete from public.places where id = x; end loop; end \$\$"
@@ -385,6 +414,41 @@ for k in 1 2 3 4 5 6 7 8 9 10; do
   if grep -q deadlock "$tmp/w1" "$tmp/w2"; then echo "숨기기와 탈퇴 교착"; cat "$tmp/w1" "$tmp/w2"; exit 1; fi
 done
 echo "ok 숨기기와 탈퇴 동시 실행"
+rm -r "$tmp"
+# 10-6. pg_dump로 복원하면 제약 트리거의 이름 순서가 달라진다. 복원한 DB의 동시 탈퇴도 교착이 없다 (회원 소유자가 다른 역할)
+tmp=$(mktemp -d)
+sql -o /dev/null <<'X8'
+create function t.withdraw() returns void language plpgsql as $f$
+begin
+  perform t.reset();
+  insert into auth.users (id, created_at) select t.uid(n), now() from generate_series(1, 8) n;
+  insert into public.friend_profiles (user_id, nickname) select t.uid(n), '가' from generate_series(1, 8) n;
+  insert into public.friend_pairs (user_a, user_b, requested_at, accepted_at) select t.uid(a), t.uid(b), now(), now() from generate_series(1, 8) a, generate_series(1, 8) b where a < b;
+  insert into public.friend_blocks (user_id, blocked_user_id, nickname) select t.uid(a), t.uid(b), 'x' from generate_series(1, 8) a, generate_series(1, 8) b where a <> b;
+  perform t.heap2(n, 60, '가게#호', 3e-3, '45 days', 'a') from generate_series(1, 8) n;
+  insert into public.friend_compared (pair_id, place_id, user_id) select f.id, p.id, p.user_id from public.friend_pairs f join public.places p on p.user_id in (f.user_a, f.user_b);
+end $f$;
+create role supabase_auth_admin noinherit login password 'test';
+grant usage on schema auth to supabase_auth_admin;
+alter table auth.users owner to supabase_auth_admin;
+X8
+docker exec "$cid" sh -c "createdb -h 127.0.0.1 -U postgres restored && pg_dump -h 127.0.0.1 -U postgres postgres | psql -h 127.0.0.1 -U postgres -q -X -d restored" >/dev/null 2>"$tmp/restore" || { cat "$tmp/restore"; exit 1; }
+if grep -q ERROR "$tmp/restore"; then cat "$tmp/restore"; exit 1; fi
+rsql() { docker exec -i -e PGPASSWORD=test "$cid" psql -h 127.0.0.1 -d restored -v ON_ERROR_STOP=1 -q -X "$@"; }
+bad=0
+for k in $(seq 1 20); do
+  rsql -U postgres -o /dev/null -c "select t.withdraw()"
+  for n in 1 2 3 4 5 6 7 8; do rsql -U supabase_auth_admin -c "delete from auth.users where id = '00000000-0000-4000-8000-00000000000$n'" >"$tmp/o$n" 2>&1 & done; wait
+  bad=$((bad + $(cat "$tmp"/o[1-8] | grep -c ERROR || true)))
+done
+[ "$bad" = 0 ] && [ "$(rsql -U postgres -At -c "select (select count(*) from auth.users) + (select count(*) from public.friend_pairs)")" = 0 ] || { echo "복원한 DB의 동시 탈퇴 오류 $bad"; cat "$tmp"/o[1-8] | head -3; exit 1; }
+# 탈퇴 잠금을 다른 요청이 오래 잡고 있어도 5초 뒤 탈퇴한다
+rsql -U postgres -o /dev/null -c "select t.withdraw()"
+rsql -U postgres -o /dev/null -c "select pg_advisory_lock(hashtextextended('friend_withdraw', 0)), pg_sleep(9)" & hold=$!
+sleep 1; t0=$(now_ms); out=$(rsql -U supabase_auth_admin -c "delete from auth.users where id = '00000000-0000-4000-8000-000000000001'" 2>&1); t1=$(now_ms)
+[ "$(rsql -U postgres -At -c "select count(*) from auth.users")" = 7 ] && [ $((t1 - t0)) -lt 8000 ] || { echo "탈퇴 잠금 때문에 탈퇴가 막힘: $out $((t1 - t0))ms"; exit 1; }
+wait $hold
+echo "ok 복원한 DB의 동시 탈퇴 20회 오류 0, 잠금이 길어도 $((t1 - t0))ms"
 rm -r "$tmp"
 # 11. 오류를 삼키는 함수 안에서도 교착·시간 초과·중복 키가 없었다 (서버 로그로 확인)
 if docker logs "$cid" 2>&1 | grep -E 'deadlock detected|friend_compare_saves:|friend_run_batch:|friend_place_changed:|friend_alert_compare:'; then echo "삼킨 오류가 있음"; exit 1; fi

@@ -166,7 +166,11 @@ export function createFriendPush(deps: PushDeps) {
         if (!late) return;
         void inOrder(async () => {
           const uid = await deps.userId();
-          if (uid && (await load()).owner === uid) await register();
+          const s = await load();
+          if (!s.owner || uid === null || (uid !== undefined && uid !== s.owner)) return;
+          // 오프라인이거나 다시 등록하지 못해도 다음 시작·복귀 때 등록하고 그 전에는 꺼진 것으로 표시한다
+          await save({ ...s, confirmed: false, at: 0 });
+          if (uid) await register();
         }).catch(() => undefined);
       },
       () => undefined,
@@ -183,6 +187,8 @@ export function createFriendPush(deps: PushDeps) {
 
   /** 끄기를 마치지 못한 회원. 저장소가 실패해도 앱이 켜져 있는 동안은 기억한다 */
   let off: Set<string> | null = null;
+  /** 저장소의 목록이 off와 다를 수 있다 (저장 실패) */
+  let offStale = false;
   const pendingOff = async (): Promise<Set<string>> => {
     if (off) return off;
     let list: unknown = [];
@@ -195,13 +201,22 @@ export function createFriendPush(deps: PushDeps) {
     off = new Set(Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string') : []);
     return off;
   };
-  const setOff = async (uid: string, pending: boolean): Promise<void> => {
+  /** 저장소에도 남겼으면 true */
+  const setOff = async (uid: string, pending: boolean): Promise<boolean> => {
     const set = new Set(await pendingOff());
-    if (set.has(uid) === pending) return;
+    if (off && !offStale && set.has(uid) === pending) return true;
+    // 읽지 못했으면 다른 회원의 끄기 기록이 있을 수 있어 덮어쓰지 않는다
+    if (!off && !pending) return false;
     if (pending) set.add(uid);
     else set.delete(uid);
     off = set;
-    await deps.saveOff?.(set.size === 0 ? null : JSON.stringify([...set].slice(-MAX_LIST))).catch(() => undefined);
+    try {
+      await deps.saveOff?.(set.size === 0 ? null : JSON.stringify([...set].slice(-MAX_LIST)));
+      offStale = false;
+    } catch {
+      offStale = true;
+    }
+    return !offStale;
   };
 
   const save = async (s: PushState): Promise<PushState> => {
@@ -309,7 +324,7 @@ export function createFriendPush(deps: PushDeps) {
 
   const isOn = async (): Promise<boolean> => {
     const [s, uid, allowed] = [await load(), await deps.userId(), await deps.allowed()];
-    return Boolean(uid) && allowed && s.on.includes(uid!) && s.owner === uid && s.confirmed;
+    return Boolean(uid) && allowed && s.on.includes(uid!) && s.owner === uid && s.confirmed && !(await pendingOff()).has(uid!);
   };
 
   return {
@@ -331,10 +346,11 @@ export function createFriendPush(deps: PushDeps) {
         if (!uid) return false;
         const s = await load();
         await save({ ...s, on: [...s.on.filter((x) => x !== uid), uid].slice(-MAX_LIST) });
-        await setOff(uid, false);
+        // 끄기 기록을 지우지 못하면 앱을 다시 열 때 꺼지므로 켜지 않은 것으로 되돌린다
+        const cleared = await setOff(uid, false);
         let ok = false;
         try {
-          ok = await register();
+          ok = cleared && (await register());
         } finally {
           if (!ok) {
             const now = await load();
