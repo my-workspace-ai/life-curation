@@ -11,9 +11,10 @@
 - TestFlight 빌드는 커밋 상태를 `~/flex/worktrees/life-curation-testflight`에 꺼내 `eas build -p ios --profile production --auto-submit --non-interactive`로 한다. EAS 무료 제출 대기열이 1시간 넘게 걸릴 수 있다.
 - 공유 백그라운드 저장(iOS): 로그인 + 알림 허용이면 공유 확장이 앱을 열지 않고 `analyze`를 호출하고 로컬 알림으로 결과를 알린다. 세션은 App Group 공유 키체인(`expo-secure-store`), 확장 코드는 `app/plugins/share-extension/`(config plugin). 설계·한계·실기기 시나리오는 `docs/product/background-share.md`. 실기기 미검증.
 - 코스 자동 추천·후기(브랜치 `claude/course-review-0c2bb9`): 설계 `docs/product/course-and-review.md`. 1차(규칙 기반 코스 생성 `places` course 액션, `courses`·`course_stops`·`reviews` + RPC, 코스 탭·만들기·상세, 장소별 후기) 구현 완료, 운영 미반영. 사용자 결정 5건은 2026-12-02 모두 A로 확정(다른 사람 코스 무료 3개 미리보기·프리미엄 전체, Always 위치 권한은 코스 활성화 때만, 코스 공개는 선택·익명, Haiku 취향 문장 사용자당 하루 10회 + 전체 상한, 후기는 별점만 공개). 2차(지오펜싱 방문 알림·취향 문장), 3차(공개 코스·요금제 잠금) 진행.
-- 빌드 8 통합(브랜치 `claude/build8-integrate`): `claude/prompt-poll-207fa9`(문장 추천과 투표) → `claude/bookmark-drawer-f5138a`(책갈피 서랍) 순서로 병합, 운영 미반영. 컨셉은 "시들기 전에, 같이 가요."(`docs/product/direction.md` 0절). 마이그레이션은 `20261202200000_prompt_polls.sql` → `20261202210000_bookmark_drawer.sql` 순서로 적용. `20261202190000_course_community.sql`은 보류(`claude/course-community` 브랜치 보관). `claude/swipe-keyboard`는 수정 중이라 미병합.
+- 빌드 8 통합(브랜치 `claude/build8-integrate`): `claude/prompt-poll-207fa9`(문장 추천과 투표) → `claude/bookmark-drawer-f5138a`(책갈피 서랍) → `claude/swipe-keyboard`(옆으로 밀어 탭 이동과 키보드) 순서로 병합, 운영 미반영. 컨셉은 "시들기 전에, 같이 가요."(`docs/product/direction.md` 0절). 마이그레이션은 `20261202200000_prompt_polls.sql` → `20261202210000_bookmark_drawer.sql` 순서로 적용. `20261202190000_course_community.sql`은 보류(`claude/course-community` 브랜치 보관).
 - 문장 추천과 투표: 설계·운영 반영 순서는 `docs/product/prompt-poll.md` 참고. 투표 페이지 주소 `https://life-curation-poll.lifecuration.workers.dev`. 운영 반영 절차는 `docs/setup.md` 6-3 참고.
 - 책갈피 서랍: 설계 `docs/product/bookmark-drawer.md`. 함수 배포 없음. 실기기 미검증.
+- 옆으로 밀어 탭 이동과 키보드: 설계 `docs/product/motion.md` 2-6·2-7절. 서버 변경과 새 네이티브 의존성 없음. 추천 화면(`/poll/new`)과 홈 문장 카드도 `KeyboardFormScroll` 사용. 실기기 미검증.
 - 남은 사용자 결정: 앱 안 지도, 유료 기능 구분, 공개 링크 전 전체 하루 분석 한도(150) 상향, 첫 빌드의 실기기 확인.
 
 ## 이 세션에서 한 일 (요약)

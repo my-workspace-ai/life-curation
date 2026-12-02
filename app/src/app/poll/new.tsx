@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { router, useFocusEffect } from 'expo-router';
-import { ActivityIndicator, Alert, Keyboard, ScrollView, StyleSheet, Text, TextInput, View, type ScrollViewInstance } from 'react-native';
+import { ActivityIndicator, Alert, Keyboard, StyleSheet, Text, TextInput, View, type ScrollViewInstance } from 'react-native';
 import { useReducedMotion } from 'react-native-reanimated';
 
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
 import { ChoiceChips } from '@/components/ChoiceChips';
+import { KeyboardBlock, KeyboardFormScroll } from '@/components/KeyboardForm';
 import { Message } from '@/components/Message';
 import { PollPlaceCard, TextLink } from '@/components/PollPlaceCard';
 import { PromptInput } from '@/components/PromptInput';
@@ -20,7 +21,8 @@ import { supabase } from '@/lib/supabase';
 import { fontSize, fontWeight, lineHeight, radius, size, spacing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
-type Notice = { title: string; message: string };
+/** at: 안내를 표시할 묶음. 키보드가 올라와도 보이도록 누른 버튼과 같은 묶음에 표시 */
+type Notice = { title: string; message: string; at: 'parse' | 'recommend' | 'send' };
 
 /**
  * 추천 받기 (/poll/new): 문장 → 조건 칩(고칠 수 있음) → 후보(빼기·바꾸기) → "투표로 보내기"(링크 + 공유 창) → /poll/[id].
@@ -92,7 +94,7 @@ function NewPoll() {
     })();
   }, []);
 
-  const recommend = useCallback(async (c: Conditions) => {
+  const recommend = useCallback(async (c: Conditions, at: 'parse' | 'recommend') => {
     const mine = ++turn.current;
     Keyboard.dismiss();
     setBusy('recommend');
@@ -102,14 +104,14 @@ function NewPoll() {
     if (mine !== turn.current) return;
     setBusy(null);
     if (!r.ok) {
-      setError(describePollsFailure(r));
+      setError({ ...describePollsFailure(r), at });
       return;
     }
     setKakao(r.kakao);
     setArea(r.area);
     setRegion(r.region);
     if (r.candidates.length === 0) {
-      setError({ title: '조건에 맞는 곳을 찾지 못했어요', message: '동네 이름을 역이나 동으로 바꾸거나 종류를 넓혀 보세요.' });
+      setError({ title: '조건에 맞는 곳을 찾지 못했어요', message: '동네 이름을 역이나 동으로 바꾸거나 종류를 넓혀 보세요.', at });
       return;
     }
     revealPicks.current = true;
@@ -128,14 +130,14 @@ function NewPoll() {
     if (mine !== turn.current) return;
     setBusy(null);
     if (!r.ok) {
-      setError(describePollsFailure(r));
+      setError({ ...describePollsFailure(r), at: 'parse' });
       return;
     }
     const merged = r.understood ? mergeConditions(condRef.current, r.conditions) : condRef.current;
     setHint(parseNotice(r.understood, r.reason, merged, r));
     if (!r.understood) return;
     setCond(merged);
-    if (merged.region !== null) void recommend(merged);
+    if (merged.region !== null) void recommend(merged, 'parse');
   }, [recommend]);
 
   const started = useRef(false);
@@ -173,8 +175,8 @@ function NewPoll() {
       setBusy(null);
       haptic('error');
       // 추천받은 뒤 장소를 고쳤으면 바뀐 내용으로 다시 확인을 요청한다
-      if (r.error.code === 'CONFIRM_REQUIRED') await recommend(ready);
-      setError(describePollsFailure(r));
+      if (r.error.code === 'CONFIRM_REQUIRED') await recommend(ready, 'recommend');
+      setError({ ...describePollsFailure(r), at: 'send' });
       return;
     }
     haptic('success');
@@ -204,31 +206,25 @@ function NewPoll() {
   const count = picks?.picked.length ?? 0;
   const savedCount = picks?.picked.filter((c) => c.source === 'saved').length ?? 0;
 
-  // TODO: claude/swipe-keyboard 가 병합되면 KeyboardFormScroll 로 교체 (ref 와 props 호환)
+  const notice = (at: Notice['at']) => (error?.at === at ? <Message tone="error" title={error.title} body={error.message} /> : null);
+
   return (
-    <ScrollView
-      ref={scroll}
-      style={styles.flex}
-      contentContainerStyle={styles.padded}
-      keyboardShouldPersistTaps="handled"
-      automaticallyAdjustKeyboardInsets
-      keyboardDismissMode="on-drag"
-    >
+    <KeyboardFormScroll ref={scroll} style={styles.flex} contentContainerStyle={styles.padded}>
       <Card style={styles.card}>
         <PromptInput value={text} onChange={setText} onSubmit={() => {
           if (busy === null) void parse(text);
         }} />
+        {hint ? (
+          <Text style={styles.hint} accessibilityRole="alert">
+            {hint}
+          </Text>
+        ) : null}
+        {notice('parse')}
         <Button label={busy === 'parse' ? '조건 찾는 중…' : '이 문장으로 찾기'} variant="secondary" onPress={() => void parse(text)} disabled={busy !== null || text.trim() === ''} />
       </Card>
 
-      {hint ? (
-        <Text style={styles.hint} accessibilityRole="alert">
-          {hint}
-        </Text>
-      ) : null}
-
-      <Card style={styles.card}>
-        <View style={styles.field}>
+      <View style={styles.box}>
+        <KeyboardBlock style={styles.field}>
           <Text style={styles.label}>지역 (꼭 필요해요)</Text>
           <TextInput
             value={cond.region ?? ''}
@@ -241,7 +237,7 @@ function NewPoll() {
             style={styles.input}
             accessibilityLabel="지역"
           />
-        </View>
+        </KeyboardBlock>
         {regionOptions.length > 0 ? (
           <ChoiceChips title="저장한 곳이 많은 지역" choices={regionOptions} selected={new Set(cond.region ? [cond.region] : [])} onToggle={(v) => change({ region: v })} />
         ) : null}
@@ -252,22 +248,25 @@ function NewPoll() {
           onToggle={(v) => change({ kind: v === '' ? null : (v as PollKind) })}
         />
         <ChoiceChips title="날짜" choices={dates} selected={new Set([cond.date ?? ''])} onToggle={(v) => change({ date: v === '' ? null : v })} />
-        <View style={styles.field}>
-          <Text style={styles.label}>더 자세히 (선택)</Text>
-          <TextInput
-            value={cond.keyword ?? ''}
-            onChangeText={(t) => change({ keyword: t === '' ? null : t })}
-            placeholder="예: 파스타, 전시"
-            placeholderTextColor={colors.textTertiary}
-            selectionColor={colors.accent}
-            keyboardAppearance={scheme}
-            maxLength={KEYWORD_MAX}
-            style={styles.input}
-            accessibilityLabel="음식이나 장소 종류"
-          />
-        </View>
-        <Button label={busy === 'recommend' ? '고르는 중…' : picks ? '다시 추천 받기' : '추천 받기'} variant={picks ? 'secondary' : 'primary'} onPress={() => void recommend(ready)} disabled={busy !== null || ready.region === null} />
-      </Card>
+        <KeyboardBlock style={styles.block}>
+          <View style={styles.field}>
+            <Text style={styles.label}>더 자세히 (선택)</Text>
+            <TextInput
+              value={cond.keyword ?? ''}
+              onChangeText={(t) => change({ keyword: t === '' ? null : t })}
+              placeholder="예: 파스타, 전시"
+              placeholderTextColor={colors.textTertiary}
+              selectionColor={colors.accent}
+              keyboardAppearance={scheme}
+              maxLength={KEYWORD_MAX}
+              style={styles.input}
+              accessibilityLabel="음식이나 장소 종류"
+            />
+          </View>
+          {notice('recommend')}
+          <Button label={busy === 'recommend' ? '고르는 중…' : picks ? '다시 추천 받기' : '추천 받기'} variant={picks ? 'secondary' : 'primary'} onPress={() => void recommend(ready, 'recommend')} disabled={busy !== null || ready.region === null} />
+        </KeyboardBlock>
+      </View>
 
       {busy === 'parse' || busy === 'recommend' ? <ActivityIndicator color={colors.accent} accessibilityLabel="추천할 곳을 고르는 중" /> : null}
 
@@ -298,8 +297,8 @@ function NewPoll() {
           <Button label={busy === 'send' ? '링크 만드는 중…' : '투표로 보내기'} onPress={onSend} disabled={busy !== null || count < OPTIONS_MIN} accessibilityHint="투표 링크를 만들고 카카오톡 같은 앱으로 공유해요" />
         </View>
       ) : null}
-      {error ? <Message tone="error" title={error.title} body={error.message} /> : null}
-    </ScrollView>
+      {notice('send')}
+    </KeyboardFormScroll>
   );
 }
 
@@ -308,6 +307,15 @@ const makeStyles = (c: Colors) =>
     flex: { flex: 1, backgroundColor: c.background },
     padded: { padding: spacing.xl, gap: spacing.lg },
     card: { gap: spacing.lg, padding: spacing.lg },
+    box: {
+      backgroundColor: c.surface,
+      borderRadius: radius.lg,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: c.border,
+      padding: spacing.lg,
+      gap: spacing.lg,
+    },
+    block: { gap: spacing.lg },
     section: { gap: spacing.md },
     sectionTitle: { fontSize: fontSize.bodyLarge, fontWeight: fontWeight.bold, color: c.textPrimary },
     hint: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textSecondary },
