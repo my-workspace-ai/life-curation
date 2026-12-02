@@ -5,7 +5,7 @@ import { ActivityIndicator, Alert, Linking, Share } from 'react-native';
 import { Button } from '@/components/Button';
 import { FriendScreen, FriendSection, LinkRow, Muted, Name, TextLink } from '@/components/friends/FriendUi';
 import { Message } from '@/components/Message';
-import { describeFriendError, mutualLabel, nextRevealLabel, planMessage, type FriendError, type FriendOverlaps, type OverlapPlace } from '@/lib/friends';
+import { describeFriendError, mutualLabel, nextRevealLabel, planMessage, refreshOrClear, type FriendError, type FriendOverlaps, type OverlapPlace } from '@/lib/friends';
 import { friendsApi, type FriendResult } from '@/lib/friendsApi';
 import { alertFailure, haptic } from '@/lib/haptics';
 import { useForegroundFocus } from '@/lib/useForegroundFocus';
@@ -33,7 +33,11 @@ function Overlaps({ pairId }: { pairId: string }) {
 
   const load = useCallback(async () => {
     const mine = ++turn.current;
-    const r = await friendsApi.overlaps(pairId);
+    const r = await refreshOrClear(friendsApi.overlaps(pairId), () => {
+      if (mine !== turn.current) return;
+      setData(null);
+      setError(null);
+    });
     if (mine !== turn.current) return;
     setData(r.ok ? r.value : null);
     setError(r.ok ? null : r.error);
@@ -68,7 +72,7 @@ function Overlaps({ pairId }: { pairId: string }) {
     ]);
 
   const disconnect = (nickname: string) =>
-    Alert.alert(`${nickname}님과 연결을 끊을까요?`, '겹친 곳이 양쪽에서 바로 사라져요. 알림은 보내지 않지만 친구 목록에서 보이지 않게 돼요.', [
+    Alert.alert(`${nickname}님과 연결을 끊을까요?`, '겹친 곳이 양쪽에서 바로 사라져요. 다시 연결해도 보던 목록은 돌아오지 않고, 겹친 곳이 처음부터 매주 최대 5곳씩 나뉘어 열려요. 알림은 보내지 않지만 친구 목록에서 보이지 않게 돼요.', [
       { text: '취소', style: 'cancel' },
       { text: '연결 끊기', style: 'destructive', onPress: () => void act(() => friendsApi.disconnect(pairId), leave) },
     ]);

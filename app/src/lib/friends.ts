@@ -14,7 +14,7 @@ export interface FriendState {
   waiting: Array<{ id: string; nickname: string; checkCode: string }>;
   invites: Array<{ id: string; expiresAt: string | null }>;
   blocks: Array<{ id: string; nickname: string }>;
-  /** 끊긴 연결. 이유는 알 수 없고 차단만 할 수 있다 */
+  /** 지금 보이지 않는 연결. 이유는 알 수 없고 완전히 끊거나 차단할 수 있다 */
   past: Array<{ id: string; nickname: string }>;
 }
 
@@ -49,6 +49,32 @@ export type FriendError = 'not_found' | 'limit' | 'hide_limit' | 'nickname' | 'b
 export type ConfirmResult = { kind: 'connected'; pairId: string } | { kind: 'mismatch'; attemptsLeft: number };
 
 export const NICKNAME_MAX = 12;
+
+/** 다시 불러오는 동안 앞서 본 목록을 남겨 두는 시간. 넘으면 로딩 표시로 바꾼다 */
+export const STALE_MS = 1_500;
+/** 요청 제한 시간. DB 제한(8초)보다 조금 길다 */
+export const CALL_TIMEOUT_MS = 10_000;
+
+/** 제한 시간을 넘으면 거절한다. onTimeout 에서 요청을 중단한다 */
+export function withTimeout<T>(work: PromiseLike<T>, ms: number, onTimeout: () => void): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      onTimeout();
+      reject(new Error('timeout'));
+    }, ms);
+    Promise.resolve(work).then(resolve, reject).finally(() => clearTimeout(timer));
+  });
+}
+
+/** 새로 고친다. 늦어지면 onStale 로 앞서 본 값을 지우고, 결과가 오면 예약을 취소한다 */
+export async function refreshOrClear<T>(work: PromiseLike<T>, onStale: () => void, ms: number = STALE_MS): Promise<T> {
+  const timer = setTimeout(onStale, ms);
+  try {
+    return await work;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() !== '' ? v : null);

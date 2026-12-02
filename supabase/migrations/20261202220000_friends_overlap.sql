@@ -42,6 +42,8 @@ create table public.friend_pairs (
   name_a text,                                     -- 끊긴 때의 이름. 그 뒤에 바꾼 이름을 상대에게 보이지 않는다
   name_b text,
   last_batch_week date,                            -- 마지막으로 비교한 주의 월요일 (한국 시간)
+  seen_a date,                                     -- 각자 겹친 곳을 마지막으로 연 주. 겹친 수는 이 주까지 열린 것만 센다
+  seen_b date,
   unique (user_a, user_b),
   check (user_a < user_b)
 );
@@ -61,10 +63,12 @@ create table public.friend_blocks (
 create table public.friend_hidden_places (
   user_id uuid not null references auth.users (id) on delete cascade,
   key text not null,
-  lat double precision not null,
-  lng double precision not null,
+  lat double precision,                            -- null = 좌표가 없거나 유효하지 않은 저장. 이름 키가 같으면 거리와 관계없이 숨긴다
+  lng double precision,
   until timestamptz,                               -- null = 계속 숨김. 다시 넣으면 다음 월요일까지만 숨긴다
-  primary key (user_id, key, lat, lng)
+  unique nulls not distinct (user_id, key, lat, lng),
+  check ((lat is null) = (lng is null)),
+  check (lat is null or (lat between -90 and 90 and lng between -180 and 180)) -- NaN·Infinity도 거절한다
 );
 
 -- 이 연결에서 비교에 넣은 장소
@@ -81,6 +85,7 @@ create table public.friend_matches (
   pair_id uuid not null references public.friend_pairs (id) on delete cascade,
   place_a uuid not null references public.places (id) on delete cascade,
   place_b uuid not null references public.places (id) on delete cascade,
+  week date not null,                              -- 열린 주의 월요일
   primary key (pair_id, place_a, place_b)
 );
 create index friend_matches_a_idx on public.friend_matches (place_a);
@@ -98,6 +103,11 @@ begin
   end loop;
 end $$;
 
+-- 좌표가 유한하고 범위 안인지. save_analysis는 회원이 직접 부를 수 있고 좌표 범위를 검사하지 않는다 (NaN은 어떤 값보다 크다고 비교되어 false)
+create function public.friend_valid_point(p_lat double precision, p_lng double precision) returns boolean language sql immutable set search_path = '' as $$
+  select coalesce(p_lat between -90 and 90 and p_lng between -180 and 180, false)
+$$;
+
 -- 2. 서버 분석 증거 --------------------------------------------------------------------
 -- analyze_cache는 service_role만 저장한다. 저장할 때마다 장소의 해시를 남겨 캐시가 만료된 뒤에도 확인한다.
 create function public.friend_evidence_hash(p_key text, p_name text, p_address text, p_lat double precision, p_lng double precision)
@@ -113,7 +123,8 @@ begin
   for v in select * from jsonb_array_elements(p_payload -> 'places') loop
     begin
       if jsonb_typeof(v) = 'object' and jsonb_typeof(v -> 'place_name') = 'string'
-         and jsonb_typeof(v -> 'lat') = 'number' and jsonb_typeof(v -> 'lng') = 'number' then
+         and jsonb_typeof(v -> 'lat') = 'number' and jsonb_typeof(v -> 'lng') = 'number'
+         and public.friend_valid_point((v ->> 'lat')::double precision, (v ->> 'lng')::double precision) then
         insert into public.friend_place_evidence (hash)
         values (public.friend_evidence_hash(p_key, v ->> 'place_name', v ->> 'address', (v ->> 'lat')::double precision, (v ->> 'lng')::double precision))
         on conflict do nothing;
@@ -143,10 +154,23 @@ create function public.friend_name_key(p text) returns text language sql immutab
   select regexp_replace(lower(normalize(coalesce(p, ''), NFKC)), '[^0-9a-z+가-힣ㄱ-ㅎㅏ-ㅣぁ-ヿ一-龥]+', '', 'g')
 $$;
 
--- 이름 끝의 지점 표기를 뗀 이름. 확실한 표기(본점, 2호점, ○○역점, 아는 동네 + 점)만 뗀다. "정육점" 같은 업종을 떼지 않는다
+-- 기호까지 비교하는 이름 ("A&B"와 "AB", "1/2"과 "12"를 구분한다). 띄어쓰기와 양 끝의 문장 부호만 지우고, 숫자 사이의 띄어쓰기는 남긴다
+create function public.friend_name_sig(p text) returns text language sql immutable set search_path = '' as $$
+  select regexp_replace(regexp_replace(regexp_replace(lower(normalize(coalesce(p, ''), NFKC)), '([0-9])\s+(?=[0-9])', '\1_', 'g'), '\s+', '', 'g'),
+    '^[!?~.,''"‘’“”]+|[!?~.,''"‘’“”]+$', '', 'g')
+$$;
+
+-- 동네·업종·흔한 말만으로 된 이름인지 ("성수 카페", "소품샵", "wine bar")
+create function public.friend_is_generic(p_key text) returns boolean language sql immutable set search_path = '' as $$
+  select p_key ~ ('^(?:(?:서울|성수|서울숲|뚝섬|건대|강남|역삼|선릉|삼성|코엑스|압구정|신사|가로수길|청담|도산|도산공원|논현|서초|방배|잠실|석촌|송파|송리단길|문정|홍대|연남|합정|상수|망원|망리단길|신촌|이대|을지로|힙지로|명동|종로|광화문|서촌|북촌|안국|익선|삼청|혜화|대학로|동대문|신당|이태원|경리단길|한남|용산|신용산|용리단길|해방촌|여의도|영등포|문래|마포|공덕|구로|가산|목동|마곡|노원|수유|왕십리|성신여대|성북|판교|분당|정자|수원|행궁|행리단길|광교|동탄|일산|하남|인천|송도|부천|안양|부산|서면|전포|해운대|해리단길|광안리|남포|기장|대구|동성로|대전|광주|전주|울산|강릉|속초|양양|춘천|제주|애월|경주|황리단길|여수|더현대|현대백화점|신세계백화점|신세계|롯데백화점|롯데월드몰|롯데월드타워|스타필드|아이파크몰|타임스퀘어)(?:동|역|구|시|길|점|도)?'
+    || '|seoul|seongsu|hongdae|gangnam|hannam|itaewon|yeonnam|jamsil|busan|jeju|korea|korean'
+    || '|카페|커피|커피숍|커피집|찻집|다방|티룸|디저트|케이크|빵|빵집|베이커리|도넛|베이글|소금빵|크로플|와플|아이스크림|젤라또|빙수|식당|밥|밥집|맛집|음식점|한식|중식|일식|양식|분식|분식집|백반|백반집|국밥|국밥집|국수|국수집|칼국수|냉면|우동|라멘|라면|돈까스|돈가스|덮밥|초밥|스시|오마카세|이자카야|횟집|회|해산물|고깃집|고기집|고기|삼겹살|갈비|곱창|막창|닭갈비|닭발|치킨|통닭|치맥|피자|파스타|버거|햄버거|수제버거|샌드위치|샐러드|브런치|타코|쌀국수|마라탕|훠궈|떡볶이|떡집|김밥|만두|족발|보쌈|술집|호프|맥주|맥주집|수제맥주|포차|포장마차|실내포차|주점|와인|와인바|칵테일|칵테일바|위스키|위스키바|바|펍|라운지|클럽|노래방|소품샵|소품|편집샵|편집숍|쇼룸|옷가게|빈티지|빈티지샵|문구점|꽃집|서점|책방|독립서점|만화카페|보드게임|보드게임카페|방탈출|방탈출카페|피시방|pc방|스튜디오|사진관|셀프사진관|네컷사진|포토부스|포토존|공방|원데이클래스|미용실|헤어샵|네일|네일샵|마사지|스파|찜질방|사우나|헬스장|필라테스|요가|편의점|마트|슈퍼|약국|병원|은행|시장|전통시장|푸드트럭|푸드코트|야시장|플리마켓|팝업|팝업스토어|전시|전시회|전시장|갤러리|미술관|박물관|공원|산책로|놀이터|전망대|루프탑|테라스|주차장|화장실|호텔|모텔|펜션|게스트하우스|한옥|한옥카페|루프탑카페|애견카페|고양이카페|북카페|대형카페|감성카페|디저트카페|브런치카페|베이커리카페|가게|매장|스토어|샵|숍|집|레스토랑|비스트로|다이닝|키친|하우스|맛있는|맛난|예쁜|분위기좋은|감성|핫플|핫플레이스|신상|근처|골목|본점|the|a|my|our|and|of|in|at|cafe|caffe|coffee|coffeeshop|espresso|espressobar|roastery|roasters|tea|tearoom|teahouse|dessert|cake|bakery|bread|bagel|donut|gelato|icecream|brunch|restaurant|diner|dining|bistro|kitchen|table|food|foodtruck|pasta|pizza|burger|taco|tacos|sushi|ramen|izakaya|omakase|bbq|chicken|bar|winebar|wine|cocktail|cocktailbar|whisky|whiskey|beer|pub|lounge|club|rooftop|store|shop|showroom|select|selectshop|vintage|bookstore|books|book|flower|studio|photo|photobooth|gallery|museum|exhibition|market|fleamarket|park|garden|hotel|hostel|guesthouse|house|home|room|place|space|popup|popupstore)+$')
+$$;
+
+-- 이름 끝의 지점 표기를 뗀 이름. 확실한 표기(본점, ○○역점, 아는 동네 + 점)만 뗀다. "정육점" 같은 업종과 "2호점"은 떼지 않는다
 create function public.friend_base_name(p text) returns text language sql immutable set search_path = '' as $$
   select regexp_replace(btrim(normalize(coalesce(p, ''), NFKC)),
-    '\s+(본점|직영점|[0-9]{1,2}호점|[가-힣]{2,6}역점|(서울|성수|서울숲|뚝섬|건대|강남|역삼|선릉|삼성|코엑스|압구정|신사|가로수길|청담|도산|논현|서초|방배|잠실|송파|송리단길|문정|홍대|연남|합정|상수|망원|신촌|이대|을지로|명동|종로|광화문|서촌|북촌|안국|익선|삼청|혜화|대학로|동대문|이태원|한남|용산|용리단길|해방촌|여의도|영등포|문래|마포|공덕|구로|가산|목동|마곡|노원|수유|왕십리|성신여대|판교|분당|정자|수원|행궁동|광교|동탄|일산|하남|인천|송도|부천|안양|부산|서면|전포|해운대|광안리|남포|기장|대구|동성로|대전|광주|전주|울산|강릉|속초|양양|춘천|제주|애월|경주|여수)점)$', '')
+    '\s+(본점|직영점|[가-힣]{2,6}역점|(서울|성수|서울숲|뚝섬|건대|강남|역삼|선릉|삼성|코엑스|압구정|신사|가로수길|청담|도산|논현|서초|방배|잠실|송파|송리단길|문정|홍대|연남|합정|상수|망원|신촌|이대|을지로|명동|종로|광화문|서촌|북촌|안국|익선|삼청|혜화|대학로|동대문|이태원|한남|용산|용리단길|해방촌|여의도|영등포|문래|마포|공덕|구로|가산|목동|마곡|노원|수유|왕십리|성신여대|판교|분당|정자|수원|행궁동|광교|동탄|일산|하남|인천|송도|부천|안양|부산|서면|전포|해운대|광안리|남포|기장|대구|동성로|대전|광주|전주|울산|강릉|속초|양양|춘천|제주|애월|경주|여수)점)$', '')
 $$;
 
 -- 숨기기에 사용하는 이름 키. 판정에 사용하는 키를 모두 포함하고 "○○점"은 종류와 관계없이 뗀 키도 넣는다
@@ -161,13 +185,17 @@ create function public.friend_road_no(p text) returns text language sql immutabl
     from regexp_match(normalize(coalesce(p, ''), NFKC), '([가-힣0-9]+(?:로|길)(?:\s*[0-9]+(?:번|[가-힣])?길)?)\s+(?:지하\s*)?([0-9]+(?:-[0-9]+)?)(?![0-9가-힣-])') m
 $$;
 
+-- 유효하지 않은 좌표는 무한히 멀다. 소수점 7자리(약 1cm)로 맞춰 아주 작은 수의 언더플로(22003)도 막는다
 create function public.friend_distance_m(lat1 double precision, lng1 double precision, lat2 double precision, lng2 double precision)
 returns double precision language sql immutable set search_path = '' as $$
-  select 111320 * sqrt(power(lat1 - lat2, 2) + power((lng1 - lng2) * cos(radians((lat1 + lat2) / 2)), 2))
+  select case when lat1 between -90 and 90 and lng1 between -180 and 180 and lat2 between -90 and 90 and lng2 between -180 and 180 then
+    111320 * sqrt(power((round(lat1 * 1e7) - round(lat2 * 1e7)) / 1e7, 2)
+                + power((round(lng1 * 1e7) - round(lng2 * 1e7)) / 1e7 * cos(radians((round(lat1 * 1e7) + round(lat2 * 1e7)) / 2e7)), 2))
+    else 'Infinity' end
 $$;
 
--- 확실할 때만 true. 이름이 같고(지점 표기 포함) 도로명 번호도 같으면 80m 안, 번호를 모르면 50m 안, 한쪽만 지점 표기가 있으면 40m 안.
--- 도로명 번호가 둘 다 있는데 다르면 다른 곳. 지점을 적지 않은 체인은 도로명 번호가 같아야 한다.
+-- 확실할 때만 true. 이름이 기호까지 같고(지점 표기 포함) 도로명 번호도 같으면 80m 안, 번호를 모르면 50m 안, 한쪽만 지점 표기가 있으면 40m 안.
+-- 도로명 번호가 둘 다 있는데 다르면 다른 곳. 지점을 적지 않은 체인은 도로명 번호가 같고 20m 안이어야 한다.
 create function public.friend_same_place(
   p_name1 text, p_addr1 text, p_lat1 double precision, p_lng1 double precision,
   p_name2 text, p_addr2 text, p_lat2 double precision, p_lng2 double precision
@@ -175,23 +203,28 @@ create function public.friend_same_place(
 declare
   v_bad constant text := U&'[\0001-\001F\007F-\009F\00AD\034F\061C\115F\1160\17B4\17B5\180B-\180F\200B-\200F\202A-\202E\2060-\206F\3164\FE00-\FE0F\FEFF\FFA0]';
   v_unknown constant text := '[^ -~가-힣ㄱ-ㅎㅏ-ㅣぁ-ヿ一-龥·‘’“”…–—]';
-  v_generic constant text[] := array['카페', '식당', '맛집', '술집', '포토존', '팝업', '팝업스토어', '전시', '전시회', '공원', '주차장', '편집샵', '빵집', '베이커리', '레스토랑', '갤러리', '시장'];
-  v_chains constant text[] := array['스타벅스', 'starbucks', '투썸플레이스', '이디야', '이디야커피', '메가커피', '메가mgc커피', '컴포즈커피', '빽다방', '할리스', '할리스커피', '파스쿠찌', '폴바셋', '블루보틀', '블루보틀커피', '맥도날드', '버거킹', '롯데리아', '맘스터치', 'kfc', '서브웨이', '쉐이크쉑', '파리바게뜨', '뚜레쥬르', '던킨', '배스킨라빈스', '올리브영', '다이소', 'gs25', 'cu', '세븐일레븐', '교촌치킨', 'bhc', 'bbq', '노브랜드버거', '본죽', '역전할머니맥주', '성심당', '런던베이글뮤지엄', '노티드', '카페노티드', '젠틀몬스터', '무신사스탠다드', '아더에러', '공차', '매머드', '더벤티', '커피빈', '엔제리너스', '탐앤탐스', '이마트24', '미니스톱', '설빙', '감성커피', '하삼동커피', '명륜진사갈비', '새마을식당', '홍콩반점', '한신포차', '본도시락', '한솥', '김밥천국', '이삭토스트', '에그드랍', '노브랜드', '탐앤'];
-  k1 text; k2 text; b1 text; b2 text; r1 text; r2 text; d double precision;
+  -- 세 글자 이상이면 이름 어디에 있어도, 두 글자면 이름 앞에 있을 때 체인으로 본다
+  v_chains constant text[] := array['스타벅스', 'starbucks', '투썸', 'twosome', '이디야', 'ediya', '메가커피', '메가mgc커피', 'megacoffee', '컴포즈커피', 'composecoffee', '빽다방', '할리스', 'hollys', '파스쿠찌', '폴바셋', 'paulbassett', '블루보틀', 'bluebottle', '맥도날드', 'mcdonald', '버거킹', 'burgerking', '롯데리아', 'lotteria', '맘스터치', 'kfc', '서브웨이', 'subway', '쉐이크쉑', 'shakeshack', '파이브가이즈', 'fiveguys', '파리바게뜨', 'parisbaguette', '뚜레쥬르', 'touslesjours', '던킨', 'dunkin', '배스킨라빈스', 'baskinrobbins', '크리스피크림', '올리브영', 'oliveyoung', '다이소', 'daiso', 'gs25', 'cu', '세븐일레븐', '7eleven', 'seveneleven', '이마트24', 'emart24', '미니스톱', '교촌치킨', 'bhc', 'bbq', '굽네', '푸라닭', '노브랜드', '본죽', '역전할머니맥주', '성심당', '런던베이글뮤지엄', 'londonbagelmuseum', '노티드', 'knotted', '아우어베이커리', '누데이크', 'nudake', '젠틀몬스터', 'gentlemonster', '탬버린즈', 'tamburins', '아더에러', 'adererror', '무신사', 'musinsa', '공차', 'gongcha', '매머드', '더벤티', '커피빈', 'coffeebean', '엔제리너스', '탐앤', '설빙', 'sulbing', '감성커피', '하삼동커피', '명륜진사갈비', '새마을식당', '홍콩반점', '한신포차', '본도시락', '한솥', '김밥천국', '이삭토스트', '에그드랍', 'eggdrop', '샤브올데이', '애슐리', '빕스', '아웃백', 'outback',
+    '인생네컷', 'life4cuts', '포토이즘', 'photoism', '하루필름', 'harufilm', '포토그레이', 'photogray', '셀픽스', 'selfix', '모노맨션', '돈룩업', '비룸', '포토시그니처', '플랜비스튜디오', '아트박스', 'artbox', '버터', '모던하우스', '교보문고', '영풍문고', '알라딘', '핫트랙스', '유니클로', 'uniqlo', '자라', 'zara', '에잇세컨즈', '스파오', 'spao', '탑텐', '나이키', 'nike', '아디다스', 'adidas', '뉴발란스', 'newbalance', '에이비씨마트', 'abcmart', '시코르', '이니스프리', 'innisfree', '오설록', 'osulloc', '이솝', 'aesop', '러쉬', '논픽션', 'nonfiction', '이케아', '자주', '무인양품', 'muji', '카카오프렌즈', '라인프렌즈', '마뗑킴', 'matinkim', '마리떼', '커버낫', '디스이즈네버댓', 'thisisneverthat', '이미스', '코인노래', '메가박스', 'cgv', '롯데시네마'];
+  k1 text; k2 text; b1 text; b2 text; n1 text; n2 text; r1 text; r2 text; d double precision;
 begin
-  if p_lat1 is null or p_lng1 is null or p_lat2 is null or p_lng2 is null then return false; end if;
+  -- 좌표 범위를 먼저 확인한 뒤에만 계산한다 (Infinity 등은 뺄셈에서 22003)
+  if not public.friend_valid_point(p_lat1, p_lng1) or not public.friend_valid_point(p_lat2, p_lng2) then return false; end if;
   if abs(p_lat1 - p_lat2) > 0.0008 or abs(p_lng1 - p_lng2) > 0.0012 then return false; end if;
   if p_name1 ~ v_bad or p_name2 ~ v_bad then return false; end if;
   -- 이름 키에서 지워지는 문자(키릴, 강세 문자, 그림 문자 등)가 있으면 비교하지 않는다
   if normalize(p_name1, NFKC) ~ v_unknown or normalize(p_name2, NFKC) ~ v_unknown then return false; end if;
   d := public.friend_distance_m(p_lat1, p_lng1, p_lat2, p_lng2);
   if d > 80 then return false; end if;
+  n1 := public.friend_base_name(p_name1);
+  n2 := public.friend_base_name(p_name2);
   k1 := public.friend_name_key(p_name1);
   k2 := public.friend_name_key(p_name2);
-  b1 := public.friend_name_key(public.friend_base_name(p_name1));
-  b2 := public.friend_name_key(public.friend_base_name(p_name2));
-  if b1 <> b2 and k1 <> k2 then return false; end if;
-  if char_length(b1) < 2 or b1 = any (v_generic) or k1 = any (v_generic) then return false; end if;
+  b1 := public.friend_name_key(n1);
+  b2 := public.friend_name_key(n2);
+  if not (k1 = k2 and public.friend_name_sig(p_name1) = public.friend_name_sig(p_name2))
+     and not (b1 = b2 and public.friend_name_sig(n1) = public.friend_name_sig(n2)) then return false; end if;
+  if char_length(b1) < 2 or char_length(b2) < 2 or public.friend_is_generic(b1) or public.friend_is_generic(b2) then return false; end if;
   -- 둘 다 지점 표기가 있는데 다르면 다른 지점
   if k1 <> k2 and k1 <> b1 and k2 <> b2 then return false; end if;
   if k1 <> k2 and d > 40 then return false; end if;
@@ -199,7 +232,10 @@ begin
   r2 := public.friend_road_no(p_addr2);
   if r1 is not null and r2 is not null and r1 <> r2 then return false; end if;
   if (r1 is null or r2 is null) and d > 50 then return false; end if;
-  if exists (select 1 from unnest(v_chains) c where starts_with(k1, c)) and (k1 <> k2 or k1 = b1) and (r1 is null or r2 is null) then return false; end if;
+  if (k1 <> k2 or k1 = b1) and (r1 is null or r2 is null or d > 20)
+     and exists (select 1 from unnest(v_chains) c where case when char_length(c) > 2 then strpos(k1, c) > 0 else starts_with(k1, c) end) then
+    return false;
+  end if;
   return true;
 end;
 $$;
@@ -235,25 +271,30 @@ $$;
 
 -- 서버 분석 결과 그대로인 장소인지 (직접 추가·수정한 곳 제외)
 create function public.friend_is_analyzed(p public.places) returns boolean language sql stable security definer set search_path = '' as $$
-  select p.origin = 'ai' and p.lat is not null and exists (
+  select p.origin = 'ai' and p.lat between -90 and 90 and p.lng between -180 and 180 and exists (
     select 1 from public.posts po
       join public.friend_place_evidence e on e.hash = public.friend_evidence_hash(po.post_key, p.place_name, p.address, p.lat, p.lng)
      where po.id = p.post_id and po.user_id = p.user_id)
 $$;
 
--- 본인이 숨긴 가게인지. 이름 키가 하나라도 같고 300m 안이면 숨긴 것으로 판정한다 (판정보다 넓다)
+-- 본인이 숨긴 가게인지. 이름 키가 하나라도 같고 300m 안이면 숨긴 것으로 판정한다 (판정보다 넓다).
+-- 어느 쪽이든 좌표가 없거나 유효하지 않으면 이름만으로 숨긴 것으로 판정한다
 create function public.friend_is_hidden(p public.places) returns boolean language sql stable security definer set search_path = '' as $$
-  select exists (
-    select 1 from unnest(public.friend_hide_keys(p.place_name)) k
-      join public.friend_hidden_places h on h.user_id = p.user_id and h.key = k
-     where (h.until is null or h.until > now())
-       and public.friend_distance_m(h.lat, h.lng, p.lat, p.lng) <= 300)
+  with h as materialized (   -- 이름 키로 먼저 좁힌다 (거리 계산이 비싸다)
+    select x.lat, x.lng from unnest(public.friend_hide_keys(p.place_name)) k
+      join public.friend_hidden_places x on x.user_id = p.user_id and x.key = k
+     where x.until is null or x.until > now())
+  select exists (select 1 from h
+    where h.lat is null or not public.friend_valid_point(p.lat, p.lng) or public.friend_distance_m(h.lat, h.lng, p.lat, p.lng) <= 300)
 $$;
 
--- 비교 대상: 최근에 저장한 1,000곳. 화면(friend_candidates)과 같은 목록이라 비교하는 곳은 모두 미리 뺄 수 있다
+-- 비교 대상: 최근에 저장한 2,000행 안에서 1,000곳. 화면(friend_candidates)과 같은 목록이라 비교하는 곳은 모두 미리 뺄 수 있다.
+-- 먼저 잘라야 상대가 장소를 많이 저장해도 내 조회가 느려지지 않는다 (places_user_created_idx)
 create function public.friend_pool(p_user uuid) returns setof public.places language sql stable security definer set search_path = '' as $$
-  select pl.* from public.places pl
-   where pl.user_id = p_user and public.friend_is_analyzed(pl)
+  with recent as materialized (
+    select pl.* from public.places pl where pl.user_id = p_user order by pl.created_at desc limit 2000)
+  select pl.* from recent pl
+   where pl.lat between -90 and 90 and pl.lng between -180 and 180 and public.friend_is_analyzed(pl::public.places)
    order by pl.created_at desc, pl.id
    limit 1000
 $$;
@@ -263,8 +304,8 @@ create function public.friend_is_paused(p_user uuid) returns boolean language sq
 $$;
 
 create function public.friend_visible_matches(p_pair uuid)
-returns table (place_a uuid, place_b uuid) language sql stable security definer set search_path = '' as $$
-  select m.place_a, m.place_b
+returns table (place_a uuid, place_b uuid, week date) language sql stable security definer set search_path = '' as $$
+  select m.place_a, m.place_b, m.week
     from public.friend_pairs p
     join public.friend_matches m on m.pair_id = p.id
     join public.places a on a.id = m.place_a and a.user_id = p.user_a
@@ -320,7 +361,8 @@ begin
       continue when exists (
         select 1 from public.friend_compared c join public.places x on x.id = c.place_id
          where c.pair_id = p.id and c.user_id = v_user and x.origin = 'ai'
-           and abs(x.lat - r.lat) < 0.0008 and abs(x.lng - r.lng) < 0.0012
+           -- case라야 범위를 확인하기 전에 빼지 않는다
+           and case when x.lat between -90 and 90 and x.lng between -180 and 180 then abs(x.lat - r.lat) < 0.0008 and abs(x.lng - r.lng) < 0.0012 else false end
            and public.friend_same_place(x.place_name, x.address, x.lat, x.lng, r.place_name, r.address, r.lat, r.lng));
       -- 지우는 중이거나 이미 지운 장소는 건너뛴다
       perform 1 from public.places x where x.id = r.id for key share skip locked;
@@ -338,7 +380,7 @@ begin
                where c.pair_id = p.id and public.friend_is_analyzed(e) and not public.friend_is_hidden(e)),
          m as materialized (
            select a.id as a_id, b.id as b_id, greatest(a.created_at, b.created_at) as saved
-             from a join b on abs(a.lat - b.lat) < 0.0008 and abs(a.lng - b.lng) < 0.0012
+             from a join b on abs(a.lat - b.lat) < 0.0008 and abs(a.lng - b.lng) < 0.0012 -- a·b는 materialized라 범위 확인이 끝난 행만 있다
               and public.friend_same_place(a.place_name, a.address, a.lat, a.lng, b.place_name, b.address, b.lat, b.lng))
     select m.a_id, m.b_id from m
      where (select count(*) from m x where x.a_id = m.a_id) = 1   -- 상대의 여러 곳과 맞으면 애매하다
@@ -349,7 +391,7 @@ begin
     exit when v_room = 0;
     continue when (select count(*) from (select 1 from public.places x where x.id in (r.a_id, r.b_id) for key share skip locked) y) < 2;
     v_room := v_room - 1;
-    insert into public.friend_matches (pair_id, place_a, place_b) values (p.id, r.a_id, r.b_id);
+    insert into public.friend_matches (pair_id, place_a, place_b, week) values (p.id, r.a_id, r.b_id, public.friend_week());
   end loop;
   update public.friend_pairs f set last_batch_week = public.friend_week() where f.id = p.id;
 end;
@@ -504,10 +546,11 @@ begin
   end if;
   if public.friend_count(v_uid) >= 10 then raise exception 'LIMIT_EXCEEDED' using errcode = '22023'; end if;
   if public.friend_count(v_other) >= 10 then raise exception 'NOT_FOUND' using errcode = 'P0002'; end if;
-  insert into public.friend_pairs as p (user_a, user_b, requested_at, accepted_at)
-  values (least(v_uid, v_other), greatest(v_uid, v_other), f.created_at, f.expires_at - interval '48 hours')
+  insert into public.friend_pairs as p (user_a, user_b, requested_at, accepted_at, seen_a, seen_b)
+  values (least(v_uid, v_other), greatest(v_uid, v_other), f.created_at, f.expires_at - interval '48 hours', public.friend_week(), public.friend_week())
   on conflict (user_a, user_b) do update
-     set active = true, ended_at = null, name_a = null, name_b = null, requested_at = excluded.requested_at, accepted_at = excluded.accepted_at, connected_at = now()
+     set active = true, ended_at = null, name_a = null, name_b = null, requested_at = excluded.requested_at, accepted_at = excluded.accepted_at, connected_at = now(),
+         seen_a = excluded.seen_a, seen_b = excluded.seen_b
    where not p.active
   returning p.id into v_pair;
   if v_pair is null then
@@ -522,11 +565,11 @@ end;
 $$;
 
 -- 7. 해제와 차단 ------------------------------------------------------------------------
+-- 상대가 정지 중이어도 끊는다 (정지가 풀려도 되살아나지 않게). 이미 끊긴 연결도 같은 응답이라 상대가 정지됐는지 알 수 없다
 create function public.friend_disconnect(p_pair_id uuid) returns void language plpgsql security definer set search_path = '' as $$
 declare v_uid uuid := public.friend_me();
 begin
-  perform 1 from public.friend_pairs p where p.id = p_pair_id and p.active and v_uid in (p.user_a, p.user_b)
-     and public.friend_is_active(p.user_a) and public.friend_is_active(p.user_b) for update;
+  perform 1 from public.friend_pairs p where p.id = p_pair_id and v_uid in (p.user_a, p.user_b) for update;
   if not found then raise exception 'NOT_FOUND' using errcode = 'P0002'; end if;
   perform public.friend_end_pair(p_pair_id);
 end;
@@ -582,39 +625,46 @@ begin
           -- 다시 넣어 다음 월요일에 돌아오는 곳이면 returns_at. 계속 숨기는 행이 하나라도 있으면 null
          cross join lateral (
            select count(*) as n, case when bool_and(x.until is not null) then max(x.until) end as returns_at
-             from unnest(public.friend_hide_keys(pl.place_name)) k
-             join public.friend_hidden_places x on x.user_id = v_uid and x.key = k
-            where (x.until is null or x.until > now()) and public.friend_distance_m(x.lat, x.lng, pl.lat, pl.lng) <= 300) h) c
+             from (select y.* from unnest(public.friend_hide_keys(pl.place_name)) k
+                     join public.friend_hidden_places y on y.user_id = v_uid and y.key = k
+                    where y.until is null or y.until > now() offset 0) x   -- offset 0: 이름 키로 먼저 좁힌 뒤 거리를 계산한다
+            where x.lat is null or public.friend_distance_m(x.lat, x.lng, pl.lat, pl.lng) <= 300) h) c
      where c.visited_at is null or c.hidden);
 end;
 $$;
 
--- 숨기기는 바로, 다시 넣기는 다음 월요일부터 반영한다
+-- 숨기기는 바로, 다시 넣기는 다음 월요일부터 반영한다. 좌표가 없거나 유효하지 않으면 이름만으로 숨긴다
 create function public.friend_set_place_excluded(p_place_id uuid, p_excluded boolean) returns void language plpgsql security definer set search_path = '' as $$
 declare
   v_uid uuid := public.friend_me();
   r public.places;
+  v_keys text[];
 begin
   if p_excluded is null then raise exception 'BAD_REQUEST' using errcode = '22023'; end if;
-  select * into r from public.places pl where pl.id = p_place_id and pl.user_id = v_uid and pl.lat is not null;
+  select * into r from public.places pl where pl.id = p_place_id and pl.user_id = v_uid;
   if not found then raise exception 'NOT_FOUND' using errcode = 'P0002'; end if;
+  if not public.friend_valid_point(r.lat, r.lng) then r.lat := null; r.lng := null; end if;
+  v_keys := public.friend_hide_keys(r.place_name);
   delete from public.friend_hidden_places h where h.user_id = v_uid and h.until <= now();
   if not p_excluded then
     update public.friend_hidden_places h set until = public.friend_next_week_at()
-     where h.user_id = v_uid and h.until is null and h.key = any (public.friend_hide_keys(r.place_name))
-       and public.friend_distance_m(h.lat, h.lng, r.lat, r.lng) <= 300;
+     where h.user_id = v_uid and h.until is null and h.key = any (v_keys)
+       and (h.lat is null or r.lat is null or public.friend_distance_m(h.lat, h.lng, r.lat, r.lng) <= 300);
     return;
   end if;
   if (select count(*) from public.friend_hidden_places h where h.user_id = v_uid) >= 6000 then
     raise exception 'HIDE_LIMIT' using errcode = '22023';
   end if;
+  insert into public.friend_hidden_places as h (user_id, key, lat, lng) select distinct v_uid, k, r.lat, r.lng from unnest(v_keys) k
+  on conflict (user_id, key, lat, lng) do update set until = null;
   -- 함께 숨는 저장도 각자 행을 만들어, 하나를 다시 넣어도 나머지가 풀리지 않게 한다
   insert into public.friend_hidden_places as h (user_id, key, lat, lng)
   select distinct v_uid, k, pl.lat, pl.lng
     from public.places pl cross join lateral unnest(public.friend_hide_keys(pl.place_name)) k
-   where pl.user_id = v_uid and pl.lat is not null
-     and (pl.id = r.id or (abs(pl.lat - r.lat) < 0.004 and public.friend_distance_m(pl.lat, pl.lng, r.lat, r.lng) <= 300
-                           and public.friend_hide_keys(pl.place_name) && public.friend_hide_keys(r.place_name)))
+   where pl.user_id = v_uid
+     and case when pl.lat between -90 and 90 and pl.lng between -180 and 180 then r.lat is null or abs(pl.lat - r.lat) < 0.004 else false end
+     and (r.lat is null or public.friend_distance_m(pl.lat, pl.lng, r.lat, r.lng) <= 300)
+     and public.friend_hide_keys(pl.place_name) && v_keys
    order by k, pl.lat, pl.lng
    limit 300
   on conflict (user_id, key, lat, lng) do update set until = null;
@@ -632,6 +682,10 @@ begin
   v_other := case when p.user_a = v_uid then p.user_b else p.user_a end;
   if v_other is null or not public.friend_is_active(v_other) then raise exception 'NOT_FOUND' using errcode = 'P0002'; end if;
   perform public.friend_run_batch(p.id);
+  update public.friend_pairs f
+     set seen_a = case when f.user_a = v_uid then public.friend_week() else f.seen_a end,
+         seen_b = case when f.user_b = v_uid then public.friend_week() else f.seen_b end
+   where f.id = p.id and f.active and (case when f.user_a = v_uid then f.seen_a else f.seen_b end) is distinct from public.friend_week();
   return jsonb_build_object(
     'nickname', (select f.nickname from public.friend_profiles f where f.user_id = v_other),
     'next_batch_at', public.friend_next_week_at(),
@@ -645,6 +699,17 @@ begin
 end;
 $$;
 
+-- 친구 목록의 겹친 수. 본인이 마지막으로 연 주까지 열린 것만 센다 (상대가 먼저 열어 비교한 시각이 수에 드러나지 않게).
+-- 한 친구의 계산이 실패해도 목록 전체를 막지 않는다 (끊기와 차단을 계속 할 수 있게)
+create function public.friend_overlap_count(p_pair uuid, p_seen date) returns integer language plpgsql stable security definer set search_path = '' as $$
+begin
+  return (select count(*)::integer from public.friend_visible_matches(p_pair) m where m.week <= p_seen);
+exception when others then
+  raise warning 'friend_overlap_count: %', sqlstate;
+  return 0;
+end;
+$$;
+
 -- 비교를 실행하지 않는다. 비교가 오래 걸려도 목록을 열어 끊거나 차단할 수 있게 한다
 create function public.friend_state() returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
@@ -654,11 +719,11 @@ begin
     'profile', (select jsonb_build_object('nickname', f.nickname, 'paused', f.paused, 'hidden_until', case when f.hidden_until > now() then f.hidden_until end) from public.friend_profiles f where f.user_id = v_uid),
     'next_batch_at', public.friend_next_week_at(),
     'friends', (
-      select coalesce(jsonb_agg(jsonb_build_object('id', p.id, 'nickname', f.nickname, 'overlap_count', (select count(*) from public.friend_visible_matches(p.id))) order by p.connected_at, p.id), '[]')
+      select coalesce(jsonb_agg(jsonb_build_object('id', p.id, 'nickname', f.nickname, 'overlap_count', public.friend_overlap_count(p.id, case when p.user_a = v_uid then p.seen_a else p.seen_b end)) order by p.connected_at, p.id), '[]')
         from public.friend_pairs p
         join public.friend_profiles f on f.user_id = case when p.user_a = v_uid then p.user_b else p.user_a end
        where p.active and v_uid in (p.user_a, p.user_b) and public.friend_is_active(f.user_id)),
-    -- 끊긴 연결(이유 구분 없음). 차단만 할 수 있다
+    -- 지금 보이지 않는 연결(이유 구분 없음). 완전히 끊거나 차단할 수 있다
     'past', (
       select coalesce(jsonb_agg(jsonb_build_object('id', p.id, 'nickname', coalesce(case when p.user_a = v_uid then p.name_b else p.name_a end, f.nickname)) order by p.id), '[]')
         from public.friend_pairs p

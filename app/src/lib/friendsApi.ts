@@ -2,7 +2,7 @@
  * 친구 RPC 호출 (supabase-js). 파싱·문구는 friends.ts. 모든 함수는 서버가 auth.uid() 로 본인을 확인한다.
  */
 import {
-  classifyFriendError, parseAccepted, parseCandidates, parseConfirm, parseFriendState, parseInvite, parseOverlaps,
+  CALL_TIMEOUT_MS, classifyFriendError, parseAccepted, parseCandidates, parseConfirm, parseFriendState, parseInvite, parseOverlaps, withTimeout,
   type Candidate, type ConfirmResult, type FriendError, type FriendOverlaps, type FriendState,
 } from './friends';
 import { supabase } from './supabase';
@@ -12,7 +12,8 @@ export type FriendResult<T> = { ok: true; value: T } | { ok: false; error: Frien
 async function call<T>(fn: string, args: Record<string, unknown>, parse: (raw: unknown) => T | null): Promise<FriendResult<T>> {
   if (!supabase) return { ok: false, error: 'network' };
   try {
-    const { data, error } = await supabase.rpc(fn, args);
+    const abort = new AbortController();
+    const { data, error } = await withTimeout(supabase.rpc(fn, args).abortSignal(abort.signal), CALL_TIMEOUT_MS, () => abort.abort());
     if (error) {
       // 코드·이름이 로그에 남지 않게 인자는 적지 않는다
       console.log(`[friends] ${fn} error=${error.code}`);

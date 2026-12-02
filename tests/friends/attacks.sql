@@ -265,7 +265,6 @@ begin
   p := t.connect(1, 2);
   update auth.users set banned_until = now() + interval '1 day' where id = t.uid(2);
   perform t.login(1);
-  perform t.fails('정지된 친구의 연결 해제도 해제된 연결과 같은 오류', format('select public.friend_disconnect(%L)', p), 'NOT_FOUND');
   perform t.fails('정지된 친구의 겹친 곳은 보이지 않는다', format('select public.friend_overlaps(%L)', p), 'NOT_FOUND');
   perform t.eq('정지된 친구는 목록에 없다', public.friend_state() -> 'friends', '[]'::jsonb);
   perform t.login(2);
@@ -288,6 +287,15 @@ begin
   perform t.login(1);
   perform t.fails('정지된 사람의 수락은 확정할 수 없다', format('select public.friend_confirm_invite(%L, %L)', i ->> 'id', c ->> 'check_code'), 'NOT_FOUND');
   perform t.reset();
+  -- 정지된 동안 끊으면 정지가 풀려도 되살아나지 않는다. 이미 끊긴 연결을 끊어도 같은 응답이라 정지 여부를 알 수 없다
+  perform t.save(1, '어니언', 37.5446, 127.0587); perform t.save(2, '어니언', 37.5446, 127.0587);
+  p := t.connect(1, 2);
+  update auth.users set banned_until = now() + interval '1 day' where id = t.uid(2);
+  perform t.login(1); perform public.friend_disconnect(p); perform public.friend_disconnect(p);
+  update auth.users set banned_until = null where id = t.uid(2);
+  perform t.eq('정지된 동안 끊은 연결은 되살아나지 않는다', public.friend_state() -> 'friends', '[]'::jsonb);
+  perform t.eq('상대에게도 되살아나지 않는다', (select public.friend_state() from t.login(2)) -> 'friends', '[]'::jsonb);
+  perform t.reset();
 end $$;
 
 -- 8. 같은 가게 판정 --------------------------------------------------------------------
@@ -305,6 +313,7 @@ begin
   perform t.eq('지점 이름이 없는 체인은 주소로 확인하지 못하면 다른 곳', public.friend_same_place('스타벅스', null, 37.5, 127, '스타벅스', null, 37.5, 127), false);
   perform t.eq('체인도 도로명 번호가 같으면 같은 곳', public.friend_same_place('스타벅스', '서울 성동구 왕십리로 83', 37.5, 127, '스타벅스', '서울특별시 성동구 왕십리로 83 1층', 37.5, 127), true);
   perform t.eq('도로명 번호가 다르면 다른 곳', public.friend_same_place('어니언', '서울 성동구 왕십리로 83', 37.5, 127, '어니언', '서울 성동구 왕십리로 91', 37.5, 127), false);
+  perform t.eq('지점 이름이 없는 체인은 도로명 번호가 같아도 20m 안만', public.friend_same_place('GS25', '서울 강남구 영동대로 513', 37.5, 127, 'GS25', '서울 강남구 영동대로 513', 37.50027, 127), false);
   perform t.eq('흔한 이름은 비교하지 않는다', public.friend_same_place('카페', null, 37.5, 127, '카페', null, 37.5, 127), false);
   perform t.eq('포함 관계는 같은 곳이 아니다', public.friend_same_place('카페 어니언', null, 37.5, 127, '어니언', null, 37.5, 127), false);
   perform t.eq('보이지 않는 글자가 있으면 비교하지 않는다', public.friend_same_place(U&'어니\200B언', null, 37.5, 127, '어니언', null, 37.5, 127), false);
@@ -316,6 +325,17 @@ begin
     ('밥집', '밥집', '강남대로 102길 30', '강남대로 102길 12'), ('스타벅스', '스타벅스', '종로 3가 10', '종로 3가 99')) x (a, b, r1, r2) loop
     perform t.eq('오판 사례', v, false);
   end loop;
+  for v in select public.friend_same_place(x.a, null, 37.5, 127, x.b, null, 37.50004, 127) from (values
+    ('소품샵', '소품샵'), ('포장마차', '포장마차'), ('떡볶이', '떡볶이'), ('편의점', '편의점'), ('푸드트럭', '푸드트럭'), ('cafe', 'CAFE'), ('The Coffee', 'the coffee'), ('wine bar', 'WINE BAR'),
+    ('성수 카페', '성수 카페'), ('성수동 소품샵', '성수동 소품샵'), ('성수 팝업', '성수 팝업'), ('홍대 와인바', '홍대 와인바'), ('Seongsu Cafe', 'seongsu cafe'), ('강남역 맛집', '강남역 맛집'), ('더현대 팝업', '더현대 팝업'),
+    ('인생네컷', '인생네컷'), ('인생네컷 성수', '인생네컷 성수'), ('무신사 스토어', '무신사 스토어'), ('무신사 스탠다드', '무신사 스탠다드'), ('포토이즘박스', '포토이즘박스'), ('유니클로', '유니클로'), ('Starbucks', 'starbucks'), ('성수 올리브영', '성수 올리브영'),
+    ('난포', '난포 2호점'), ('난포 1호점', '난포'), ('난포 본점', '난포 2호점'), ('난포 1호점', '난포 2호점'),
+    ('A&B 커피', 'AB 커피'), ('1/2 바', '12 바'), ('1.5 바', '15 바'), ('1 2 바', '12 바'), ('C# 바', 'C 바'), ('A-B 서점', 'A/B 서점')) x (a, b) loop
+    perform t.eq('흔한 이름·체인·호점·기호 오판', v, false);
+  end loop;
+  perform t.eq('기호까지 같은 이름', public.friend_same_place('A&B 커피', null, 37.5, 127, 'a&b커피', null, 37.5, 127), true);
+  perform t.eq('양쪽 호점이 같다', public.friend_same_place('난포 2호점', null, 37.5, 127, '난포2호점', null, 37.5, 127), true);
+  perform t.eq('흔한 말이 들어가도 고유한 이름이면 비교한다', public.friend_same_place('어니언 카페 성수', null, 37.5, 127, '어니언 카페 성수', null, 37.5, 127), true);
   perform t.eq('띄어 쓴 도로명과 붙여 쓴 도로명은 같다', public.friend_road_no('서울 강남구 강남대로 102길 30'), public.friend_road_no('강남대로102길 30'));
   perform t.eq('좌표가 없으면 비교하지 않는다', public.friend_same_place('어니언', null, null, null, '어니언', null, 37.5, 127), false);
 end $$;
@@ -379,6 +399,97 @@ begin
   perform t.save(2, '밥집', 37.5, 127, '30 days', false, 'youtube:addr', '왕십리로 91');
   p := t.connect(1, 2);
   perform t.eq('주소를 바꿔 넣은 저장은 증거가 없다', (select count(*) from public.friend_compared where user_id = t.uid(2)), 0::bigint);
+  perform t.reset();
+end $$;
+
+-- 8-2. 유효하지 않은 좌표로 상대의 화면을 막는 시도 -----------------------------------------------
+do $$
+declare p uuid; x uuid; v jsonb; k text;
+begin
+  foreach k in array array['1e300', '1e200', '-1e308', '"Infinity"', '"-Infinity"', '"NaN"', '95', '-90.0001', '5e-324', '1e-200'] loop
+    perform t.save(1, '온량밥집', 37.5, 127); perform t.save(2, '온량밥집', 37.5, 127);
+    perform t.save(1, '난포밥집', 37.6, 127); perform t.save(2, '난포밥집', 37.6, 127);
+    perform t.save(3, '온량밥집', 37.5, 127);
+    p := t.connect(1, 2); perform t.connect(2, 3);
+    perform t.login(1);
+    perform public.save_analysis('youtube:evil', 'https://youtu.be/x', 'youtube', 'c', null, null,
+      format('[{"place_name": "온량밥집", "lat": %s, "lng": %s, "naver_map_url": "https://map.naver.com/", "kakao_map_url": "https://map.kakao.com/"}]', k, case when k ~ 'e-' then '5e-324' else '127' end)::jsonb);
+    select pl.id into x from public.places pl join public.posts po on po.id = pl.post_id where po.post_key = 'youtube:evil';
+    perform public.friend_set_place_excluded(x, true);
+    if k !~ 'e-' then
+      perform t.eq('좌표 ' || k || '로 숨겨도 같은 이름의 장소가 드러나지 않는다', t.names(2, p), array['난포밥집']);
+    end if;
+    perform t.login(2);
+    v := public.friend_state();
+    perform t.eq('좌표 ' || k || ' 뒤에도 상대가 목록을 연다', jsonb_array_length(v -> 'friends'), 2);
+    perform public.friend_candidates();
+    update public.friend_pairs set last_batch_week = last_batch_week - 7;
+    perform public.friend_overlaps(p);
+    perform t.login(1); perform public.friend_overlaps(p); perform public.friend_candidates();
+    -- 숨기기를 풀 수 있다
+    perform public.friend_set_place_excluded(x, false);
+    update public.friend_hidden_places set until = now() where until is not null;
+    perform t.next_week(p);
+    perform t.eq('좌표 ' || k || ' 숨기기를 푼다', t.names(2, p), array['난포밥집', '온량밥집']);
+    perform t.login(2); perform public.friend_disconnect(p);
+    perform t.reset();
+  end loop;
+  -- 좌표가 없는 저장도 이름으로 숨긴다
+  perform t.save(1, '온량밥집', 37.5, 127); x := t.save(1, '온량밥집', null, null, '30 days', false, 'youtube:nogeo'); perform t.save(2, '온량밥집', 37.5, 127);
+  perform t.login(1); perform public.friend_set_place_excluded(x, true);
+  p := t.connect(1, 2);
+  perform t.eq('좌표가 없는 저장을 숨겨도 드러나지 않는다', t.names(2, p), '{}'::text[]);
+  perform t.reset();
+  x := t.save(1, '집앞', null, null, '30 days', false, 'youtube:nogeo'); perform t.save(1, '집앞', 37.5, 127); perform t.save(1, '집앞', 37.7, 127);
+  perform t.login(1); perform public.friend_set_place_excluded(x, true);
+  perform public.friend_set_place_excluded((select pl.id from public.places pl where pl.user_id = t.uid(1) and pl.lat = 37.5), false);
+  update public.friend_hidden_places set until = now() where until is not null;
+  perform t.eq('이름으로 함께 숨긴 곳은 하나를 다시 넣어도 나머지가 숨은 채다', (select count(*) from jsonb_array_elements(public.friend_candidates()) e where (e ->> 'excluded')::boolean), 1::bigint);
+  perform t.member(1);
+  perform t.fails('숨긴 장소의 좌표는 범위 안만', format('insert into public.friend_hidden_places (user_id, key, lat, lng) values (%L, %L, %L, 127)', t.uid(1), 'x', 'NaN'), '23514');
+  perform t.reset();
+  -- 분석 증거가 있어도 유효하지 않은 좌표는 비교하지 않는다
+  perform t.save(1, '온량밥집', 95, 127); perform t.save(2, '온량밥집', 95, 127);
+  p := t.connect(1, 2);
+  perform t.eq('유효하지 않은 좌표는 비교 대상이 아니다', (select count(*) from public.friend_compared), 0::bigint);
+  perform t.login(1);
+  perform t.eq('판정 함수도 거절한다', public.friend_same_place('밥집', null, 'Infinity', 127, '밥집', null, 'Infinity', 127) or public.friend_same_place('온량밥집', null, 1e308, 127, '온량밥집', null, -1e308, 127), false);
+  perform t.reset();
+end $$;
+-- 친구 한 명의 계산이 실패해도 목록을 연다 (앞으로 생길 다른 원인까지 포함)
+do $$
+declare p uuid; v_def text := pg_get_functiondef('public.friend_visible_matches(uuid)'::regprocedure);
+begin
+  perform t.save(1, '어니언', 37.5, 127); perform t.save(2, '어니언', 37.5, 127); perform t.save(3, '어니언', 37.5, 127);
+  p := t.connect(1, 2); perform t.connect(1, 3);
+  alter function public.friend_visible_matches(uuid) rename to friend_visible_matches_real;
+  execute format('create function public.friend_visible_matches(p_pair uuid) returns table (place_a uuid, place_b uuid, week date) language plpgsql set search_path = '''' as $f$ begin
+    if p_pair = %L then raise exception using errcode = ''22003''; end if; return query select * from public.friend_visible_matches_real(p_pair); end $f$', p);
+  perform t.login(1);
+  perform t.eq('한 친구의 계산 실패가 다른 친구로 번지지 않는다', (select jsonb_agg(e -> 'overlap_count' order by (e -> 'overlap_count')) from jsonb_array_elements(public.friend_state() -> 'friends') e), '[0, 1]'::jsonb);
+  drop function public.friend_visible_matches(uuid);
+  alter function public.friend_visible_matches_real(uuid) rename to friend_visible_matches;
+  perform t.reset();
+end $$;
+
+-- 8-3. 겹친 수로 상대의 접속 시각을 알 수 없다 ----------------------------------------------------
+do $$
+declare p uuid; k integer;
+begin
+  perform t.save(1, '어니언', 37.5, 127); perform t.save(2, '어니언', 37.5, 127);
+  p := t.connect(1, 2);
+  perform t.login(1);
+  perform t.eq('연결 직후 겹친 수', public.friend_state() #>> '{friends,0,overlap_count}', '1');
+  for k in 1..3 loop perform t.save(1, '새곳' || k, 38 + k * 0.01, 127, '20 days'); perform t.save(2, '새곳' || k, 38 + k * 0.01, 127, '20 days'); end loop;
+  perform t.next_week(p);
+  update public.friend_matches set week = week - 7; update public.friend_pairs set seen_a = seen_a - 7, seen_b = seen_b - 7;
+  perform t.eq('상대가 이번 주 목록을 연다', cardinality(t.names(2, p)), 4);
+  perform t.login(1);
+  perform t.eq('내가 열기 전에는 겹친 수가 그대로다', public.friend_state() #>> '{friends,0,overlap_count}', '1');
+  perform t.login(2);
+  perform t.eq('연 사람의 겹친 수는 바뀐다', public.friend_state() #>> '{friends,0,overlap_count}', '4');
+  perform t.eq('내가 열면 바뀐다', cardinality(t.names(1, p)), 4);
+  perform t.eq('연 뒤의 겹친 수', public.friend_state() #>> '{friends,0,overlap_count}', '4');
   perform t.reset();
 end $$;
 

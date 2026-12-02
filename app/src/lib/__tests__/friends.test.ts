@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 import {
   checkNickname, classifyFriendError, describeFriendError, formatInviteCode, inviteMessage, mutualLabel, nextRevealLabel, parseCandidates, parseConfirm,
-  parseFriendState, parseInvite, parseInviteCode, parseOverlaps, planMessage,
+  parseFriendState, parseInvite, parseInviteCode, parseOverlaps, planMessage, refreshOrClear, withTimeout,
 } from '../friends.ts';
 
 const CODE = '0A1B2C3D4E5F6G7H';
@@ -105,4 +105,24 @@ test('문구: 겹친 곳 수, 다음 공개, 약속 메시지', () => {
   assert.equal(nextRevealLabel('x'), null);
   assert.equal(planMessage({ placeName: '어니언', kakaoMapUrl: 'https://map.kakao.com/a', naverMapUrl: null }), '어니언, 시들기 전에 같이 가요.\nhttps://map.kakao.com/a');
   assert.equal(planMessage({ placeName: '어니언', kakaoMapUrl: null, naverMapUrl: null }), '어니언, 시들기 전에 같이 가요.');
+});
+
+test('요청 제한 시간: 넘으면 중단하고 거절하며, 제때 오면 값을 준다', async () => {
+  let aborted = 0;
+  await assert.rejects(withTimeout(new Promise(() => undefined), 5, () => (aborted += 1)), /timeout/);
+  assert.equal(aborted, 1);
+  assert.equal(await withTimeout(Promise.resolve(3), 5, () => (aborted += 1)), 3);
+  await assert.rejects(withTimeout(Promise.reject(new Error('x')), 5, () => (aborted += 1)), /x/);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(aborted, 1);
+});
+
+test('다시 불러오기: 늦어지면 앞서 본 값을 지우고, 제때 오면 지우지 않는다', async () => {
+  let cleared = 0;
+  const slow = new Promise<number>((r) => setTimeout(() => r(1), 30));
+  assert.equal(await refreshOrClear(slow, () => (cleared += 1), 5), 1);
+  assert.equal(cleared, 1);
+  assert.equal(await refreshOrClear(Promise.resolve(2), () => (cleared += 1), 5), 2);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(cleared, 1);
 });

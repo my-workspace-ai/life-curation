@@ -5,7 +5,7 @@ import { ActivityIndicator, Alert, Share, Switch } from 'react-native';
 import { Button } from '@/components/Button';
 import { CheckCode, Divider, Field, FriendRow, FriendScreen, FriendSection, LinkRow, Muted, Name, TextLink } from '@/components/friends/FriendUi';
 import { Message } from '@/components/Message';
-import { checkNickname, describeFriendError, inviteMessage, mondayLabel, mutualLabel, NICKNAME_MAX, nextRevealLabel, type FriendError, type FriendState } from '@/lib/friends';
+import { checkNickname, describeFriendError, inviteMessage, mondayLabel, mutualLabel, NICKNAME_MAX, nextRevealLabel, refreshOrClear, type FriendError, type FriendState } from '@/lib/friends';
 import { friendsApi, type FriendResult } from '@/lib/friendsApi';
 import { alertFailure, haptic } from '@/lib/haptics';
 import { useForegroundFocus } from '@/lib/useForegroundFocus';
@@ -37,7 +37,11 @@ function Friends() {
 
   const load = useCallback(async () => {
     const mine = ++turn.current;
-    const r = await friendsApi.state();
+    const r = await refreshOrClear(friendsApi.state(), () => {
+      if (mine !== turn.current) return;
+      setState(null);
+      setError(null);
+    });
     if (mine !== turn.current) return;
     if (r.ok) {
       setState(r.value);
@@ -116,6 +120,13 @@ function Friends() {
     Alert.alert(`${nickname}님을 차단할까요?`, '서로 초대를 쓸 수 없어요. 상대에게 알리지 않아요.', [
       { text: '취소', style: 'cancel' },
       { text: '차단', style: 'destructive', onPress: () => void run(() => friendsApi.block(target)) },
+    ]);
+
+  // 지금 보이지 않는 친구가 나중에 다시 보일 수 있다(계정 정지 해제). 이유를 구분하지 않고 완전히 끊을 수 있게 한다
+  const endPast = (pairId: string, nickname: string) =>
+    Alert.alert(`${nickname}님과 완전히 끊을까요?`, '상대가 돌아와도 다시 연결되지 않아요. 이미 끊긴 연결이면 달라지는 것이 없어요.', [
+      { text: '취소', style: 'cancel' },
+      { text: '끊기', style: 'destructive', onPress: () => void run(() => friendsApi.disconnect(pairId), () => haptic('destructive')) },
     ]);
 
   if (error) {
@@ -250,7 +261,10 @@ function Friends() {
         <FriendSection title="지난 연결">
           <Muted>지금은 보이지 않는 친구예요. 다시 연결하려면 새로 초대해요.</Muted>
           {state.past.map((f) => (
-            <TextLink key={f.id} label={`${f.nickname} 차단`} danger disabled={busy} onPress={() => block({ pairId: f.id }, f.nickname)} />
+            <LinkRow key={f.id}>
+              <TextLink label={`${f.nickname} 완전히 끊기`} disabled={busy} onPress={() => endPast(f.id, f.nickname)} />
+              <TextLink label={`${f.nickname} 차단`} danger disabled={busy} onPress={() => block({ pairId: f.id }, f.nickname)} />
+            </LinkRow>
           ))}
         </FriendSection>
       ) : null}
