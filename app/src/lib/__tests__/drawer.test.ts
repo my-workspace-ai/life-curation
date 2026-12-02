@@ -6,17 +6,20 @@ import { test } from 'node:test';
 import {
   applyHolds,
   applySchedule,
+  addSeen,
   drawerCount,
+  drawerIntro,
   drawerSections,
   droppedSince,
-  introDate,
+  lastSeenOf,
   needsDrawerStart,
   parseHolds,
   splitDrawer,
   withLater,
 } from '../drawer.ts';
 import { activeNudge, buildNudgePlan, nudgeSlots, parseNudgeState, reminderLogEntries } from '../drawerNudge.ts';
-import { daysToDrawer, DRAWER_RULES, drawerDayOf, FADE_RULES, placeFadeStage, postFadeStage, soonForgottenCount } from '../fading.ts';
+import { pickForgottenPlace, REMINDER_SELECT, REMINDER_SELECT_NO_DEADLINE, REMINDER_SELECT_NO_DRAWER, selectReminderRows, toReminderCandidate } from '../forgotten.ts';
+import { daysToDrawer, DRAWER_RULES, drawerDayOf, FADE_RULES, fadeBadgeLabel, placeFadeStage, postFadeStage, soonForgottenCount } from '../fading.ts';
 import { dayNumberToDate, localDayNumber } from '../localDay.ts';
 import { drawerFrame } from '../motionPolicy.ts';
 import type { SavedPlace, SavedPost } from '../myPosts.ts';
@@ -152,10 +155,66 @@ test('시작: 예정 없는 안 간 곳이 있을 때만, 구버전 서버에서
   assert.equal(needsDrawerStart([post('p', [place('a', { drawerOn: inDays(3) }), place('b', { visitedAt: ago(1) }), place('c', { laterAt: ago(1) })])], true), false);
 });
 
-test('안내: 14일 안에 내려갈 곳이 있을 때 첫날을 알려 준다', () => {
-  assert.equal(introDate([post('p', [place('a', { drawerOn: inDays(16) }), place('b', { drawerOn: inDays(14) })])], NOW), inDays(14));
-  assert.equal(introDate([post('p', [place('a', { drawerOn: inDays(15) })])], NOW), null);
-  assert.equal(introDate([post('p', [place('a', { drawerOn: inDays(-3) })])], NOW), inDays(0));
+test('안내: 14일 안에 내려갈 곳이 있으면 첫날을, 이미 내려갔으면 그 수를 알려 준다', () => {
+  assert.deepEqual(drawerIntro([post('p', [place('a', { drawerOn: inDays(16) }), place('b', { drawerOn: inDays(14) })])], NOW), { date: inDays(14), dropped: 0 });
+  assert.equal(drawerIntro([post('p', [place('a', { drawerOn: inDays(15) })])], NOW), null);
+  assert.equal(drawerIntro([post('p', [place('a', { drawerOn: inDays(-3) }), place('b', { drawerOn: inDays(2) })])], NOW)?.dropped, 1);
+  assert.equal(drawerIntro(applyHolds([post('p', [place('a', { drawerOn: inDays(-3) })])], null), NOW), null, '약속을 모르면 단정하지 않는다');
+});
+
+test('약속을 모르면 서랍으로 내리지 않는다', () => {
+  const posts = applyHolds([post('p', [place('a', { drawerOn: inDays(-20) })])], null);
+  assert.equal(splitDrawer(posts, NOW).items.length, 0);
+  assert.equal(placeFadeStage(posts[0], posts[0].places[0], NOW), 'forgotten');
+  assert.equal(fadeBadgeLabel(posts[0], posts[0].places[0], NOW), '곧 잊힐 곳');
+  assert.equal(drawerCount(applyHolds(posts, new Map()), NOW), 1);
+});
+
+test('서랍을 시작해도 오래된 곳이 선명해지지 않는다', () => {
+  const old = (n: number, over = {}) => place('a', { drawerOn: inDays(n), savedAt: ago(400), ...over });
+  for (const n of [14, 16, 24, 114]) assert.equal(stage(old(n)), 'forgotten', `${n}일`);
+  assert.equal(fadeBadgeLabel(post('p', []), old(114), NOW), '곧 잊힐 곳');
+  assert.equal(fadeBadgeLabel(post('p', []), old(7), NOW), '7일 뒤 서랍');
+  assert.equal(stage(place('a', { drawerOn: inDays(25), savedAt: ago(20) })), 'fading');
+  // 꺼낸 곳은 꺼낸 날부터, 오래된 게시물에 오늘 추가한 장소는 장소를 추가한 날부터 센다
+  assert.equal(stage(old(38, { fadeFrom: ago(0) })), 'fresh');
+  assert.equal(stage(place('a', { drawerOn: inDays(38), savedAt: ago(0) }), ago(400)), 'fresh');
+  // 마감일·약속으로 늦춘 곳은 남은 날만 본다
+  assert.equal(stage(old(3, { endsOn: inDays(60) })), 'fresh');
+});
+
+test('본 날: 기기 시각을 앞당겼다가 되돌려도 이전에 본 날을 쓴다', () => {
+  const ahead = new Date(NOW.getTime() + 60 * 86_400_000);
+  let raw: string | null = addSeen(null, new Date(NOW.getTime() - 3 * 86_400_000));
+  raw = addSeen(raw, ahead);
+  assert.equal(lastSeenOf(raw, NOW), inDays(-3));
+  raw = addSeen(raw, NOW);
+  assert.equal(raw, `${inDays(-3)},${inDays(0)}`, '미래 날짜는 버린다');
+  assert.equal(lastSeenOf('2026-12-01', NOW), '2026-12-01', '날짜 하나만 남긴 이전 값도 읽는다');
+  assert.equal(lastSeenOf('엉망', NOW), null);
+  for (let i = 1; i < 9; i += 1) raw = addSeen(raw, new Date(NOW.getTime() + i * 86_400_000));
+  assert.equal(raw?.split(',').length, 5);
+});
+
+test('늦은 배정(8일)은 요일과 관계없이 주간 알림이 한 번 나온다', () => {
+  for (let h = 0; h < 24 * 7; h += 1) {
+    const at = new Date(NOW.getTime() + h * 3_600_000);
+    const day = dayNumberToDate(localDayNumber(at, 540) + DRAWER_RULES.lateDays);
+    assert.equal(buildNudgePlan([post('p', [place('a', { drawerOn: day })])], {}, at).length, 1, at.toISOString());
+  }
+});
+
+test('되살리기: 다시 꺼낸 곳은 꺼낸 날부터 세고 나중에 갈 곳은 뺀다', async () => {
+  const cand = (over: object) => toReminderCandidate({ id: 'a', post_id: 'p', place_name: '가', created_at: ago(90), ...over }, 'http://x')!;
+  const pick = (over: object) => pickForgottenPlace([cand(over)], { postId: null, places: [] }, {}, NOW, 540);
+  assert.equal(pick({})?.daysSinceSaved, 90);
+  assert.equal(pick({ fade_from: ago(13) }), null);
+  assert.equal(pick({ fade_from: ago(14) })?.daysSinceSaved, 90);
+  assert.equal(pick({ fade_from: ago(1), ends_on: inDays(2) })?.reason, 'deadline', '마감 임박은 그대로');
+  assert.equal(pick({ later_at: ago(1), ends_on: inDays(2) }), null);
+  const seen: string[] = [];
+  await selectReminderRows(async (s) => (seen.push(s), s === REMINDER_SELECT_NO_DEADLINE ? { data: [], error: null } : { data: null, error: { code: '42703', message: 'undefined column' } }));
+  assert.deepEqual(seen, [REMINDER_SELECT, REMINDER_SELECT_NO_DRAWER, REMINDER_SELECT_NO_DEADLINE]);
 });
 
 test('꺼내기·나중에 갈 곳 응답을 목록에 반영한다', () => {
@@ -188,7 +247,7 @@ test('서버와 앱의 수치가 같다', () => {
   const sql = readFileSync(new URL('../../../../supabase/migrations/20261202210000_bookmark_drawer.sql', import.meta.url), 'utf8');
   assert.equal((sql.match(new RegExp(`\\+ ${DRAWER_RULES.drawerDays}\\b`, 'g')) ?? []).length, 3);
   assert.match(sql, new RegExp(`< ${DRAWER_RULES.perDay}\\n`));
-  assert.match(sql, new RegExp(`::date \\+ ${DRAWER_RULES.graceDays}, v_today \\+ ${DRAWER_RULES.warnDays}\\)`));
+  assert.match(sql, new RegExp(`::date \\+ ${DRAWER_RULES.graceDays}, v_today \\+ ${DRAWER_RULES.lateDays}\\)`));
   assert.match(sql, new RegExp(`v_today - ${DRAWER_RULES.holdTailDays}\\b`));
 });
 

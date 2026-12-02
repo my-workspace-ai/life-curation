@@ -78,28 +78,117 @@ from public.courses c join public.places p on p.place_name = 'old' || (right(c.t
 set local role authenticated;
 create temp table holds as select * from public.drawer_holds();
 reset role;
-select pg_temp.ok((select array_agg(p.place_name || ':' || (h.until_on - public.drawer_today()) order by p.place_name) = array['old1:5', 'old2:30'] from holds h join public.places p on p.id = h.place_id), '코스 약속');
+select pg_temp.ok((select array_agg(p.place_name || ':' || (h.until_on - public.drawer_today()) order by p.place_name) = array['old1:5', 'old2:30', 'old4:0'] from holds h join public.places p on p.id = h.place_id), '코스 약속');
 select pg_temp.login(:'B');
 set local role authenticated;
 select pg_temp.ok((select count(*) = 0 from public.drawer_holds()), '남의 약속은 보이지 않는다');
 reset role;
 select pg_temp.login(:'A');
 
+-- 다녀온 코스·코스 삭제: 7일 여유
+select pg_temp.mkpost(:'A', 6, 60, 'c');
+create function pg_temp.mkcourse(p_title text, p_place text, p_date date, p_created int) returns void language plpgsql as $$
+declare v uuid; begin
+  insert into public.courses (user_id, title, transport, course_date, created_at) values ('00000000-0000-0000-0000-00000000000a', p_title, 'walk', p_date, now() - make_interval(days => p_created)) returning id into v;
+  insert into public.course_stops (course_id, user_id, position, slot, source, place_id, place_name, lat, lng, naver_map_url, kakao_map_url)
+  select v, user_id, 0, 'lunch', 'saved', id, 'x', 37, 127, 'https://map.naver.com/x', 'https://map.kakao.com/x' from public.places where place_name = p_place;
+end $$;
+create function pg_temp.hold(p_place text) returns int language sql as $$ select h.until_on - public.drawer_today() from public.drawer_holds() h join public.places p on p.id = h.place_id where p.place_name = p_place $$;
+create function pg_temp.due(p_place text, n int) returns void language sql as $$ update public.places set drawer_on = public.drawer_today() + n where place_name = p_place $$;
+create function pg_temp.due(p_place text) returns int language sql as $$ select drawer_on - public.drawer_today() from public.places where place_name = p_place $$;
+select pg_temp.mkcourse('undated', 'c0', null, 3), pg_temp.mkcourse('dated', 'c1', public.drawer_today() - 2, 9), pg_temp.mkcourse('ancient', 'c2', null, 90), pg_temp.mkcourse('gone', 'c3', public.drawer_today() - 30, 60);
+select pg_temp.due('c' || i, -20) from generate_series(0, 5) i;
+do $$ begin perform public.set_course_status(id, 'done') from public.courses where title in ('undated', 'dated', 'ancient'); end $$;
+select pg_temp.ok(pg_temp.hold('c0') = 0, '날짜 없는 코스를 다녀오면 그날까지');
+select pg_temp.ok(pg_temp.hold('c1') = -2, '날짜 있는 코스를 다녀오면 코스 날짜까지');
+select pg_temp.ok(pg_temp.hold('c2') is null, '오래된 무날짜 코스는 완료해도 다시 꺼내지 않는다');
+select pg_temp.ok(pg_temp.due('c0') = -20, '완료는 예정일을 바꾸지 않는다');
+delete from public.courses where title in ('undated', 'dated', 'gone');
+select pg_temp.ok(pg_temp.due('c0') = 7, '코스를 지운 날부터 7일');
+select pg_temp.ok(pg_temp.due('c1') = 5, '끝난 약속을 지우면 남은 여유만');
+select pg_temp.ok(pg_temp.due('c3') = -20, '여유가 끝난 코스를 지워도 그대로');
+select pg_temp.mkcourse('stale-active', 'c4', public.drawer_today() - 3, 9);
+update public.courses set status = 'active', activated_at = now() - interval '3 days' where title = 'stale-active';
+select pg_temp.ok(pg_temp.hold('c4') = -3, '끝내지 않은 진행 중 코스도 코스 날짜까지');
+delete from public.courses where title = 'stale-active';
+-- 예정일이 더 늦으면 그대로, 가 본 곳은 null 그대로
+select pg_temp.mkcourse('late', 'c4', public.drawer_today() + 3, 1), pg_temp.mkcourse('vis', 'c5', public.drawer_today() + 3, 1);
+select pg_temp.due('c4', 30);
+update public.places set visited_at = now() where place_name = 'c5';
+delete from public.courses where title in ('late', 'vis');
+select pg_temp.ok(pg_temp.due('c4') = 30 and pg_temp.due('c5') is null, '늦은 예정일과 가 본 곳은 그대로');
+-- 한꺼번에 지워도 하루 5곳
+select pg_temp.mkpost(:'A', 8, 60, 'm');
+select pg_temp.due('m' || i, -20), pg_temp.mkcourse('m' || i, 'm' || i, public.drawer_today() + 1, 1) from generate_series(0, 7) i;
+delete from public.courses where title like 'm_';
+select pg_temp.ok((select min(drawer_on) = public.drawer_today() + 7 and count(distinct drawer_on) > 1 from public.places where place_name like 'm_'), '한꺼번에 지우면 하루 5곳씩');
+select pg_temp.ok((select max(n) <= 5 from (select count(*) n from public.places where user_id = :'A' and drawer_on >= public.drawer_today() + 7 group by drawer_on) x), '지운 뒤에도 하루 5곳');
+
+-- 뒤늦게 배정받는 곳은 8일 뒤부터 (주간 알림이 한 번은 나온다)
+update public.user_profiles set drawer_started_at = now() - interval '90 days' where user_id = :'A';
+update public.places set drawer_on = null where place_name = 'old9';
+set local role authenticated; select public.start_drawer(); reset role;
+select pg_temp.ok(pg_temp.due('old9') >= 8, '뒤늦은 배정은 8일 뒤부터');
+
+-- 투표: 투표 마이그레이션이 없으면 같은 열의 표를 만들어 "나중에 생긴" 경우를 검사한다
 do $$ begin
   if to_regclass('public.polls') is null then
-    create table public.polls (id uuid primary key default gen_random_uuid(), user_id uuid, poll_date date, closes_at timestamptz, closed_at timestamptz, decided_position smallint, hidden_at timestamptz);
-    create table public.poll_options (poll_id uuid, position smallint, place_id uuid);
+    create table public.polls (id uuid primary key default gen_random_uuid(), user_id uuid, region_label text, request_id uuid, poll_date date, closes_at timestamptz, purge_at timestamptz, closed_at timestamptz, decided_position smallint, hidden_at timestamptz);
+    create table public.poll_options (poll_id uuid references public.polls (id) on delete cascade, position smallint, place_id uuid references public.places (id) on delete set null, place_name text);
   end if;
 end $$;
-\if :{?with_polls}
-\else
-insert into public.polls (id, user_id, poll_date, closes_at) values ('00000000-0000-0000-0000-0000000000c1', :'A', public.drawer_today() + 9, now() + interval '7 days');
-insert into public.poll_options values ('00000000-0000-0000-0000-0000000000c1', 0, (select id from public.places where place_name = 'old3'));
-insert into public.polls (id, user_id, closes_at, closed_at, decided_position) values ('00000000-0000-0000-0000-0000000000c2', :'A', now(), now(), 1);
-insert into public.poll_options values ('00000000-0000-0000-0000-0000000000c2', 0, (select id from public.places where place_name = 'old4')), ('00000000-0000-0000-0000-0000000000c2', 1, (select id from public.places where place_name = 'old5'));
-select pg_temp.ok((select array_agg(p.place_name || ':' || (h.until_on - public.drawer_today()) order by p.place_name) = array['old3:9', 'old5:14'] from public.drawer_holds() h join public.places p on p.id = h.place_id where h.kind = 'poll'), '투표 약속');
-alter table public.polls drop column decided_position;
-select pg_temp.ok((select count(*) = 2 from public.drawer_holds()), '투표 구조가 달라도 코스는 돌려준다');
-\endif
+select count(*) from public.drawer_holds();
+select pg_temp.ok((select count(*) = 2 from pg_trigger where tgrelid = 'public.polls'::regclass and tgname like 'drawer_poll_%'), '투표에 여유 트리거를 건다');
+select pg_temp.mkpost(:'A', 10, 60, 'p');
+select pg_temp.due('p' || i, -20) from generate_series(0, 9) i;
+create function pg_temp.mkpoll(p_id text, p_date date, p_closes timestamptz, p_first int) returns void language plpgsql as $$ begin
+  insert into public.polls (id, user_id, region_label, request_id, poll_date, closes_at) values (('00000000-0000-0000-0000-0000000000' || p_id)::uuid, '00000000-0000-0000-0000-00000000000a', '성수', gen_random_uuid(), p_date, p_closes);
+  insert into public.poll_options (poll_id, position, place_id, place_name) select ('00000000-0000-0000-0000-0000000000' || p_id)::uuid, i, (select id from public.places where place_name = 'p' || (p_first + i)), 'p' from generate_series(0, 1) i;
+end $$;
+select pg_temp.mkpoll('c1', public.drawer_today() + 9, now() + interval '7 days', 0);
+select pg_temp.ok(pg_temp.hold('p0') = 9 and pg_temp.hold('p1') = 9, '열린 투표');
+update public.polls set closed_at = now(), decided_position = 1 where id = '00000000-0000-0000-0000-0000000000c1';
+select pg_temp.ok(pg_temp.hold('p0') = 0 and pg_temp.hold('p1') = 9, '떨어진 후보는 마감한 날까지, 정해진 곳은 약속까지');
+select pg_temp.ok(pg_temp.due('p0') between 7 and 14 and pg_temp.due('p1') = -20, '떨어진 후보는 7일 여유');
+update public.polls set decided_position = null where id = '00000000-0000-0000-0000-0000000000c1';
+select pg_temp.ok(pg_temp.hold('p1') = 0 and pg_temp.due('p1') between 7 and 14, '결정을 취소하면 마감한 날까지');
+-- 마감 시각이 한참 지난 뒤 결정 없이 마감: close_poll 은 closes_at 을 마감 시각으로 쓴다
+select pg_temp.mkpoll('c2', public.drawer_today() + 5, now() - interval '12 days', 2);
+select pg_temp.ok(pg_temp.hold('p2') = 5, '마감 시각이 지나도 약속 날짜까지');
+update public.polls set closed_at = closes_at where id = '00000000-0000-0000-0000-0000000000c2';
+select pg_temp.ok(pg_temp.due('p2') between 7 and 14, '늦게 마감해도 마감한 날부터 7일');
+-- 숨김·다시 열기·삭제
+select pg_temp.mkpoll('c3', public.drawer_today() + 5, now() + interval '3 days', 4);
+update public.polls set hidden_at = now() where id = '00000000-0000-0000-0000-0000000000c3';
+select pg_temp.ok(pg_temp.hold('p4') = 0 and pg_temp.due('p4') between 7 and 14, '신고로 숨기면 숨긴 날까지');
+update public.polls set hidden_at = null where id = '00000000-0000-0000-0000-0000000000c3';
+select pg_temp.ok(pg_temp.hold('p4') = 5, '다시 열면 약속까지');
+select pg_temp.due('p4', -20), pg_temp.due('p5', -20);
+delete from public.polls where id = '00000000-0000-0000-0000-0000000000c3';
+select pg_temp.ok(pg_temp.due('p4') between 7 and 14 and pg_temp.due('p5') between 7 and 14, '투표를 지운 날부터 7일');
+select pg_temp.mkpoll('c6', null, now() - interval '20 days', 8);
+delete from public.polls where id = '00000000-0000-0000-0000-0000000000c6';
+select pg_temp.ok(pg_temp.due('p8') = -20, '여유가 끝난 투표를 지워도 그대로');
+-- 장소 이름을 고치면 투표 후보에서 빠진다: 고친 날부터 7일
+select pg_temp.mkpoll('c4', public.drawer_today() + 5, now() + interval '3 days', 6);
+update public.places set place_name = 'p6b' where place_name = 'p6';
+select pg_temp.ok(pg_temp.due('p6b') between 7 and 14, '이름을 고치면 7일 여유');
+update public.places set place_name = 'p8b' where place_name = 'p8';
+select pg_temp.ok(pg_temp.due('p8b') = -20, '투표에 없는 곳은 이름을 고쳐도 그대로');
+-- 후보 장소·게시물·회원을 지울 수 있다
+delete from public.places where place_name = 'p6b';
+insert into public.polls (id, user_id, region_label, request_id, closes_at) values ('00000000-0000-0000-0000-0000000000c5', :'A', '성수', gen_random_uuid(), now() + interval '3 days');
+insert into public.poll_options (poll_id, position, place_id, place_name) select '00000000-0000-0000-0000-0000000000c5', i, (select id from public.places where place_name = 'm' || i), 'm' from generate_series(0, 2) i;
+update public.polls set closed_at = now(), decided_position = 0 where id = '00000000-0000-0000-0000-0000000000c5';
+delete from public.posts where post_key = 'm';
+select pg_temp.ok((select count(*) = 0 from public.places where place_name like 'm_'), '투표 후보가 든 게시물을 지운다');
+-- 구조가 다르면 코스만 돌려준다
+savepoint shape;
+alter table public.poll_options drop column place_id cascade;
+select pg_temp.ok((select count(*) >= 2 and count(*) filter (where kind = 'poll') = 0 from public.drawer_holds()), '투표 구조가 달라도 코스는 돌려준다');
+do $$ begin delete from public.polls where id = '00000000-0000-0000-0000-0000000000c4'; end $$;
+rollback to shape;
+delete from auth.users where id = :'A';
+select pg_temp.ok((select count(*) = 0 from public.places where user_id = :'A'), '탈퇴');
 rollback;
 select 'drawer ok';

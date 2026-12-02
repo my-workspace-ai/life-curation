@@ -24,6 +24,7 @@ import { LINK_SOURCE, shortLinkLabel } from '@/lib/analyzeDeepLink';
 import { haptic } from '@/lib/haptics';
 import { OPEN_ALL_MAX } from '@/lib/placeList';
 import { takeOutPost } from '@/lib/drawerClient';
+import { refreshDrawerNudges } from '@/lib/drawerNudgeSync';
 import { extractUrlFromPayloads } from '@/lib/extractUrl';
 import { loadForgottenReminder, type ForgottenReminder } from '@/lib/forgottenReminder';
 import { markReminderShown } from '@/lib/reminderLogStorage';
@@ -188,6 +189,7 @@ export default function HandleShare() {
     if (!existingPostId) return;
     let cancelled = false;
     void takeOutPost(existingPostId).then((n) => {
+      if (n > 0) void refreshDrawerNudges();
       if (n > 0 && !cancelled) setNotice({ kind: 'existing', text: `이미 저장한 게시물이에요. 서랍에 있던 ${n}곳을 꺼냈어요` });
     });
     return () => {

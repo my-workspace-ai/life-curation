@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { StyleSheet, Switch, Text, View } from 'react-native';
 
-import { readNudgeEnabled, setNudgeEnabled } from '@/lib/drawerNudgeSync';
-import { readNotificationPermission } from '@/lib/notifications';
+import { readNudgeEnabled, resyncDrawerNudges, setNudgeEnabled } from '@/lib/drawerNudgeSync';
+import { useNotificationPermission } from '@/lib/notifications';
 import { fontSize, fontWeight, lineHeight, size, spacing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
@@ -11,21 +11,26 @@ export function DrawerNudgeSetting() {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const [enabled, setEnabled] = useState<boolean | null>(null);
-  const [granted, setGranted] = useState(false);
+  const permission = useNotificationPermission();
+  const granted = permission === 'granted';
+  const wasGranted = useRef<boolean | null>(null);
 
   useEffect(() => {
     let alive = true;
-    void Promise.all([readNudgeEnabled(), readNotificationPermission()]).then(([on, permission]) => {
-      if (!alive) return;
-      setEnabled(on);
-      setGranted(permission === 'granted');
-    });
+    void readNudgeEnabled().then((on) => alive && setEnabled(on));
     return () => {
       alive = false;
     };
   }, []);
 
-  if (enabled === null) return null;
+  // 이 화면을 보는 동안 권한이 바뀌면 다시 예약한다
+  useEffect(() => {
+    if (permission === null) return;
+    if (wasGranted.current !== null && wasGranted.current !== granted) void resyncDrawerNudges();
+    wasGranted.current = granted;
+  }, [permission, granted]);
+
+  if (enabled === null || permission === null) return null;
   const change = (on: boolean) => {
     setEnabled(on);
     void setNudgeEnabled(on);

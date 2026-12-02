@@ -23,6 +23,8 @@ export const DRAWER_RULES = {
   perDay: 5,
   /** 서랍을 시작할 때 이미 저장해 둔 곳의 유예 */
   graceDays: 14,
+  /** 서랍을 시작한 뒤 늦게 배정하는 곳의 최소 여유. 목요일 저녁 알림이 한 번은 나온다 */
+  lateDays: 8,
   /** 약속이 끝난 뒤 내려가기까지 */
   holdTailDays: 7,
 } as const;
@@ -56,7 +58,7 @@ export function fadeStage(input: FadeInput, now: Date, offsetMinutes: number = K
   return days === null ? 'fresh' : stageForDays(days);
 }
 
-type FadingPlace = Pick<SavedPlace, 'visitedAt' | 'endsOn' | 'fadeFrom' | 'laterAt' | 'drawerOn' | 'hold'>;
+type FadingPlace = Pick<SavedPlace, 'visitedAt' | 'endsOn' | 'fadeFrom' | 'laterAt' | 'drawerOn' | 'hold' | 'holdUnknown' | 'savedAt'>;
 
 /** 서랍으로 내려가는 날 (일 번호). 예정일을 마감일 다음 날과 약속이 끝난 7일 뒤까지 늦춘다. 예정이 없으면 null */
 export function drawerDayOf(place: FadingPlace): number | null {
@@ -84,12 +86,27 @@ export function isHeld(place: FadingPlace, now: Date, offsetMinutes: number = KS
   return until !== null && until >= localDayNumber(now, offsetMinutes);
 }
 
-/** 게시물 안 장소의 단계. 다시 센 시각이 없으면 게시물 저장 시각을 쓴다 (My Page 조회에 장소 created_at 이 없다) */
+const AGE_ORDER = { fresh: 0, fading: 1, forgotten: 2 } as const;
+
+/**
+ * 게시물 안 장소의 단계.
+ * - 예정일이 있으면 남은 날로 정한다. 서랍을 시작할 때 이미 오래된 곳은 예정일이 멀어도 더 선명해지지 않게 경과일 단계보다 낮추지 않는다
+ *   (마감일·약속으로 늦춘 곳은 남은 날만 본다)
+ * - 약속을 조회하지 못해 모르면(holdUnknown) 서랍으로 내리지 않는다
+ * - 예정일이 없으면 경과일로 센다. 다시 센 시각이 없으면 게시물 저장 시각을 쓴다
+ */
 export function placeFadeStage(post: Pick<SavedPost, 'createdAt'>, place: FadingPlace, now: Date, offsetMinutes: number = KST_OFFSET_MINUTES): FadeStage {
   if (place.visitedAt) return 'visited';
   if (place.laterAt || isHeld(place, now, offsetMinutes)) return 'fresh';
   const left = daysToDrawer(place, now, offsetMinutes);
-  if (left !== null) return stageForDaysLeft(left);
+  if (left !== null) {
+    const byLeft = stageForDaysLeft(left);
+    if (byLeft === 'drawer') return place.holdUnknown ? 'forgotten' : 'drawer';
+    const since = place.fadeFrom ?? place.savedAt;
+    const age = since && drawerDayOf(place) === dateDayNumber(place.drawerOn) ? daysSince(since, now, offsetMinutes) : null;
+    const byAge = age === null ? byLeft : stageForDays(age);
+    return AGE_ORDER[byAge] > AGE_ORDER[byLeft] ? byAge : byLeft;
+  }
   return fadeStage({ savedAt: place.fadeFrom ?? post.createdAt }, now, offsetMinutes);
 }
 
@@ -119,7 +136,7 @@ export function soonForgottenCount(posts: readonly SavedPost[], now: Date, offse
   return n;
 }
 
-/** 장소 행 배지: 나중에 갈 곳 · 약속에 있어요 · 서랍 · N일 뒤 서랍 · 곧 잊힐 곳 (예정이 없을 때). 없으면 null */
+/** 장소 행 배지: 나중에 갈 곳 · 약속에 있어요 · 서랍 · N일 뒤 서랍 · 곧 잊힐 곳 (예정이 없거나 7일보다 많이 남았을 때). 없으면 null */
 export function fadeBadgeLabel(post: Pick<SavedPost, 'createdAt'>, place: FadingPlace, now: Date): string | null {
   if (place.visitedAt) return null;
   if (place.laterAt) return LATER_LABEL;
@@ -128,5 +145,5 @@ export function fadeBadgeLabel(post: Pick<SavedPost, 'createdAt'>, place: Fading
   if (stage === 'drawer') return DRAWER_LABEL;
   if (stage !== 'forgotten') return null;
   const left = daysToDrawer(place, now);
-  return left === null ? SOON_FORGOTTEN_LABEL : left === 1 ? '내일 서랍' : `${left}일 뒤 서랍`;
+  return left === null || left < 1 || left > DRAWER_RULES.warnDays ? SOON_FORGOTTEN_LABEL : left === 1 ? '내일 서랍' : `${left}일 뒤 서랍`;
 }

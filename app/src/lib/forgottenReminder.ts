@@ -6,6 +6,7 @@
 import {
   rankForgottenPlaces,
   REMINDER_FETCH_LIMIT,
+  REMINDER_SELECT,
   REMINDER_URGENT_LIMIT,
   selectReminderCandidateRows,
   toReminderCandidates,
@@ -22,16 +23,6 @@ export interface ForgottenReminder {
   copy: ReminderCopy;
 }
 
-/** 나중에 갈 곳은 리마인드하지 않는다. 조회하지 못하면(마이그레이션 전 서버 등) 빼지 않는다 */
-async function laterPlaceIds(client: NonNullable<typeof supabase>): Promise<Set<string>> {
-  try {
-    const { data } = await client.from('places').select('id').not('later_at', 'is', null);
-    return new Set((data ?? []).map((r) => String(r.id)));
-  } catch {
-    return new Set();
-  }
-}
-
 /** 우선순위대로 최대 limit 곳. 로그인하지 않았거나 실패하면 빈 배열 */
 export async function loadForgottenReminders(justSaved: JustSaved, limit: number, now: Date = new Date()): Promise<ForgottenReminder[]> {
   const client = supabase;
@@ -40,9 +31,10 @@ export async function loadForgottenReminders(justSaved: JustSaved, limit: number
     const { data: session } = await client.auth.getSession();
     if (!session.session) return [];
     const window = urgentDeadlineWindow(now);
-    const later = laterPlaceIds(client);
     const { data, error } = await selectReminderCandidateRows((select, scope) => {
-      const base = client.from('places').select(select).is('visited_at', null);
+      // 나중에 갈 곳이 조회 상한을 차지하지 않게 서버에서 뺀다
+      const unvisited = client.from('places').select(select).is('visited_at', null);
+      const base = select === REMINDER_SELECT ? unvisited.is('later_at', null) : unvisited;
       return scope === 'urgent'
         ? base.gte('ends_on', window.from).lte('ends_on', window.to).order('ends_on', { ascending: true }).limit(REMINDER_URGENT_LIMIT)
         : base.order('created_at', { ascending: true }).limit(REMINDER_FETCH_LIMIT);
@@ -51,8 +43,7 @@ export async function loadForgottenReminders(justSaved: JustSaved, limit: number
       console.log(`[reminder] load failed: ${error.message}`);
       return [];
     }
-    const laterIds = await later;
-    const picks = rankForgottenPlaces(toReminderCandidates(data, SUPABASE_URL).filter((c) => !laterIds.has(c.placeId)), justSaved, await readReminderLog(), now);
+    const picks = rankForgottenPlaces(toReminderCandidates(data, SUPABASE_URL), justSaved, await readReminderLog(), now);
     return picks.slice(0, limit).map((pick) => ({ pick, copy: buildReminderCopy(pick, now) }));
   } catch (e) {
     console.log(`[reminder] load failed: ${String(e)}`);

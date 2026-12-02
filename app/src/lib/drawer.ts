@@ -51,8 +51,9 @@ function mapPlaces(posts: readonly SavedPost[], change: (p: SavedPlace) => Saved
   return posts.map((post) => ({ ...post, places: post.places.map(change) }));
 }
 
-export function applyHolds(posts: readonly SavedPost[], holds: ReadonlyMap<string, Hold>): SavedPost[] {
-  return mapPlaces(posts, (p) => ({ ...p, hold: (p.id ? holds.get(p.id) : undefined) ?? null }));
+/** holds = null: 약속을 모른다 (조회 실패, 저장해 둔 결과도 없음) */
+export function applyHolds(posts: readonly SavedPost[], holds: ReadonlyMap<string, Hold> | null): SavedPost[] {
+  return mapPlaces(posts, (p) => ({ ...p, hold: (p.id ? holds?.get(p.id) : undefined) ?? null, holdUnknown: holds === null }));
 }
 
 /** take_out_places·set_place_later 응답 행을 목록에 반영한다 */
@@ -135,15 +136,46 @@ export function droppedSince(posts: SavedPost[], lastSeen: string | null, now: D
   return seen === null ? [] : splitDrawer(posts, now).items.filter((i) => i.day > seen);
 }
 
+/** 기기에 저장하는 "본 날" 수 */
+const SEEN_KEEP = 5;
+
+function seenDays(raw: string | null): string[] {
+  return (raw ?? '').split(',').filter((d) => dateDayNumber(d) !== null).sort();
+}
+
+/**
+ * 기기에 저장한 본 날(쉼표로 구분) 가운데 오늘까지의 마지막 날.
+ * 기기 시각을 앞당겼다가 되돌리면 미래 날짜가 남으므로 하나만 저장하지 않고 이전 날을 함께 저장한다
+ */
+export function lastSeenOf(raw: string | null, now: Date): string | null {
+  return seenDays(raw).filter((d) => d <= todayDate(now)).at(-1) ?? null;
+}
+
+/** 오늘을 본 날에 추가한 값. 오늘보다 뒤인 날은 버린다 */
+export function addSeen(raw: string | null, now: Date): string {
+  const today = todayDate(now);
+  return [...seenDays(raw).filter((d) => d < today), today].slice(-SEEN_KEEP).join(',');
+}
+
 /** 예정일을 정하지 않은 안 간 곳이 있어 start_drawer 를 불러야 하는지. serverReady = 서랍 열이 있는 서버 */
 export function needsDrawerStart(posts: readonly SavedPost[], serverReady: boolean): boolean {
   return serverReady && posts.some((post) => post.places.some((p) => !p.visitedAt && !p.laterAt && !p.drawerOn));
 }
 
-/** 첫 안내에 적을 날: 14일 안에 처음 내려갈 날(한국 날짜). 이미 내려갔으면 오늘, 내려갈 곳이 없으면 null */
-export function introDate(posts: readonly SavedPost[], now: Date): string | null {
-  const lefts = posts.flatMap((post) => post.places.map((p) => daysToDrawer(p, now))).filter((n): n is number => n !== null);
+export interface DrawerIntro {
+  /** 처음 내려갈 날(한국 날짜). 이미 내려간 곳이 있으면 사용하지 않는다 */
+  date: string;
+  /** 이미 서랍에 있는 곳 수 */
+  dropped: number;
+}
+
+/** 첫 안내: 14일 안에 내려갈 곳이나 이미 내려간 곳이 있을 때. 약속을 모르면 보여 주지 않는다 */
+export function drawerIntro(posts: readonly SavedPost[], now: Date): DrawerIntro | null {
+  const places = posts.flatMap((post) => post.places);
+  if (places.some((p) => p.holdUnknown)) return null;
+  const lefts = places.map((p) => daysToDrawer(p, now)).filter((n): n is number => n !== null);
   if (lefts.length === 0) return null;
   const first = Math.min(...lefts);
-  return first > DRAWER_RULES.graceDays ? null : dayNumberToDate(todayOf(now) + Math.max(0, first));
+  if (first > DRAWER_RULES.graceDays) return null;
+  return { date: dayNumberToDate(todayOf(now) + Math.max(0, first)), dropped: drawerCount(posts, now) };
 }

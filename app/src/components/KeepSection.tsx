@@ -4,6 +4,7 @@ import { AccessibilityInfo, StyleSheet, Text, View } from 'react-native';
 import { PressableScale } from '@/components/PressableScale';
 import { applySchedule, withLater } from '@/lib/drawer';
 import { setPlaceLater, takeOutPlaces } from '@/lib/drawerClient';
+import { refreshDrawerNudges } from '@/lib/drawerNudgeSync';
 import { daysToDrawer, isHeld, LATER_LABEL, placeFadeStage } from '@/lib/fading';
 import { alertFailure, haptic } from '@/lib/haptics';
 import type { SavedPlace, SavedPost } from '@/lib/myPosts';
@@ -35,7 +36,9 @@ export function KeepSection({ post, place, onChange }: {
       : stage === 'drawer'
         ? '서랍에 들어 있어요.'
         : stage === 'forgotten'
-          ? `${left === 1 ? '내일' : `${left}일 뒤`} 서랍으로 내려가요.`
+          ? left === null || left < 1
+            ? '약속을 확인하지 못해 서랍으로 내리지 않았어요.'
+            : `${left === 1 ? '내일' : `${left}일 뒤`} 서랍으로 내려가요.`
           : null;
 
   const one = (list: SavedPost[]) => list[0];
@@ -51,6 +54,7 @@ export function KeepSection({ post, place, onChange }: {
     }
     onChange((p) => one(applySchedule([p], rows)));
     haptic('success');
+    void refreshDrawerNudges();
     AccessibilityInfo.announceForAccessibility(done);
   };
   const toggleLater = () => {

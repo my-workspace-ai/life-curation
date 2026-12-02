@@ -23,7 +23,7 @@ import {
   timingCollectionCards,
   type CollectionCard,
 } from '@/lib/collections';
-import { droppedSince, introDate, splitDrawer, todayDate } from '@/lib/drawer';
+import { drawerIntro, droppedSince, splitDrawer, todayDate } from '@/lib/drawer';
 import { loadSavedPosts } from '@/lib/drawerClient';
 import { syncDrawerNudges } from '@/lib/drawerNudgeSync';
 import { dismissIntro, readIntroDismissed, readLastSeen, writeLastSeen } from '@/lib/drawerStorage';
@@ -147,19 +147,22 @@ function SavedList({ userId }: { userId: string }) {
   const [dropped, setDropped] = useState(0);
 
   const load = useCallback(async () => {
-    const r = await loadSavedPosts(userId);
+    const r = await loadSavedPosts(userId, { start: true });
     if (r.error !== null) {
       console.log(`[my] load error=${r.error}`);
       setError(r.error);
       return;
     }
     const at = new Date();
-    const [lastSeen, dismissed] = await Promise.all([readLastSeen(userId), readIntroDismissed(userId)]);
-    const fell = droppedSince(r.posts, lastSeen, at).length;
-    if (fell > 0 || lastSeen !== todayDate(at)) setDropped(fell);
+    const [lastSeen, dismissed] = await Promise.all([readLastSeen(userId, at), readIntroDismissed(userId)]);
     setIntroDismissed(dismissed);
-    void writeLastSeen(userId, todayDate(at));
-    void syncDrawerNudges(userId, r.posts);
+    // 약속을 방금 확인했을 때만 내려간 곳을 알리고 알림을 예약한다
+    if (r.holds === 'fresh') {
+      const fell = droppedSince(r.posts, lastSeen, at).length;
+      if (fell > 0 || lastSeen !== todayDate(at)) setDropped(fell);
+      void writeLastSeen(userId, at);
+      void syncDrawerNudges(userId, r.posts);
+    }
     setError(null);
     // 지우는 중인 게시물은 서버에 아직 있어도 다시 보여 주지 않는다
     setPosts(r.posts.filter((p) => !deletingRef.current.has(p.id)));
@@ -184,7 +187,7 @@ function SavedList({ userId }: { userId: string }) {
   // 이름을 아는 곳은 서랍에 있어도 찾을 수 있게 검색할 때는 함께 본다
   const searching = query.trim() !== '';
   const posts = allPosts === null ? null : searching ? allPosts : drawer.active;
-  const intro = useMemo(() => introDate(allPosts ?? [], now), [allPosts, now]);
+  const intro = useMemo(() => drawerIntro(allPosts ?? [], now), [allPosts, now]);
   const categories = useMemo(() => categoryOptions(posts ?? []), [posts]);
   const regions = useMemo(() => regionOptions(posts ?? []), [posts]);
   const visits = useMemo(() => visitOptions(posts ?? []), [posts]);
@@ -374,7 +377,8 @@ function SavedList({ userId }: { userId: string }) {
         {/* 검색·필터 중에는 숨긴다 (묶음은 처음 열었을 때 한눈에 보는 용도) */}
         {filtering || introDismissed || intro === null ? null : (
           <DrawerIntroCard
-            date={intro}
+            date={intro.date}
+            dropped={intro.dropped}
             onClose={() => {
               setIntroDismissed(true);
               void dismissIntro(userId);

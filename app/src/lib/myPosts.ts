@@ -15,7 +15,7 @@ const PLACE_COLUMNS = 'id, position, place_name, address, category, recommended_
  * origin·updated_at 은 장소 편집 마이그레이션(20261202110000), visited_at·visit_note 는 가 봤어요 마이그레이션(20261202120000),
  * ends_on·ends_reason 은 마감일 마이그레이션(20261202160000), fade_from·later_at·drawer_on 은 서랍 마이그레이션(20261202210000) 이후 컬럼
  */
-export const POSTS_SELECT = `${POST_COLUMNS}, places(${PLACE_COLUMNS}, origin, updated_at, visited_at, visit_note, ends_on, ends_reason, fade_from, later_at, drawer_on)`;
+export const POSTS_SELECT = `${POST_COLUMNS}, places(${PLACE_COLUMNS}, origin, updated_at, visited_at, visit_note, ends_on, ends_reason, created_at, fade_from, later_at, drawer_on)`;
 
 /** 서랍 마이그레이션 전 서버용 (fade_from·later_at·drawer_on 없음) */
 export const POSTS_SELECT_NO_DRAWER = `${POST_COLUMNS}, places(${PLACE_COLUMNS}, origin, updated_at, visited_at, visit_note, ends_on, ends_reason)`;
@@ -92,6 +92,8 @@ export interface SavedPlace extends Place {
   /** 마감일 'YYYY-MM-DD' (팝업·기간 한정). 없거나 마이그레이션 전 서버면 null */
   endsOn?: string | null;
   endsReason?: EndsReason | null;
+  /** 장소를 저장한 시각(ISO). 서랍 마이그레이션 전 서버용 조회에는 없다 */
+  savedAt?: string | null;
   /** 시듦을 다시 센 시각(ISO). null 이면 저장 시각부터 센다 */
   fadeFrom?: string | null;
   /** 나중에 갈 곳으로 표시한 시각(ISO) */
@@ -100,6 +102,8 @@ export interface SavedPlace extends Place {
   drawerOn?: string | null;
   /** 약속(코스·투표)에 들어가 시듦을 멈춘 정보. 앱이 drawer_holds 결과를 합쳐 넣는다 (drawer.ts) */
   hold?: { kind: string; until: string } | null;
+  /** 약속을 조회하지 못해 hold 를 모른다. 이때는 서랍으로 내리지 않는다 */
+  holdUnknown?: boolean;
 }
 
 /** places 행(또는 places 함수 응답의 place) → SavedPlace. 이름이 없으면 null */
@@ -116,6 +120,7 @@ export function toSavedPlace(raw: unknown): SavedPlace | null {
     visitNote: typeof raw.visit_note === 'string' && raw.visit_note.trim() !== '' ? raw.visit_note : null,
     endsOn: deadline?.endsOn ?? null,
     endsReason: deadline?.endsReason ?? null,
+    savedAt: typeof raw.created_at === 'string' && raw.created_at !== '' ? raw.created_at : null,
     fadeFrom: typeof raw.fade_from === 'string' && raw.fade_from !== '' ? raw.fade_from : null,
     laterAt: typeof raw.later_at === 'string' && raw.later_at !== '' ? raw.later_at : null,
     drawerOn: typeof raw.drawer_on === 'string' && raw.drawer_on !== '' ? raw.drawer_on : null,

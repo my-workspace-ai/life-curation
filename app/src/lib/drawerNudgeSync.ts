@@ -6,12 +6,16 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Notifications from 'expo-notifications';
 
 import { activeNudge, buildNudgePlan, NUDGE_ENABLED_KEY, NUDGE_ID_PREFIX, NUDGE_RULES, NUDGE_STATE_KEY, parseNudgeState, reminderLogEntries, type NudgeState } from './drawerNudge';
+import { loadSavedPosts } from './drawerClient';
 import type { SavedPost } from './myPosts';
 import { readNotificationPermission } from './notifications';
 import { markReminderShown, readReminderLog } from './reminderLogStorage';
 import { supabase } from './supabase';
 
 let queue: Promise<void> = Promise.resolve();
+/** 로그아웃하거나 계정이 바뀔 때마다 올린다. 진행 중이던 예약은 세대가 다르면 멈춘다 */
+let generation = 0;
+let currentUserId: string | null | undefined;
 /** 설정을 다시 켤 때 예약할 목록 */
 let latest: { userId: string; posts: SavedPost[] } | null = null;
 
@@ -34,46 +38,114 @@ export async function readNudgeEnabled(): Promise<boolean> {
   }
 }
 
-async function reschedule(userId: string, posts: SavedPost[]): Promise<void> {
-  const now = new Date();
+async function sessionUserId(): Promise<string | null> {
+  if (!supabase) return null;
+  try {
+    const { data } = await supabase.auth.getSession();
+    return data.session?.user.id ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** 이미 보낸 알림의 장소가 잊은 곳 되살리기로 바로 다시 나오지 않게 한다. 권한이 없으면 보내지 않은 것이므로 남기지 않는다 */
+async function recordSent(userId: string, granted: boolean, now: Date): Promise<void> {
+  if (!granted) return;
   const prev = parseNudgeState(await AsyncStorage.getItem(NUDGE_STATE_KEY));
-  // 이미 보낸 알림의 장소가 잊은 곳 되살리기로 바로 다시 나오지 않게 한다
   for (const { placeId, at } of reminderLogEntries(prev, userId, now)) await markReminderShown(placeId, at);
+}
+
+async function clearAll(): Promise<void> {
   await cancelAll();
-  const on = activeNudge({ signedIn: true, permission: await readNotificationPermission(), enabled: await readNudgeEnabled() });
-  const plan = on ? buildNudgePlan(posts, await readReminderLog(), now) : [];
+  await AsyncStorage.removeItem(NUDGE_STATE_KEY);
+}
+
+async function reschedule(userId: string, posts: SavedPost[], started: number): Promise<void> {
+  // 목록을 읽는 동안 로그아웃했거나 계정이 바뀌었으면 예약하지 않는다
+  const valid = async () => started === generation && (await sessionUserId()) === userId && started === generation;
+  if (!(await valid())) return;
+  latest = { userId, posts };
+  const now = new Date();
+  const permission = await readNotificationPermission();
+  const enabled = await readNudgeEnabled();
+  await recordSent(userId, permission === 'granted' && enabled, now);
+  await clearAll();
+  if (!activeNudge({ signedIn: true, permission, enabled })) return;
+  const plan = buildNudgePlan(posts, await readReminderLog(), now);
   for (const [i, n] of plan.entries()) {
+    if (!(await valid())) break;
     await Notifications.scheduleNotificationAsync({
       identifier: `${NUDGE_ID_PREFIX}${i}`,
       content: { title: n.title, body: n.body, data: { url: n.url } },
       trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: n.at },
     });
   }
+  // 예약을 마친 뒤에 적는다. 예약하지 못한 알림을 보낸 것으로 기록하지 않는다
   const state: NudgeState = { userId, planned: plan.map((n) => ({ at: n.at.toISOString(), placeIds: n.placeIds })) };
   await AsyncStorage.setItem(NUDGE_STATE_KEY, JSON.stringify(state));
+  // 예약하는 도중에 로그아웃했으면 되돌린다
+  if (!(await valid())) {
+    latest = null;
+    await clearAll();
+    return;
+  }
   console.log(`[drawer-nudge] planned=${plan.length}`);
 }
 
 /** 내 장소를 읽거나 서랍에서 꺼낸 뒤 부른다. 실패해도 화면을 막지 않는다 */
 export function syncDrawerNudges(userId: string, posts: SavedPost[]): Promise<void> {
-  latest = { userId, posts };
-  return enqueue(() => reschedule(userId, posts));
+  const started = generation;
+  return enqueue(() => reschedule(userId, posts, started));
+}
+
+/** 게시물 화면처럼 전체 목록이 없는 곳에서 바꾼 뒤, 목록을 다시 읽어 예약한다. 약속을 모르면 그대로 둔다 */
+export async function refreshDrawerNudges(): Promise<void> {
+  const started = generation;
+  try {
+    const userId = await sessionUserId();
+    if (!userId) return;
+    const r = await loadSavedPosts(userId);
+    if (r.error !== null || r.holds !== 'fresh') return;
+    const { posts } = r;
+    await enqueue(() => reschedule(userId, posts, started));
+  } catch (e) {
+    console.log(`[drawer-nudge] refresh error=${String(e)}`);
+  }
 }
 
 export async function setNudgeEnabled(enabled: boolean): Promise<void> {
-  await AsyncStorage.setItem(NUDGE_ENABLED_KEY, enabled ? '1' : '0').catch(() => {});
-  // 목록을 아직 읽지 않았으면 다음에 내 장소를 열 때 예약한다
+  const started = generation;
   await enqueue(async () => {
-    if (latest) await reschedule(latest.userId, latest.posts);
-    else if (!enabled) await cancelAll();
+    if (!enabled) {
+      // 해제하기 전에 보낸 알림만 기록하고, 앞으로 보낼 예정은 저장값과 함께 지운다
+      const prev = parseNudgeState(await AsyncStorage.getItem(NUDGE_STATE_KEY));
+      if (prev) await recordSent(prev.userId, (await readNudgeEnabled()) && (await readNotificationPermission()) === 'granted', new Date());
+      await AsyncStorage.setItem(NUDGE_ENABLED_KEY, '0').catch(() => {});
+      await clearAll();
+      return;
+    }
+    await AsyncStorage.setItem(NUDGE_ENABLED_KEY, '1').catch(() => {});
+    // 목록을 아직 읽지 않았으면 다음에 내 장소를 열 때 예약한다
+    if (latest) await reschedule(latest.userId, latest.posts, started);
   });
 }
 
-supabase?.auth.onAuthStateChange((event) => {
-  if (event !== 'SIGNED_OUT') return;
-  latest = null;
-  void enqueue(async () => {
-    await cancelAll();
-    await AsyncStorage.removeItem(NUDGE_STATE_KEY);
+/** 알림 권한을 새로 허용했을 때. 읽어 둔 목록이 없으면 다음에 내 장소를 열 때 예약한다 */
+export function resyncDrawerNudges(): Promise<void> {
+  const started = generation;
+  return enqueue(async () => {
+    if (latest) await reschedule(latest.userId, latest.posts, started);
   });
+}
+
+// 로그아웃, 앱을 열었을 때 세션이 끝나 있는 경우, 다른 계정으로 로그인한 경우
+supabase?.auth.onAuthStateChange((event, session) => {
+  const userId = session?.user.id ?? null;
+  if (event !== 'SIGNED_OUT' && userId === currentUserId) return;
+  const switched = currentUserId !== undefined;
+  currentUserId = userId;
+  if (userId !== null && !switched) return;
+  generation += 1;
+  latest = null;
+  void enqueue(clearAll);
 });

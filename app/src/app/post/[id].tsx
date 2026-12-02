@@ -18,6 +18,7 @@ import { VisitSection, type VisitComposer, type VisitNotice } from '@/components
 import { PLATFORM_LABEL } from '@/lib/analyzeClient';
 import { authDeps, useSession } from '@/lib/auth';
 import { loadSavedPosts } from '@/lib/drawerClient';
+import { refreshDrawerNudges } from '@/lib/drawerNudgeSync';
 import { fadeBadgeLabel } from '@/lib/fading';
 import { alertFailure, haptic } from '@/lib/haptics';
 import { canShowNearby } from '@/lib/nearby';
@@ -100,7 +101,7 @@ export default function PostScreen() {
 
   const load = useCallback(async () => {
     if (!userId || !postId) return;
-    const r = await loadSavedPosts(userId, postId);
+    const r = await loadSavedPosts(userId, { postId });
     if (r.error !== null) {
       console.log(`[post] load error=${r.error}`);
       setError(r.error);
@@ -329,6 +330,7 @@ export default function PostScreen() {
     markBusy(placeId, false);
     if (r.ok) {
       setPost((prev) => (prev ? withVisit(prev, placeId, r.visit) : prev));
+      void refreshDrawerNudges();
       return r;
     }
     console.log(`[post] visit error=${r.kind}`);

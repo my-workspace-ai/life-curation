@@ -42,6 +42,33 @@ export async function readNotificationPermission(): Promise<NotificationPermissi
   }
 }
 
+const permissionListeners = new Set<(p: NotificationPermission) => void>();
+/** 앱 안에서 권한을 물은 결과를 다른 화면 요소에도 알린다 */
+function announce(p: NotificationPermission): NotificationPermission {
+  for (const f of permissionListeners) f(p);
+  return p;
+}
+
+/** 알림 권한. 앱으로 돌아오거나 앱 안에서 권한을 물었을 때 다시 읽는다 (null = 읽는 중) */
+export function useNotificationPermission(): NotificationPermission | null {
+  const [permission, setPermission] = useState<NotificationPermission | null>(null);
+  useEffect(() => {
+    let alive = true;
+    const refresh = () => readNotificationPermission().then((p) => alive && setPermission(p));
+    void refresh();
+    permissionListeners.add(setPermission);
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s === 'active') void refresh();
+    });
+    return () => {
+      alive = false;
+      permissionListeners.delete(setPermission);
+      sub.remove();
+    };
+  }, []);
+  return permission;
+}
+
 /** 알림 권한을 묻는다. 이미 거부했으면 설정 앱을 연다 */
 export async function enableShareNotifications(): Promise<NotificationPermission> {
   const now = await readNotificationPermission();
@@ -50,7 +77,7 @@ export async function enableShareNotifications(): Promise<NotificationPermission
     return now;
   }
   try {
-    return permissionOf(await Notifications.requestPermissionsAsync({ ios: { allowAlert: true, allowSound: true, allowBadge: false } }));
+    return announce(permissionOf(await Notifications.requestPermissionsAsync({ ios: { allowAlert: true, allowSound: true, allowBadge: false } })));
   } catch {
     return now;
   }
@@ -61,7 +88,7 @@ export async function ensureNotificationPermission(): Promise<NotificationPermis
   const now = await readNotificationPermission();
   if (now !== 'undetermined') return now;
   try {
-    return permissionOf(await Notifications.requestPermissionsAsync({ ios: { allowAlert: true, allowSound: true, allowBadge: false } }));
+    return announce(permissionOf(await Notifications.requestPermissionsAsync({ ios: { allowAlert: true, allowSound: true, allowBadge: false } })));
   } catch {
     return now;
   }
@@ -70,23 +97,10 @@ export async function ensureNotificationPermission(): Promise<NotificationPermis
 /** "공유하면 앱을 열지 않고 저장" 상태. 앱으로 돌아올 때마다 권한을 다시 읽는다 (설정 앱에서 바꿨을 수 있다) */
 export function useBackgroundShareStatus(): { status: BackgroundShareStatus | null; enable: () => Promise<void> } {
   const session = useSession();
-  const [permission, setPermission] = useState<NotificationPermission | null>(null);
-
-  useEffect(() => {
-    let alive = true;
-    const refresh = () => readNotificationPermission().then((p) => alive && setPermission(p));
-    void refresh();
-    const sub = AppState.addEventListener('change', (s) => {
-      if (s === 'active') void refresh();
-    });
-    return () => {
-      alive = false;
-      sub.remove();
-    };
-  }, []);
+  const permission = useNotificationPermission();
 
   const enable = useCallback(async () => {
-    setPermission(await enableShareNotifications());
+    await enableShareNotifications();
   }, []);
 
   if (session === undefined || permission === null) return { status: null, enable };

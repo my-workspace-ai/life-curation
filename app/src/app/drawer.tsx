@@ -7,8 +7,8 @@ import { DrawerRow } from '@/components/DrawerRow';
 import { Message } from '@/components/Message';
 import { PressableScale } from '@/components/PressableScale';
 import { useSession } from '@/lib/auth';
-import { applySchedule, drawerSections, splitDrawer, todayDate, type DrawerItem } from '@/lib/drawer';
-import { loadSavedPosts, takeOutPlaces } from '@/lib/drawerClient';
+import { applySchedule, drawerSections, splitDrawer, type DrawerItem } from '@/lib/drawer';
+import { loadSavedPosts, takeOutPlaces, type HoldSource } from '@/lib/drawerClient';
 import { syncDrawerNudges } from '@/lib/drawerNudgeSync';
 import { writeLastSeen } from '@/lib/drawerStorage';
 import { alertFailure, haptic } from '@/lib/haptics';
@@ -23,6 +23,7 @@ export default function DrawerScreen() {
   const styles = useThemedStyles(makeStyles);
   const userId = session?.user.id ?? null;
   const [posts, setPosts] = useState<SavedPost[] | null>(null);
+  const [holds, setHolds] = useState<HoldSource>('fresh');
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [leaving, setLeaving] = useState<ReadonlySet<string>>(() => new Set());
@@ -41,9 +42,12 @@ export default function DrawerScreen() {
     setError(r.error);
     if (r.error === null) {
       setPosts(r.posts);
-      void syncDrawerNudges(userId, r.posts);
+      setHolds(r.holds);
+      if (r.holds === 'fresh') {
+        void syncDrawerNudges(userId, r.posts);
+        void writeLastSeen(userId, new Date());
+      }
     }
-    void writeLastSeen(userId, todayDate(new Date()));
   }, [userId]);
 
   useFocusEffect(
@@ -69,7 +73,7 @@ export default function DrawerScreen() {
       return;
     }
     haptic('success');
-    void syncDrawerNudges(userId, applySchedule(posts, rows));
+    if (holds === 'fresh') void syncDrawerNudges(userId, applySchedule(posts, rows));
     setLeaving(new Set(ids));
     // 카드가 올라가며 사라진 뒤 목록에서 뺀다. 화면 밖의 카드도 함께 빠져야 하므로 애니메이션 완료가 아니라 시간으로 센다
     timer.current = setTimeout(() => {
@@ -119,6 +123,10 @@ export default function DrawerScreen() {
             </Message>
           ) : posts === null ? (
             <ActivityIndicator color={colors.accent} accessibilityLabel="불러오는 중" />
+          ) : holds === 'unknown' ? (
+            <Message title="서랍을 확인하지 못했어요" body="코스와 투표 약속을 불러오지 못했어요. 연결을 확인하고 다시 시도해 주세요.">
+              <Button label="다시 시도" variant="secondary" onPress={() => void load()} />
+            </Message>
           ) : (
             <Message title="서랍이 비어 있어요" body="저장하고 한 달 넘게 안 간 곳이 이곳으로 내려와요. 지우지 않으니 언제든 다시 꺼낼 수 있어요." />
           )
