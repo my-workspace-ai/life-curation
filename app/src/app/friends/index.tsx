@@ -202,7 +202,7 @@ function Friends() {
         </FriendSection>
       ) : null}
 
-      {state.friends.length > 0 ? <EveningAlertSetting /> : null}
+      <EveningAlertSetting hasFriends={state.friends.length > 0} />
 
       {profile ? (
         <FriendSection title="친구 연결">

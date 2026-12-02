@@ -13,7 +13,7 @@ import * as Notifications from 'expo-notifications';
 import * as SecureStore from 'expo-secure-store';
 
 import { onBeforeSignOut } from './auth';
-import { createFriendPush } from './friendPushCore';
+import { createFriendPush, type PushFailure } from './friendPushCore';
 import { friendsApi } from './friendsApi';
 import { enableShareNotifications, readNotificationPermission } from './notifications';
 import { supabase } from './supabase';
@@ -47,6 +47,7 @@ const push = createFriendPush({
       await stopAuto().catch(() => undefined);
     }
   },
+  isOffline: (e) => (e as { code?: string } | null)?.code === 'ERR_NOTIFICATIONS_NETWORK_ERROR',
   stopRemote: async () => {
     await stopAuto().catch(() => undefined);
     await Notifications.unregisterForNotificationsAsync();
@@ -74,6 +75,8 @@ async function quiet<T>(work: () => Promise<T>, fallback: T): Promise<T> {
 
 export const isFriendPushOn = () => quiet(push.isOn, false);
 export const verifyFriendPush = () => quiet(push.verify, false);
+export const isFriendPushWanted = () => quiet(push.isWanted, false);
+export const friendPushFailure = (): PushFailure | null => push.lastFailure();
 
 /** 설정에서 켜고 끈다. 켤 때만 알림 권한을 묻거나(아직 묻지 않았을 때) 설정 앱을 연다(거부했을 때) */
 export async function setFriendPush(on: boolean): Promise<boolean> {

@@ -450,3 +450,30 @@ test('늦은 끄기가 오프라인에서 끝나도 다음 복귀 때 다시 등
     assert.deepEqual([w.remote, w.row?.user, await push.isOn()], [true, A, true], offline);
   }
 });
+
+test('켜지 못한 이유를 구분하고, 켜지지 않은 동안에도 끌 수 있다', async () => {
+  for (const [over, reason] of [
+    [{ getToken: async () => Promise.reject(new Error('x')), isOffline: () => true }, 'offline'],
+    [{ getToken: async () => Promise.reject(new Error('x')) }, 'token'],
+    [{ register: async () => ({ ok: true, value: false }) }, 'not_ready'],
+    [{ register: async () => ({ ok: false, error: 'not_ready' }) }, 'not_ready'],
+    [{ register: async () => ({ ok: false, error: 'network' }) }, 'offline'],
+    [{ register: async () => ({ ok: false, error: 'auth' }) }, 'other'],
+  ] as Array<[Partial<PushDeps>, string]>) {
+    const { push } = world(over);
+    assert.equal(await push.turnOn().catch(() => false), false);
+    assert.equal(push.lastFailure(), reason);
+  }
+  const { push } = world();
+  assert.equal(await push.isWanted(), false);
+  await push.turnOn();
+  assert.deepEqual([push.lastFailure(), await push.isWanted()], [null, true]);
+  let ready = true;
+  const closed = world({ registered: async () => ({ ok: true, value: ready }), register: async () => ({ ok: true, value: ready }) });
+  await closed.push.turnOn();
+  ready = false;
+  assert.equal(await closed.push.verify(), false);
+  assert.deepEqual([await closed.push.isOn(), await closed.push.isWanted()], [false, true]);
+  await closed.push.turnOff();
+  assert.equal(await closed.push.isWanted(), false);
+});

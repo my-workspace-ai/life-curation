@@ -81,7 +81,9 @@ export function registerDue(s: PushState, userId: string, now: number): boolean 
   return now - s.at >= (s.owner === userId && s.confirmed ? PUSH_REFRESH_MS : PUSH_RETRY_MS);
 }
 
-type Answer<T> = { ok: true; value: T } | { ok: false };
+type Answer<T> = { ok: true; value: T } | { ok: false; error?: string };
+/** 켜지 못한 이유. not_ready: 서버가 아직 저녁 알림을 보낼 수 없거나 이 기기를 등록하지 않았다 */
+export type PushFailure = 'offline' | 'token' | 'not_ready' | 'other';
 
 export interface PushDeps {
   load: () => Promise<string | null>;
@@ -91,6 +93,8 @@ export interface PushDeps {
   userId: () => Promise<string | null | undefined>;
   allowed: () => Promise<boolean>;
   getToken: () => Promise<string>;
+  /** 토큰을 받지 못한 이유가 연결 실패인지 */
+  isOffline?: (e: unknown) => boolean;
   /** 이 기기의 원격 알림 등록과 Expo 자동 등록을 끈다. 오프라인에서도 동작한다 */
   stopRemote: () => Promise<void>;
   /** 이 설치에서 이미 실행했는지. 앱을 지우면 사라지는 저장소에 둔다 (키체인은 다시 설치해도 남는다) */
@@ -292,7 +296,9 @@ export function createFriendPush(deps: PushDeps) {
     }
   };
 
+  let failure: PushFailure | null = null;
   const register = async (): Promise<boolean> => {
+    failure = 'other';
     const begun = signOuts;
     const uid = await deps.userId();
     let s = await load();
@@ -300,10 +306,19 @@ export function createFriendPush(deps: PushDeps) {
     if (s.owner && s.owner !== uid) s = await drop(s);
     const flushed = await flush(s);
     s = flushed.s;
-    if (flushed.blocked) return false;
+    if (flushed.blocked) {
+      failure = 'offline';
+      return false;
+    }
     const deviceKey = s.key ?? deps.newKey();
     s = await save({ ...s, key: deviceKey, owner: uid, confirmed: s.owner === uid && s.confirmed, at: deps.now() });
-    const token = await getToken();
+    let token: string;
+    try {
+      token = await getToken();
+    } catch (e) {
+      failure = deps.isOffline?.(e) ? 'offline' : 'token';
+      throw e;
+    }
     if (begun !== signOuts || (await deps.userId()) !== uid) {
       await drop(s);
       return false;
@@ -315,9 +330,11 @@ export function createFriendPush(deps: PushDeps) {
     }
     if (!r.ok) {
       // 서버가 처리했을 수도 있어 켜진 것으로 보이지 않게 두고 다시 시도한다
+      failure = r.error === 'network' ? 'offline' : r.error === 'not_ready' ? 'not_ready' : 'other';
       await save({ ...s, confirmed: false });
       return false;
     }
+    failure = r.value ? null : 'not_ready';
     await save({ ...s, confirmed: r.value });
     return r.value;
   };
@@ -329,6 +346,13 @@ export function createFriendPush(deps: PushDeps) {
 
   return {
     isOn,
+    /** 직접 켠 회원인지. 서버가 준비되지 않아 켜지지 않은 동안에도 끌 수 있게 한다 */
+    isWanted: async (): Promise<boolean> => {
+      const [s, uid] = [await load(), await deps.userId()];
+      return Boolean(uid) && s.on.includes(uid!) && !(await pendingOff()).has(uid!);
+    },
+    /** 마지막으로 켜지 못한 이유 */
+    lastFailure: () => failure,
     /** 서버에 실제로 등록돼 있는지 확인한 값 */
     verify: () =>
       inOrder(async () => {
@@ -342,6 +366,7 @@ export function createFriendPush(deps: PushDeps) {
     /** 설정에서 켠다. 등록을 확인하지 못하면 켜지 않은 것으로 되돌린다 */
     turnOn: () =>
       inOrder(async () => {
+        failure = 'other';
         const uid = await deps.userId();
         if (!uid) return false;
         const s = await load();
