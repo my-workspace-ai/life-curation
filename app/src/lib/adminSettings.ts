@@ -6,7 +6,7 @@
  */
 
 export const SETTING_SPECS = {
-  'analyze.global_per_day': { defaultValue: 150, min: 1, max: 2000 },
+  'analyze.global_per_day': { defaultValue: 150, min: 1, max: 500 },
   'analyze.ip_per_hour': { defaultValue: 10, min: 1, max: 200 },
   'analyze.ip_per_day': { defaultValue: 30, min: 1, max: 1000 },
   'taste.global_per_day': { defaultValue: 100, min: 1, max: 2000 },
@@ -45,7 +45,7 @@ export interface AdminSetting {
   defaultValue: number;
   min: number;
   max: number;
-  /** 지금 적용되는 값 (value ?? defaultValue). 함수 환경변수로 기본값을 덮었으면 실제와 다를 수 있다 */
+  /** 지금 적용되는 값 (value ?? defaultValue). value가 null이고 함수 환경변수(ANALYZE_LIMIT_*)가 있으면 환경변수 값이 적용되며 앱은 그 값을 알 수 없다 */
   effective: number;
   updatedAt: string | null;
   /** 지금 창(오늘·이번 시간)의 사용량. global = 서비스 전체, max_subject = 가장 많이 쓴 IP·회원 한 명 */

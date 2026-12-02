@@ -89,6 +89,12 @@ test("키 없음 500 CONFIG_MISSING, HikerAPI 오류·모양 이상·네트워�
   const down = setup([isAdmin(true), balance({ detail: "x" }, 503)]);
   assert.equal((await handleAdmin(req(), down.d)).status, 502);
 
+  // 리다이렉트는 따라가지 않고 실패로 처리한다
+  const redirect = setup([isAdmin(true), [/hikerapi/, () => new Response(null, { status: 302, headers: { location: "https://evil.example/" } })]]);
+  assert.equal((await handleAdmin(req(), redirect.d)).status, 502);
+  assert.equal(redirect.calls.at(-1)?.init?.redirect, "manual");
+  assert.equal(redirect.calls.length, 2);
+
   const shape = setup([isAdmin(true), balance({ requests: -1 })]);
   assert.equal((await handleAdmin(req(), shape.d)).status, 502);
 

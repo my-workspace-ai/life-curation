@@ -4,6 +4,7 @@
  * 로그인하지 않았거나 실패해도 앱 흐름은 막지 않는다 (await 해도 예외를 던지지 않는다).
  * 서버: log_reminder_shown / log_course_arrival_opened (supabase/migrations/20261202180000_admin_insights.sql)
  */
+import { shouldRetryReminder } from './reminderOutbox';
 import { supabase } from './supabase';
 
 export type ReminderChannel = 'result' | 'notification';
@@ -14,14 +15,20 @@ async function signedIn(): Promise<boolean> {
   return data.session !== null;
 }
 
-/** 리마인드를 보여 줬다. at = 실제로 보여 준 시각 (공유 확장이 알림을 보낸 시각 등, 없으면 지금) */
-export async function logReminderShown(placeId: string, channel: ReminderChannel, at?: Date): Promise<void> {
+/**
+ * 리마인드를 보여 줬다. at = 공유 확장이 알림을 보낸 시각 (notification 만, result 는 서버가 지금 시각으로 기록).
+ * 돌려주는 값: 서버가 처리했거나 다시 보낼 필요가 없으면 true, 나중에 다시 보내야 하면 false
+ */
+export async function logReminderShown(placeId: string, channel: ReminderChannel, at?: Date): Promise<boolean> {
   try {
-    if (!supabase || !(await signedIn())) return;
+    if (!supabase || !(await signedIn())) return false;
     const { error } = await supabase.rpc('log_reminder_shown', { p_place_id: placeId, p_channel: channel, p_shown_at: at && !Number.isNaN(at.getTime()) ? at.toISOString() : null });
-    if (error) console.log(`[reminder-event] shown error code=${error.code}`);
+    if (!error) return true;
+    console.log(`[reminder-event] shown error code=${error.code}`);
+    return !shouldRetryReminder(error.code);
   } catch (e) {
     console.log(`[reminder-event] shown error=${String(e)}`);
+    return false;
   }
 }
 

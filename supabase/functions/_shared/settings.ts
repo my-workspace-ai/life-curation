@@ -7,7 +7,7 @@ import { safeDetail } from "./types.ts";
 
 /** 설정 키와 허용 범위. SQL public.app_setting_specs()와 앱 app/src/lib/adminSettings.ts 와 같아야 한다 (테스트가 셋을 비교) */
 export const SETTING_SPECS = {
-  "analyze.global_per_day": { defaultValue: 150, min: 1, max: 2000 },
+  "analyze.global_per_day": { defaultValue: 150, min: 1, max: 500 },
   "analyze.ip_per_hour": { defaultValue: 10, min: 1, max: 200 },
   "analyze.ip_per_day": { defaultValue: 30, min: 1, max: 1000 },
   "taste.global_per_day": { defaultValue: 100, min: 1, max: 2000 },
@@ -34,14 +34,19 @@ export function isValidSettingValue(key: SettingKey, value: unknown): value is n
   return typeof value === "number" && Number.isInteger(value) && value >= spec.min && value <= spec.max;
 }
 
-/** PostgREST 응답 행 [{key, value}] → 값. 모르는 키·범위 밖 값은 버린다 (그 키만 기본값으로) */
-export function parseSettingRows(rows: unknown): SettingValues {
+/**
+ * PostgREST 응답 행 [{key, value}] → 값. 배열이 아니면 던진다 (읽기 실패로 처리).
+ * 모르는 키는 버리고, 값이 이상한 키는 직전 값(prev)을 유지한다. 행이 없는 키는 기본값으로 되돌린 것이므로 담지 않는다.
+ */
+export function parseSettingRows(rows: unknown, prev: SettingValues = {}): SettingValues {
+  if (!Array.isArray(rows)) throw new Error("app_settings 응답이 배열이 아님");
   const out: SettingValues = {};
-  if (!Array.isArray(rows)) return out;
   for (const row of rows) {
     if (typeof row !== "object" || row === null) continue;
     const { key, value } = row as { key?: unknown; value?: unknown };
-    if (isSettingKey(key) && isValidSettingValue(key, value)) out[key] = value;
+    if (!isSettingKey(key)) continue;
+    const next = isValidSettingValue(key, value) ? value : prev[key];
+    if (next !== undefined) out[key] = next;
   }
   return out;
 }
@@ -119,7 +124,7 @@ export class CachedSettings implements SettingsSource {
     if (this.inflight) return this.inflight;
     this.inflight = this.read()
       .then((rows) => {
-        this.values = parseSettingRows(rows);
+        this.values = parseSettingRows(rows, this.values);
         this.loadedAt = this.nowMs();
         return this.values;
       })

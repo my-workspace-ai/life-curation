@@ -47,7 +47,7 @@ test("기본값은 코드 기본 한도와 같다 (설정이 비어도 동작이
   for (const s of Object.values(SETTING_SPECS)) assert.ok(s.min >= 1 && s.defaultValue >= s.min && s.defaultValue <= s.max);
 });
 
-test("parseSettingRows: 모르는 키·범위 밖·정수 아닌 값은 버린다 (그 키만 기본값)", () => {
+test("parseSettingRows: 모르는 키는 버리고 이상한 값은 직전 값(없으면 기본값), 배열이 아니면 예외", () => {
   assert.deepEqual(
     parseSettingRows([
       { key: "analyze.global_per_day", value: 300 },
@@ -61,7 +61,15 @@ test("parseSettingRows: 모르는 키·범위 밖·정수 아닌 값은 버린�
     ]),
     { "analyze.global_per_day": 300, "places.course_per_day": 1 },
   );
-  assert.deepEqual(parseSettingRows({ message: "relation does not exist" }), {});
+  assert.throws(() => parseSettingRows({ message: "relation does not exist" }));
+  assert.throws(() => parseSettingRows(null));
+  // 직전 값이 있으면 이상한 키만 유지, 행이 없는 키는 기본값으로
+  assert.deepEqual(
+    parseSettingRows([{ key: "analyze.ip_per_hour", value: 0 }, { key: "analyze.ip_per_day", value: 40 }], {
+      "analyze.ip_per_hour": 5, "analyze.ip_per_day": 20, "taste.user_per_day": 3,
+    }),
+    { "analyze.ip_per_hour": 5, "analyze.ip_per_day": 40 },
+  );
 });
 
 test("apply*: DB 값이 있으면 우선, 없으면 기존 값(환경변수·기본값)", () => {
@@ -113,6 +121,24 @@ test("CachedSettings: 읽기 실패면 마지막 값 유지(없으면 빈 값 = 
   t = 80_000;
   assert.deepEqual(await c.get(), { "taste.global_per_day": 30 }, "실패해도 마지막 값");
   assert.match(lines.at(-1)!, /keep=last/);
+});
+
+test("CachedSettings: 200이지만 배열이 아니면 실패로 보고 마지막 값 유지, 값 하나만 이상하면 그 키만 직전 값", async () => {
+  let t = 0;
+  let body: unknown = [{ key: "analyze.ip_per_hour", value: 5 }, { key: "taste.user_per_day", value: 3 }];
+  const lines: string[] = [];
+  const c = new CachedSettings(async () => body, () => t, (l) => lines.push(l));
+  const first = await c.get();
+  body = { message: "unexpected" };
+  t = 60_000;
+  assert.deepEqual(await c.get(), first);
+  assert.match(lines.at(-1)!, /keep=last/);
+  body = [{ key: "analyze.ip_per_hour", value: null }, { key: "taste.user_per_day", value: 4 }];
+  t = 80_000;
+  assert.deepEqual(await c.get(), { "analyze.ip_per_hour": 5, "taste.user_per_day": 4 });
+  body = [];
+  t = 150_000;
+  assert.deepEqual(await c.get(), {}, "행이 사라지면 기본값");
 });
 
 test("readSettings: 소스가 없거나 예외를 던져도 빈 값", async () => {

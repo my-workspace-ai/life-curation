@@ -107,7 +107,7 @@
 
 ### 호출 제한 (`RATE_LIMITED`)
 - 외부 호출(캡션 수집 + Claude)을 하는 요청만 센다. **캐시 적중, `BAD_REQUEST`, `UNSUPPORTED_URL`은 세지 않는다.** 수집·분석이 실패해도 외부 호출을 했으면 센다.
-- 한도 (기본값, 서버 환경변수로 조정. 창은 KST 기준 고정 창):
+- 한도 (기본값, 관리자 한도 탭에서 조정. 적용 순서는 한도 탭 값 > 환경변수 > 기본값. 창은 KST 기준 고정 창):
   | 한도 | 기본 | 환경변수 |
   |---|---|---|
   | IP당 1시간 (정시마다 초기화) | 10회 | `ANALYZE_LIMIT_IP_HOUR` |
@@ -289,18 +289,18 @@
 분석 응답(`analyze`)과 `places` 응답 형식은 바뀌지 않는다. 한도 값만 DB 설정에서 읽는다.
 
 ### 리마인드·도착 알림 기록 (로그인 회원, 앱이 supabase-js로 직접 호출)
-- `rpc/log_reminder_shown(p_place_id uuid, p_channel text, p_shown_at timestamptz default null) → boolean`: `p_channel`은 `result`(결과 화면 카드)·`notification`(공유 완료 알림). 본인 장소가 아니면 `false`. `p_shown_at`이 7일보다 오래됐거나 5분 넘게 미래면 서버 시각. 같은 날(KST) 같은 장소·경로는 한 번만 남는다. 잘못된 경로는 `BAD_REQUEST`(22023), 비로그인 42501.
+- `rpc/log_reminder_shown(p_place_id uuid, p_channel text, p_shown_at timestamptz default null) → boolean`: `p_channel`은 `result`(결과 화면 카드)·`notification`(공유 완료 알림). 본인 장소가 아니면 `false`. `p_shown_at`은 `notification`에서만 사용하고 `result`는 항상 서버 시각으로 기록한다. 7일보다 오래됐거나 5분 넘게 미래면 서버 시각. 같은 날(KST) 같은 장소·경로는 한 번만 남는다. 잘못된 경로는 `BAD_REQUEST`(22023), 비로그인 42501.
 - `rpc/log_course_arrival_opened(p_stop_id uuid) → boolean`: 코스 도착 알림을 눌러 연 칸. 본인 칸이 아니면 `false`.
-- 앱은 결과를 기다리지 않고 실패해도 흐름을 막지 않는다. 테이블 `reminder_events`는 RLS + 정책 없음, `anon`·`authenticated` 권한 없음.
+- 앱은 결과를 기다리지 않고 실패해도 흐름을 막지 않는다. `notification` 기록은 실패하면 기기에 보관했다가 다음 동기화 때 다시 보낸다. 테이블 `reminder_events`는 RLS + 정책 없음, `anon`·`authenticated` 권한 없음.
 
 ### 관리자 RPC (최고 관리자만, 아니면 42501)
-- `rpc/admin_core_metrics() → jsonb`: `{ visit: {places, visited, recent_places, recent_visited, matured_places, matured_visited_30d}, visit_days: {buckets: [{label, count}], median_days}, wau: [{week_start, users}] (8주), wau_now, reminders: [{channel, shown, visited, matured}], course: {created, activated, arrival_opened, reviewed} }`. 최고 관리자 본인 데이터 제외.
-- `rpc/admin_failure_insights(p_days int default 30, p_limit int default 30) → jsonb`: `{ days, platforms: [{platform, requests, failed, ok, zero_places}], codes: [{platform, code, count}], saved: {posts, empty_posts, ai_places, ai_no_coords, ai_no_address_no_coords}, unlocated: [{place_name, address, category, platform, source_url, caption_excerpt, created_at}], empty_posts: [{platform, source_url, caption_excerpt, created_at}] }`. `p_days` 1~180, `p_limit` 1~100. 회원 식별자는 없다. `unlocated`는 `origin = 'ai'` 장소만, 캡션은 앞 200자.
+- `rpc/admin_core_metrics() → jsonb`: `{ visit: {places, visited, recent_places, recent_visited, matured_places, matured_visited_30d}, visit_days: {buckets: [{label, count}], median_days}, wau: [{week_start, users}] (8주), wau_now, reminders: [{channel, shown, matured, matured_visited, in_progress}], course: {created, activated, arrival_opened, reviewed} }`. 최고 관리자 본인 데이터 제외. 리마인드 전환율 = `matured_visited / matured`(14일이 지난 노출), `activated`는 한 번이라도 시작한 코스(`courses.first_activated_at`).
+- `rpc/admin_failure_insights(p_days int default 30, p_limit int default 30) → jsonb`: `{ days, platforms: [{platform, requests, failed, ok, zero_places}], codes: [{platform, code, count}], saved: {posts, empty_posts, ai_places, ai_no_coords, ai_no_address_no_coords}, unlocated: [{place_name, address, category, platform, source_url, caption_excerpt, created_at}], empty_posts: [{platform, source_url, caption_excerpt, created_at}] }`. `p_days` 1~180, `p_limit` 1~100. 회원 식별자는 없다. `unlocated`는 `origin = 'ai'` 장소만, 캡션은 앞 200자. 목록의 `created_at`은 KST 날짜(`YYYY-MM-DD`), `source_url`은 TikTok 단축 링크·Instagram `/share/`면 null.
 - `rpc/admin_list_settings() → table(key, value, default_value, min_value, max_value, updated_at, used_now, used_scope)`: `value` null = 기본값. `used_scope`는 `global`(서비스 전체 카운터) 또는 `max_subject`(가장 많이 쓴 IP·회원 한 명). 시간 한도는 이번 KST 시간, 나머지는 오늘.
 - `rpc/admin_set_setting(p_key text, p_value integer) → void`: `p_value` null이면 기본값으로 되돌림. 모르는 키 `UNKNOWN_KEY`, 범위 밖 `OUT_OF_RANGE`(둘 다 22023). 바뀔 때만 이력을 남긴다.
 - `rpc/admin_setting_history(p_limit int default 30) → table(key, old_value, new_value, changed_at, changed_by_name)`: 최대 100.
-- 설정 키·기본값·범위: `analyze.global_per_day` 150(1~2000), `analyze.ip_per_hour` 10(1~200), `analyze.ip_per_day` 30(1~1000), `taste.global_per_day` 100(1~2000), `taste.user_per_day` 10(1~100), `places.search_per_hour` 60(1~600), `places.search_per_day` 300(1~5000), `places.course_per_hour` 10(1~100), `places.course_per_day` 30(1~500).
-- `analyze`·`places` 함수는 `app_settings`를 service_role로 읽어 60초 캐시한다. 값이 있으면 환경변수·코드 기본값보다 우선하고, 못 읽으면 기본값으로 동작한다.
+- 설정 키·기본값·범위: `analyze.global_per_day` 150(1~500), `analyze.ip_per_hour` 10(1~200), `analyze.ip_per_day` 30(1~1000), `taste.global_per_day` 100(1~2000), `taste.user_per_day` 10(1~100), `places.search_per_hour` 60(1~600), `places.search_per_day` 300(1~5000), `places.course_per_hour` 10(1~100), `places.course_per_day` 30(1~500).
+- `analyze`·`places` 함수는 `app_settings`를 service_role로 읽어 60초 캐시한다. 값이 있으면 환경변수·코드 기본값보다 우선하고, 못 읽으면 마지막으로 읽은 값, 그것도 없으면 환경변수·기본값으로 동작한다.
 
 ### 관리자 함수 `admin` (`POST /functions/v1/admin`)
 - 헤더 `Authorization: Bearer <사용자 access token>`, 본문 `{ "action": "hikerapi_balance" }`.

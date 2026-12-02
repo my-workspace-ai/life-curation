@@ -15,7 +15,7 @@ immutable
 set search_path = ''
 as $$
   values
-    ('analyze.global_per_day', 150, 1, 2000),
+    ('analyze.global_per_day', 150, 1, 500),
     ('analyze.ip_per_hour',     10, 1, 200),
     ('analyze.ip_per_day',      30, 1, 1000),
     ('taste.global_per_day',   100, 1, 2000),
@@ -104,7 +104,8 @@ revoke all on table public.reminder_events from anon, authenticated;
 grant select, delete on table public.reminder_events to service_role;
 
 -- 리마인드 노출 기록. 본인 장소가 아니면 아무것도 하지 않고 false (존재 여부를 알려 주지 않는다).
--- p_shown_at: 공유 확장이 알림을 보낸 시각처럼 지난 시각을 넘길 때. 7일보다 오래됐거나 미래면 지금 시각으로 기록한다.
+-- p_shown_at: notification 만 사용한다 (공유 확장이 알림을 보낸 시각). 7일보다 오래됐거나 미래면 지금 시각으로 기록한다.
+-- result 는 화면에 보일 때 바로 기록하므로 항상 서버 시각을 사용한다.
 create or replace function public.log_reminder_shown(p_place_id uuid, p_channel text, p_shown_at timestamptz default null)
 returns boolean
 language plpgsql
@@ -125,7 +126,7 @@ begin
     return false;
   end if;
   v_at := case
-    when p_shown_at is null or p_shown_at > now() + interval '5 minutes' or p_shown_at < now() - interval '7 days' then now()
+    when p_channel <> 'notification' or p_shown_at is null or p_shown_at > now() + interval '5 minutes' or p_shown_at < now() - interval '7 days' then now()
     else p_shown_at
   end;
 
@@ -170,6 +171,32 @@ revoke all on function public.log_reminder_shown(uuid, text, timestamptz) from p
 revoke all on function public.log_course_arrival_opened(uuid) from public, anon;
 grant execute on function public.log_reminder_shown(uuid, text, timestamptz) to authenticated;
 grant execute on function public.log_course_arrival_opened(uuid) to authenticated;
+
+-- 코스를 처음 시작한 시각. activated_at 은 완료·취소 때 지워지므로 퍼널 "시작"은 이 컬럼을 집계한다.
+-- 한 번 채우면 바꾸지 않는다. 이 마이그레이션 전에 끝난 코스는 시작 시각이 남아 있지 않아 채울 수 없다.
+alter table public.courses add column first_activated_at timestamptz;
+update public.courses set first_activated_at = activated_at where activated_at is not null;
+
+create or replace function public.courses_keep_first_activated_at()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+  if tg_op = 'UPDATE' and old.first_activated_at is not null then
+    new.first_activated_at := old.first_activated_at;
+  elsif new.activated_at is not null then
+    new.first_activated_at := new.activated_at;
+  end if;
+  return new;
+end;
+$$;
+
+revoke all on function public.courses_keep_first_activated_at() from public, anon, authenticated;
+
+create trigger courses_keep_first_activated_at
+  before insert or update on public.courses
+  for each row execute function public.courses_keep_first_activated_at();
 
 -- 3. 관리자: 한도 설정 ------------------------------------------------------------
 -- 키별 현재 값·기본값·범위와 지금 창의 사용량. used_scope: global = 서비스 전체 카운터,
@@ -361,14 +388,18 @@ begin
     (select count(distinct a.user_id) from a where a.at >= now() - interval '7 days')
   into v_wau, v_wau_now;
 
-  -- 리마인드 노출 → 방문 (최근 90일 노출, 노출 뒤 14일 안 가 봤어요). 장소 단위 중복 제거
-  select coalesce(jsonb_agg(jsonb_build_object('channel', t.channel, 'shown', t.shown, 'visited', t.visited, 'matured', t.matured)
+  -- 리마인드 노출 → 방문 (최근 90일 노출, 노출 뒤 14일 안 가 봤어요). 장소 단위 중복 제거.
+  -- matured = 14일이 지난 노출이 있는 장소 (전환율 분모), matured_visited = 그 노출 뒤 14일 안 방문 (분자),
+  -- in_progress = 아직 14일이 지나지 않은 노출만 있는 장소
+  select coalesce(jsonb_agg(jsonb_build_object('channel', t.channel, 'shown', t.shown, 'matured', t.matured,
+           'matured_visited', t.matured_visited, 'in_progress', t.shown - t.matured)
            order by t.channel), '[]'::jsonb)
   into v_reminders
   from (
     select r.channel,
            count(distinct r.place_id) as shown,
-           count(distinct r.place_id) filter (where pl.visited_at >= r.shown_at and pl.visited_at < r.shown_at + interval '14 days') as visited,
+           count(distinct r.place_id) filter (where r.shown_at < now() - interval '14 days'
+             and pl.visited_at >= r.shown_at and pl.visited_at < r.shown_at + interval '14 days') as matured_visited,
            count(distinct r.place_id) filter (where r.shown_at < now() - interval '14 days') as matured
     from public.reminder_events r
     join public.places pl on pl.id = r.place_id
@@ -380,7 +411,7 @@ begin
   -- 코스 퍼널 (최근 90일에 만든 코스): 생성 → 시작 → 도착 알림 열람 → 후기 1개 이상
   select jsonb_build_object(
     'created', count(*),
-    'activated', count(*) filter (where c.activated_at is not null),
+    'activated', count(*) filter (where c.first_activated_at is not null),
     'arrival_opened', count(*) filter (where exists (
         select 1 from public.reminder_events r join public.course_stops s on s.id = r.stop_id
         where r.channel = 'course_arrival' and s.course_id = c.id)),
@@ -404,7 +435,25 @@ $$;
 -- 5. 관리자: 분석 실패 들여다보기 --------------------------------------------------
 -- 요청 기록(analyze_events): 새로 분석한 요청(cache miss·off)만 집계한다. 호출 제한·토큰 오류·취향 문장은 분석 실패와 무관하므로 뺀다.
 -- 저장 데이터: 로그인 회원 계정에 이미 저장된 것만 읽고 회원 식별자는 돌려주지 않는다.
+-- 목록의 created_at 은 KST 날짜만 돌려주고 순서는 저장 시각 최신순이다.
 -- 좌표 없는 장소 목록은 AI가 캡션에서 추출한 장소(origin 'ai')만 돌려준다 (회원이 직접 넣은 집·회사 같은 장소 제외).
+-- 공유할 때마다 새로 만들어지는 단축·공유 링크는 공유한 사람을 추정하는 단서가 될 수 있어 관리자에게 돌려주지 않는다
+create or replace function public.admin_visible_source_url(p_url text)
+returns text
+language sql
+immutable
+set search_path = ''
+as $$
+  select case
+    when p_url ~* '^https?://(vm|vt)\.tiktok\.com(/|$)' then null
+    when p_url ~* '^https?://([a-z0-9-]+\.)*tiktok\.com/t/' then null
+    when p_url ~* '^https?://([a-z0-9-]+\.)*instagram\.com/share(/|$)' then null
+    else p_url
+  end;
+$$;
+
+revoke all on function public.admin_visible_source_url(text) from public, anon, authenticated;
+
 create or replace function public.admin_failure_insights(p_days integer default 30, p_limit integer default 30)
 returns jsonb
 language plpgsql
@@ -460,11 +509,13 @@ begin
     'ai_no_address_no_coords', (select count(*) from public.places pl where pl.origin = 'ai' and pl.lat is null and pl.address is null)
   ) into v_saved;
 
-  select coalesce(jsonb_agg(to_jsonb(t) order by t.created_at desc), '[]'::jsonb)
+  select coalesce(jsonb_agg(to_jsonb(t) - 'ord' order by t.ord desc), '[]'::jsonb)
   into v_unlocated
   from (
-    select pl.place_name, pl.address, pl.category, po.source_platform as platform, po.source_url,
-           left(po.caption, 200) as caption_excerpt, pl.created_at
+    select pl.place_name, pl.address, pl.category, po.source_platform as platform,
+           public.admin_visible_source_url(po.source_url) as source_url,
+           left(po.caption, 200) as caption_excerpt,
+           (pl.created_at at time zone 'Asia/Seoul')::date as created_at, pl.created_at as ord
     from public.places pl
     join public.posts po on po.id = pl.post_id
     where pl.origin = 'ai' and pl.lat is null
@@ -472,10 +523,11 @@ begin
     limit v_limit
   ) t;
 
-  select coalesce(jsonb_agg(to_jsonb(t) order by t.created_at desc), '[]'::jsonb)
+  select coalesce(jsonb_agg(to_jsonb(t) - 'ord' order by t.ord desc), '[]'::jsonb)
   into v_empty
   from (
-    select po.source_platform as platform, po.source_url, left(po.caption, 200) as caption_excerpt, po.created_at
+    select po.source_platform as platform, public.admin_visible_source_url(po.source_url) as source_url,
+           left(po.caption, 200) as caption_excerpt, (po.created_at at time zone 'Asia/Seoul')::date as created_at, po.created_at as ord
     from public.posts po
     where not exists (select 1 from public.places pl where pl.post_id = po.id)
     order by po.created_at desc

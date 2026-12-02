@@ -41,7 +41,7 @@ export interface CoreMetrics {
   wau: { weekStart: string; users: number }[];
   /** 최근 7일 활성 회원 */
   wauNow: number;
-  reminders: { channel: 'result' | 'notification'; shown: number; visited: number; matured: number }[];
+  reminders: { channel: 'result' | 'notification'; shown: number; /** 14일이 지난 노출 (전환율 분모) */ matured: number; maturedVisited: number; /** 14일이 안 지난 노출 */ inProgress: number }[];
   course: { created: number; activated: number; arrivalOpened: number; reviewed: number };
 }
 
@@ -73,7 +73,7 @@ export function toCoreMetrics(data: unknown): CoreMetrics | null {
     reminders: arr(d.reminders).flatMap((r) => {
       const o = obj(r);
       const channel = o.channel === 'result' || o.channel === 'notification' ? o.channel : null;
-      return channel ? [{ channel, shown: n(o.shown), visited: n(o.visited), matured: n(o.matured) }] : [];
+      return channel ? [{ channel, shown: n(o.shown), matured: n(o.matured), maturedVisited: n(o.matured_visited), inProgress: n(o.in_progress) }] : [];
     }),
     course: { created: n(c.created), activated: n(c.activated), arrivalOpened: n(c.arrival_opened), reviewed: n(c.reviewed) },
   };

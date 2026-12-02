@@ -117,6 +117,8 @@ export async function handleAdmin(req: Request, deps: AdminDeps): Promise<Respon
     const res = await deps.fetch(HIKERAPI_BALANCE_ENDPOINT, {
       method: "GET",
       headers: { Accept: "application/json", "x-access-key": deps.hikerapiKey },
+      // 다른 호스트로 리다이렉트될 때 키 헤더가 함께 전달되지 않게 따라가지 않는다 (3xx는 실패)
+      redirect: "manual",
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok) {

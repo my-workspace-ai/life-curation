@@ -87,8 +87,8 @@ function Metrics({ m }: { m: CoreMetrics }) {
             <Row
               key={r.channel}
               title={REMINDER_CHANNEL_LABEL[r.channel]}
-              sub={`노출 ${formatInt(r.shown)}곳 → 14일 안 가 봤어요 ${formatInt(r.visited)}곳 · 14일이 지난 노출 ${formatInt(r.matured)}곳`}
-              value={formatPercent(rate(r.visited, r.shown))}
+              sub={`14일이 지난 노출 ${formatInt(r.matured)}곳 중 14일 안 가 봤어요 ${formatInt(r.maturedVisited)}곳 · 아직 진행 중 ${formatInt(r.inProgress)}곳`}
+              value={formatPercent(rate(r.maturedVisited, r.matured))}
             />
           ))
         )}
@@ -106,6 +106,7 @@ function Metrics({ m }: { m: CoreMetrics }) {
         ))}
         <Note>도착 알림은 기기 안에서 보내져 서버가 발송을 알 수 없어요. 알림을 눌러 연 경우만 세요.</Note>
       </Section>
+      <Note>장소를 지우면 기록도 함께 사라져서 전환율이 실제보다 높게 나올 수 있어요.</Note>
       <Note>최고 관리자 본인의 데이터는 빼고 계산해요.</Note>
     </>
   );

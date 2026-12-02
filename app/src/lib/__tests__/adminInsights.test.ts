@@ -37,9 +37,9 @@ const METRICS = {
   course: { created: 2, reviewed: 1, activated: 1, arrival_opened: 1 },
   wau_now: 2,
   reminders: [
-    { shown: 4, channel: 'notification', matured: 2, visited: 1 },
-    { shown: 1, channel: 'result', matured: 0, visited: 0 },
-    { shown: 9, channel: 'bogus', matured: 0, visited: 0 },
+    { shown: 4, channel: 'notification', matured: 2, matured_visited: 1, in_progress: 2 },
+    { shown: 1, channel: 'result', matured: 0, matured_visited: 0, in_progress: 1 },
+    { shown: 9, channel: 'bogus', matured: 0, matured_visited: 0, in_progress: 9 },
   ],
   visit_days: { buckets: [{ count: 0, label: '당일' }, { count: 2, label: '4~7일' }], median_days: 4.5 },
 };
@@ -51,7 +51,10 @@ test('toCoreMetrics: 응답 → 화면 값, 모르는 채널은 버린다', () =
   assert.deepEqual(m.visitDays.buckets[1], { label: '4~7일', count: 2 });
   assert.deepEqual(m.wau.at(-1), { weekStart: '2026-11-30', users: 2 });
   assert.equal(m.wauNow, 2);
-  assert.deepEqual(m.reminders.map((r) => r.channel), ['notification', 'result']);
+  assert.deepEqual(m.reminders, [
+    { channel: 'notification', shown: 4, matured: 2, maturedVisited: 1, inProgress: 2 },
+    { channel: 'result', shown: 1, matured: 0, maturedVisited: 0, inProgress: 1 },
+  ]);
   assert.deepEqual(m.course, { created: 2, activated: 1, arrivalOpened: 1, reviewed: 1 });
 });
 
@@ -102,8 +105,8 @@ test('toFailureInsights + totalFailure: 플랫폼 합계, 목록 필드', () => 
       { ok: 1, failed: 1, platform: 'instagram', requests: 2, zero_places: 1 },
       { ok: 1, failed: 0, platform: 'youtube', requests: 1, zero_places: 0 },
     ],
-    unlocated: [{ address: null, category: null, platform: 'youtube', created_at: '2026-10-23T03:28:00Z', place_name: '카페B', source_url: 'https://youtu.be/a', caption_excerpt: '성수 카페 투어' }, { place_name: '' }],
-    empty_posts: [{ platform: 'instagram', created_at: '2026-11-30T03:28:00Z', source_url: 'https://instagram.com/p/b', caption_excerpt: '장소 없는 브이로그' }],
+    unlocated: [{ address: null, category: null, platform: 'youtube', created_at: '2026-10-23', place_name: '카페B', source_url: 'https://youtu.be/a', caption_excerpt: '성수 카페 투어' }, { place_name: '' }],
+    empty_posts: [{ platform: 'instagram', created_at: '2026-11-30', source_url: null, caption_excerpt: '장소 없는 브이로그' }],
   })!;
   assert.equal(f.codes.length, 1);
   assert.deepEqual(f.saved, { posts: 4, emptyPosts: 1, aiPlaces: 3, aiNoCoords: 1, aiNoAddressNoCoords: 1 });
@@ -127,7 +130,7 @@ test('courseArrivalStopOf: 코스 도착 알림 data.url 에서 칸 id만', () =
 // ---------------------------------------------------------------- 한도 설정
 
 const SETTINGS_ROWS = [
-  { key: 'analyze.global_per_day', value: 300, default_value: 150, min_value: 1, max_value: 2000, updated_at: '2026-12-02T03:28:00Z', used_now: 250, used_scope: 'global' },
+  { key: 'analyze.global_per_day', value: 300, default_value: 150, min_value: 1, max_value: 500, updated_at: '2026-12-02T03:28:00Z', used_now: 250, used_scope: 'global' },
   { key: 'analyze.ip_per_day', value: null, default_value: 30, min_value: 1, max_value: 1000, updated_at: null, used_now: 29, used_scope: 'max_subject' },
   { key: 'taste.global_per_day', value: null, default_value: 100, min_value: 1, max_value: 2000, updated_at: null, used_now: 79, used_scope: 'global' },
   { key: 'mystery.key', value: 1 },
@@ -152,9 +155,9 @@ test('limitWarnings: 전체 한도만, 80% 이상일 때 (IP 한 명 97%는 경�
 });
 
 test('parseSettingInput: 정수·범위만, 쉼표 허용', () => {
-  assert.deepEqual(parseSettingInput('analyze.global_per_day', ' 1,200 '), { ok: true, value: 1200 });
+  assert.deepEqual(parseSettingInput('analyze.global_per_day', ' 500 '), { ok: true, value: 500 });
   assert.equal(parseSettingInput('analyze.global_per_day', '0').ok, false);
-  assert.equal(parseSettingInput('analyze.global_per_day', '2001').ok, false);
+  assert.equal(parseSettingInput('analyze.global_per_day', '501').ok, false);
   assert.equal(parseSettingInput('analyze.global_per_day', '-5').ok, false);
   assert.equal(parseSettingInput('analyze.global_per_day', '1.5').ok, false);
   const r = parseSettingInput('taste.user_per_day', '101');
