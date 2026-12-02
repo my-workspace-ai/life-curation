@@ -39,6 +39,11 @@ export function dateDayNumber(date: string | null | undefined): number | null {
   return Math.round(t / DAY_MS);
 }
 
+/** 일 번호 → 'YYYY-MM-DD' (dateDayNumber 의 반대) */
+export function dayNumberToDate(day: number): string {
+  return new Date(day * DAY_MS).toISOString().slice(0, 10);
+}
+
 /** ISO 시각 문자열 → Date. 읽을 수 없으면 null */
 export function parseIso(iso: string | null | undefined): Date | null {
   if (typeof iso !== 'string' || iso === '') return null;

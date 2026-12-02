@@ -5,6 +5,8 @@ import Animated, { FadeIn, FadeOut, LayoutAnimationConfig, type EntryExitAnimati
 import { cardLayout } from '@/components/Motion';
 import { PlaceRow, type PlaceBadgeInput } from '@/components/PlaceCard';
 import type { Place } from '@/lib/analyzeClient';
+import type { FadeStage } from '@/lib/fading';
+import type { PlaceDeadline } from '@/lib/placeDeadline';
 import { previewPlaces } from '@/lib/placeList';
 import { fontSize, fontWeight, motion, radius, size, spacing, type Colors } from '@/theme/tokens';
 import { useThemedStyles } from '@/theme/useTheme';
@@ -27,12 +29,18 @@ export interface PlaceGroupCollapse {
 export function PlaceGroup<P extends Place>({
   places,
   badgesFor,
+  deadlineFor,
+  fadeFor,
   collapse = null,
   initiallyOpen = false,
   itemEntering,
 }: {
   places: readonly P[];
   badgesFor?: (place: P, index: number) => PlaceBadgeInput;
+  /** 장소 행 마감 배지 (내 장소) */
+  deadlineFor?: (place: P, index: number) => PlaceDeadline | null;
+  /** 장소 행 시들어가는 책갈피 단계 (내 장소) */
+  fadeFor?: (place: P, index: number) => FadeStage | null;
   collapse?: PlaceGroupCollapse | null;
   /** 장소 행 상세를 처음부터 펼쳐 둘지 (결과 화면에서 장소가 한 곳일 때) */
   initiallyOpen?: boolean;
@@ -73,6 +81,8 @@ export function PlaceGroup<P extends Place>({
             expanded={open.has(key)}
             onToggle={() => toggleRow(key)}
             badge={badgesFor ? badgesFor(place, i) : null}
+            deadline={deadlineFor ? deadlineFor(place, i) : null}
+            fade={fadeFor ? fadeFor(place, i) : null}
           />
         </Animated.View>
       </Fragment>

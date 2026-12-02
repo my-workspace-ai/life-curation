@@ -5,6 +5,7 @@ import {
   isMissingColumnError,
   POSTS_SELECT,
   POSTS_SELECT_LEGACY,
+  POSTS_SELECT_NO_DEADLINE,
   POSTS_SELECT_NO_VISITS,
   selectPostsWithFallback,
   thumbnailPublicUrl,
@@ -231,7 +232,7 @@ test('selectPostsWithFallback: 컬럼 이름 없는 42703 이 두 번이면 기�
     used.push(select);
     return select === POSTS_SELECT_LEGACY ? { data: [], error: null } : { data: null, error: { code: '42703', message: 'undefined column' } };
   });
-  assert.deepEqual(used, [POSTS_SELECT, POSTS_SELECT_NO_VISITS, POSTS_SELECT_LEGACY]);
+  assert.deepEqual(used, [POSTS_SELECT, POSTS_SELECT_NO_DEADLINE, POSTS_SELECT_NO_VISITS, POSTS_SELECT_LEGACY]);
   assert.equal(r.error, null);
 
   // 중간 조회가 다른 이유로 실패하면 그 결과를 그대로 돌려준다
@@ -267,4 +268,45 @@ test('toSavedPost: 장소 visitedAt·visitNote (없거나 빈 기록이면 null)
   assert.equal(p.places[1].visitNote, null);
   assert.equal(p.places[2].visitedAt, null);
   assert.equal(p.places[2].visitNote, null);
+});
+
+test('마감일: places 행의 ends_on·ends_reason 을 읽고, 형식이 틀리면 null', () => {
+  const post = toSavedPost(
+    {
+      id: 'p1',
+      source_platform: 'instagram',
+      places: [
+        place(0, '성수 팝업', { ends_on: '2026-12-31', ends_reason: 'popup' }),
+        place(1, '마감 없음'),
+        place(2, '잘못된 날짜', { ends_on: '2026-02-30', ends_reason: 'popup' }),
+        place(3, '이유 모름', { ends_on: '2026-12-24', ends_reason: 'weird' }),
+      ],
+    },
+    BASE,
+  );
+  assert.deepEqual(
+    post?.places.map((p) => [p.endsOn, p.endsReason]),
+    [
+      ['2026-12-31', 'popup'],
+      [null, null],
+      [null, null],
+      ['2026-12-24', null],
+    ],
+  );
+});
+
+test('selectPostsWithFallback: 마감일 컬럼만 없으면 NO_DEADLINE (가 봤어요 컬럼은 유지)', async () => {
+  const used: string[] = [];
+  const r = await selectPostsWithFallback(async (select) => {
+    used.push(select);
+    return select.includes('ends_on')
+      ? { data: null, error: { code: '42703', message: 'column places_1.ends_on does not exist' } }
+      : { data: [], error: null };
+  });
+  assert.deepEqual(used, [POSTS_SELECT, POSTS_SELECT_NO_DEADLINE]);
+  assert.equal(r.error, null);
+  assert.ok(POSTS_SELECT.includes('ends_reason'));
+  assert.ok(POSTS_SELECT_NO_DEADLINE.includes('visited_at'));
+  assert.ok(!POSTS_SELECT_NO_DEADLINE.includes('ends_on'));
+  assert.equal(isMissingColumnError({ message: "Could not find the 'ends_reason' column" }), true);
 });

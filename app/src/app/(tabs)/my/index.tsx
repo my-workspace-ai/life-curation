@@ -17,8 +17,10 @@ import {
   repeatBadgeLabel,
   repeatCountByRef,
   repeatedPlaces,
+  timingCollectionCards,
   type CollectionCard,
 } from '@/lib/collections';
+import { placeFadeStage, SOON_FORGOTTEN_LABEL } from '@/lib/fading';
 import { selectPostsWithFallback, THUMBNAIL_BUCKET, toSavedPosts, type SavedPost } from '@/lib/myPosts';
 import {
   categoryOptions,
@@ -27,9 +29,12 @@ import {
   isVisited,
   matchedPlaceIndices,
   regionOptions,
+  timingOptions,
   visitOptions,
+  type TimingStatus,
   type VisitStatus,
 } from '@/lib/postFilter';
+import { syncShareReminders } from '@/lib/shareReminderSync';
 import { SUPABASE_URL, supabase } from '@/lib/supabase';
 import { fontSize, fontWeight, lineHeight, radius, size, spacing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
@@ -39,7 +44,10 @@ import { useTheme, useThemedStyles } from '@/theme/useTheme';
  * 위에서부터: 검색창 + "필터" 버튼 → 묶음 카드 줄(여러 번 본 곳·동네·카테고리·아직 안 간 곳·가 본 곳, lib/collections) → 게시물 수 머리글.
  * 칩 줄(상태·카테고리·지역)은 "필터" 버튼으로 펼칠 때만 보여 첫 화면의 밀도를 낮춘다. 묶음 카드를 누르면 해당 칩을 걸고 칩 줄을 펼친다.
  * 게시물 카드(PostCard)는 장소가 많으면 앞 2곳만 보이고 "외 N곳 더 보기"로 펼친다. 검색·필터에 걸린 장소는 접혀 있어도 보인다.
- * 다녀온 장소는 장소 행에 "다녀옴" 배지를 단다.
+ * 다녀온 장소는 장소 행에 "다녀옴" 배지를 단다. 안 간 장소는 저장 후 경과일에 따라 책갈피·강조 띠가 옅어지고(lib/fading.ts),
+ * 31일이 지나면 "곧 잊힐 곳" 배지를 단다. 마감일이 있으면 마감 배지를 단다.
+ * 묶음·칩 맨 앞에 시기(곧 끝나요·곧 잊힐 곳)를 둔다.
+ * 목록을 읽을 때마다 공유 완료 알림에 붙일 리마인드 후보를 공유 키체인에 다시 써 둔다 (lib/shareReminderSync.ts, 5분 간격).
  * 계정(이름·로그아웃)과 관리자 링크는 설정 탭(/settings)에 있다.
  * posts·places 는 supabase-js 로 직접 읽고 지운다 (RLS: 본인 행만). 계정 삭제는 추후.
  * 게시물을 누르면 /post/[id] (장소 수정·삭제·추가). 돌아오면 다시 읽어 최신으로 보여 준다.
@@ -114,6 +122,7 @@ function SavedList({ userId }: { userId: string }) {
   const [category, setCategory] = useState<string | null>(null);
   const [region, setRegion] = useState<string | null>(null);
   const [visit, setVisit] = useState<VisitStatus | null>(null);
+  const [timing, setTiming] = useState<TimingStatus | null>(null);
   // "여러 번 본 곳" 묶음 필터 (RepeatedPlace.key)
   const [repeatKey, setRepeatKey] = useState<string | null>(null);
   // 지우는 중인 게시물: 화면(날아가는 카드)용 상태와 중복 삭제 방지용 ref
@@ -143,6 +152,8 @@ function SavedList({ userId }: { userId: string }) {
     setError(null);
     // 지우는 중인 게시물은 서버에 아직 있어도 다시 보여 주지 않는다
     setPosts(toSavedPosts(data, SUPABASE_URL).filter((p) => !deletingRef.current.has(p.id)));
+    // 다음 공유 완료 알림에 붙일 잊은 곳 후보 (iOS, 실패해도 목록과 무관)
+    void syncShareReminders();
   }, []);
 
   useEffect(() => {
@@ -159,6 +170,10 @@ function SavedList({ userId }: { userId: string }) {
   const categories = useMemo(() => categoryOptions(posts ?? []), [posts]);
   const regions = useMemo(() => regionOptions(posts ?? []), [posts]);
   const visits = useMemo(() => visitOptions(posts ?? []), [posts]);
+  // 시기(곧 끝나요·곧 잊힐 곳)는 지금 날짜 기준. 목록을 다시 읽을 때 기준 시각도 새로 잡는다
+  const now = useMemo(() => new Date(), [posts]);
+  const timings = useMemo(() => timingOptions(posts ?? [], now), [posts, now]);
+  const activeTiming = timing !== null && timings.some((o) => o.value === timing) ? timing : null;
   // 장소가 모두 사라지면 상태 칩도 없으니 전체로 되돌린다
   const activeVisit = visit !== null && visits.length > 0 ? visit : null;
   // 고른 칩이 목록에서 사라지면(장소 삭제 등) 전체로 되돌린다
@@ -166,19 +181,29 @@ function SavedList({ userId }: { userId: string }) {
   const activeRegion = region !== null && regions.some((o) => o.label === region) ? region : null;
   const repeats = useMemo(() => repeatedPlaces(posts ?? []), [posts]);
   const repeatCounts = useMemo(() => repeatCountByRef(repeats), [repeats]);
-  const collectionCards = useMemo(() => buildCollectionCards(posts ?? []), [posts]);
+  const collectionCards = useMemo(
+    () => [...timingCollectionCards(posts ?? [], now), ...buildCollectionCards(posts ?? [])],
+    [posts, now],
+  );
   // 고른 묶음이 사라지면(게시물 삭제 등) 필터를 푼다
   const activeRepeat = repeatKey !== null ? (repeats.find((r) => r.key === repeatKey) ?? null) : null;
-  const filter = { query, category: activeCategory, region: activeRegion, visit: activeVisit };
+  const filter = { query, category: activeCategory, region: activeRegion, visit: activeVisit, timing: activeTiming, now };
   const visible = useMemo(() => {
     if (!posts) return [];
-    const filtered = filterPosts(posts, { query, category: activeCategory, region: activeRegion, visit: activeVisit });
+    const filtered = filterPosts(posts, {
+      query,
+      category: activeCategory,
+      region: activeRegion,
+      visit: activeVisit,
+      timing: activeTiming,
+      now,
+    });
     if (!activeRepeat) return filtered;
     const ids = new Set(activeRepeat.postIds);
     return filtered.filter((p) => ids.has(p.id));
-  }, [posts, query, activeCategory, activeRegion, activeVisit, activeRepeat]);
+  }, [posts, query, activeCategory, activeRegion, activeVisit, activeTiming, now, activeRepeat]);
   const filtering = isFiltering(filter) || activeRepeat !== null;
-  const chipCount = [activeVisit, activeCategory, activeRegion].filter((v) => v !== null).length;
+  const chipCount = [activeTiming, activeVisit, activeCategory, activeRegion].filter((v) => v !== null).length;
   const showChips = filtersOpen;
   const placeCount = useMemo(() => visible.reduce((n, p) => n + p.places.length, 0), [visible]);
   const toggleExpanded = (id: string) =>
@@ -188,10 +213,12 @@ function SavedList({ userId }: { userId: string }) {
       else next.add(id);
       return next;
     });
-  const badgesFor = (postId: string) => (place: SavedPost['places'][number], index: number) => {
-    const seen = repeatCounts.get(refKey(postId, index));
+  const badgesFor = (post: SavedPost) => (place: SavedPost['places'][number], index: number) => {
+    const seen = repeatCounts.get(refKey(post.id, index));
     return [
       isVisited(place) ? { label: VISITED_BADGE.label, tone: 'accent' as const, a11yLabel: VISITED_BADGE.a11yLabel } : null,
+      // 책갈피·띠는 그림이라 단계 이름을 글자로도 보여 준다 (화면 낭독기)
+      placeFadeStage(post, place, now) === 'forgotten' ? SOON_FORGOTTEN_LABEL : null,
       seen ? repeatBadgeLabel(seen) : null,
     ];
   };
@@ -207,12 +234,14 @@ function SavedList({ userId }: { userId: string }) {
     setCategory(null);
     setRegion(null);
     setVisit(null);
+    setTiming(null);
     setRepeatKey(null);
   };
   const onSelectCollection = (card: CollectionCard) => {
     if (card.kind === 'repeat') setRepeatKey(card.repeatKey);
     else if (card.kind === 'region') setRegion(card.region);
     else if (card.kind === 'visit') setVisit(card.status);
+    else if (card.kind === 'timing') setTiming(card.timing);
     else setCategory(card.category);
     // 고른 묶음이 어느 칩인지 보이게 칩 줄을 펼친다 (여러 번 본 곳은 칩이 없다)
     if (card.kind !== 'repeat') setFiltersOpen(true);
@@ -302,12 +331,12 @@ function SavedList({ userId }: { userId: string }) {
             accessibilityLabel="저장한 장소 검색, 장소 이름·주소·캡션"
             style={styles.searchInput}
           />
-          {visits.length + categories.length + regions.length > 0 ? (
+          {timings.length + visits.length + categories.length + regions.length > 0 ? (
             <Pressable
               accessibilityRole="button"
               accessibilityState={{ expanded: showChips }}
               accessibilityLabel={chipCount > 0 ? `필터, ${chipCount}개 적용 중` : '필터'}
-              accessibilityHint={showChips ? '방문·카테고리·지역 칩을 접어요' : '방문·카테고리·지역 칩을 펼쳐요'}
+              accessibilityHint={showChips ? '시기·방문·카테고리·지역 칩을 접어요' : '시기·방문·카테고리·지역 칩을 펼쳐요'}
               onPress={() => setFiltersOpen((v) => !v)}
               style={({ pressed }) => [styles.filterButton, chipCount > 0 && styles.filterButtonActive, pressed && styles.pressed]}
             >
@@ -337,6 +366,14 @@ function SavedList({ userId }: { userId: string }) {
         ) : null}
         {showChips ? (
           <Animated.View entering={cardEntering} style={styles.chipGroups}>
+            {timings.length > 0 ? (
+              <FilterChips
+                title="시기"
+                options={timings}
+                selected={timings.find((o) => o.value === activeTiming)?.label ?? null}
+                onSelect={(label) => setTiming(timings.find((o) => o.label === label)?.value ?? null)}
+              />
+            ) : null}
             <FilterChips
               title="방문"
               options={visits}
@@ -375,7 +412,7 @@ function SavedList({ userId }: { userId: string }) {
       contentContainerStyle={styles.listContent}
       data={visible}
       keyExtractor={(p) => p.id}
-      extraData={[removingIds, expandedPosts, filter, activeRepeat]}
+      extraData={[removingIds, expandedPosts, filter, activeRepeat, now]}
       keyboardShouldPersistTaps="handled"
       keyboardDismissMode="on-drag"
       renderItem={({ item }) => (
@@ -383,7 +420,7 @@ function SavedList({ userId }: { userId: string }) {
           <PostCard
             post={item}
             collapse={{ expanded: expandedPosts.has(item.id), onToggle: () => toggleExpanded(item.id), matched: matchedIn(item) }}
-            badgesFor={badgesFor(item.id)}
+            badgesFor={badgesFor(item)}
             onOpen={() => openPost(item)}
             onAddPlace={() => openPost(item, true)}
             onDelete={() => onDelete(item)}

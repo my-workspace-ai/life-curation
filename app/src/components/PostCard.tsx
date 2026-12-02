@@ -1,11 +1,14 @@
 import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { Button } from '@/components/Button';
+import { FadingBookmark } from '@/components/FadingBookmark';
 import type { PlaceBadgeInput } from '@/components/PlaceCard';
 import { PlaceGroup, type PlaceGroupCollapse } from '@/components/PlaceGroup';
 import { Thumbnail } from '@/components/Thumbnail';
 import { PLATFORM_LABEL } from '@/lib/analyzeClient';
+import { placeFadeStage, postFadeStage } from '@/lib/fading';
 import { formatSavedDate, type SavedPlace, type SavedPost } from '@/lib/myPosts';
+import { readPlaceDeadlineOf } from '@/lib/placeDeadline';
 import { captionTitle, postSummaryParts } from '@/lib/placeList';
 import { fontSize, fontWeight, lineHeight, postCard, radius, size, spacing, type Colors } from '@/theme/tokens';
 import { useThemedStyles } from '@/theme/useTheme';
@@ -15,6 +18,8 @@ import { useThemedStyles } from '@/theme/useTheme';
  * - 머리: 작은 썸네일 · "플랫폼 · 저장일" · 제목(캡션 첫 줄) · 요약(장소 수 · 대표 지역 · 다녀온 수). 누르면 게시물 상세
  * - 장소 묶음: 장소마다 한 줄. 많으면 앞 2곳 + "외 N곳 더 보기" (PlaceGroup)
  * - 바닥: 원본 영상 · 삭제 (글자 버튼)
+ * - 시들어가는 책갈피: 카드 오른쪽 위 책갈피와 장소 행 왼쪽 띠가 저장 후 경과일에 따라 옅어진다 (lib/fading.ts). 다녀온 장소는 시듦 해제
+ * - 장소 행에 마감 배지 ("12월 31일까지"·"끝났어요")
  * 머리만 눌리게 둔다. 카드 전체를 누를 수 있게 하면 안의 장소 행·삭제 버튼이 화면 낭독기에서 묶여 버린다.
  */
 export function PostCard({
@@ -38,6 +43,8 @@ export function PostCard({
   const title = captionTitle(post.caption) ?? `${platformLabel} 게시물`;
   const summary = postSummaryParts(post).join(' · ');
   const meta = date ? `${platformLabel} · ${date} 저장` : platformLabel;
+  const now = new Date();
+  const stage = postFadeStage(post, now);
 
   const openSource = () => {
     if (!post.sourceUrl) return;
@@ -46,6 +53,7 @@ export function PostCard({
 
   return (
     <View style={styles.card}>
+      {stage ? <FadingBookmark stage={stage} /> : null}
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={`${title}, ${meta}, ${summary}`}
@@ -76,7 +84,13 @@ export function PostCard({
           <Button label="장소 추가" onPress={onAddPlace} accessibilityLabel={`${title} 게시물에 장소 추가`} />
         </View>
       ) : (
-        <PlaceGroup places={post.places} collapse={collapse} badgesFor={badgesFor} />
+        <PlaceGroup
+          places={post.places}
+          collapse={collapse}
+          badgesFor={badgesFor}
+          deadlineFor={readPlaceDeadlineOf}
+          fadeFor={(place) => placeFadeStage(post, place, now)}
+        />
       )}
 
       <View style={styles.footer}>

@@ -50,6 +50,15 @@ enum ShareCore {
     var expiresAt: Double?
   }
 
+  /// 세션 JSON 의 user.id (리마인드 후보가 같은 사용자 것인지 확인용)
+  static func sessionUserId(_ json: String) -> String? {
+    guard let data = json.data(using: .utf8),
+          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+    let dict = (obj["currentSession"] as? [String: Any]) ?? obj
+    guard let id = (dict["user"] as? [String: Any])?["id"] as? String, !id.isEmpty else { return nil }
+    return id
+  }
+
   static func parseSession(_ json: String) -> Session? {
     guard let data = json.data(using: .utf8),
           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
@@ -109,6 +118,12 @@ enum ShareCore {
     var body: String
     /// 알림을 누르면 열 앱 링크 (app/src/lib/backgroundShare.ts notificationRouteOf)
     var link: String
+    /// 리마인드를 붙였을 때 "잊은 곳 보기" 버튼이 열 링크 (userInfo.reminderUrl)
+    var reminderLink: String? = nil
+    /// 알림 버튼 묶음 (리마인드를 붙였을 때 reminderCategory)
+    var categoryId: String? = nil
+    /// 알림 첨부 이미지로 내려받을 썸네일 (https)
+    var imageURL: URL? = nil
   }
 
   static func postLink(_ postId: String) -> String { "lifecuration://post/\(postId)" }
@@ -182,6 +197,120 @@ enum ShareCore {
     default:
       return Notice(title: "저장하지 못했어요", body: "잠시 뒤 눌러서 다시 시도해요.", link: retry)
     }
+  }
+
+  // MARK: - 잊은 곳 리마인드 (app/src/lib/shareReminder.ts 가 공유 키체인에 써 둔 후보)
+
+  /// 알림 버튼 묶음·버튼 id. app/plugins/share-extension/constants.json reminderCategory·reminderAction 과 같다 (테스트가 확인)
+  static let reminderCategory = "lc-share-reminder"
+  static let reminderAction = "open-reminder"
+  static let reminderStoreVersion = 1
+
+  struct ReminderCandidate: Equatable {
+    var placeId: String
+    var postId: String
+    var placeName: String
+    /// 알림 본문에 덧붙일 한 줄 ("참, 3주 전에 저장한 ○○은 아직 안 가셨네요")
+    var line: String
+    var thumbnailURL: URL?
+    var sourceURL: URL?
+    /// epoch 초
+    var notBefore: Double
+    var expiresAt: Double
+  }
+
+  struct ReminderStore: Equatable {
+    var userId: String
+    var candidates: [ReminderCandidate]
+    /// 장소 id → 알림에 쓴 시각 (epoch 초)
+    var consumed: [String: Double]
+  }
+
+  private static func httpsURL(_ v: Any?) -> URL? {
+    guard let s = v as? String, let url = URL(string: s), url.scheme?.lowercased() == "https", url.host != nil else { return nil }
+    return url
+  }
+
+  private static func nonEmpty(_ v: Any?) -> String? {
+    guard let s = v as? String, !s.isEmpty else { return nil }
+    return s
+  }
+
+  static func parseReminderStore(_ json: String) -> ReminderStore? {
+    guard let data = json.data(using: .utf8),
+          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          (obj["v"] as? NSNumber)?.intValue == reminderStoreVersion,
+          let userId = nonEmpty(obj["userId"]) else { return nil }
+    let candidates = ((obj["candidates"] as? [[String: Any]]) ?? []).compactMap { c -> ReminderCandidate? in
+      guard let placeId = nonEmpty(c["placeId"]), let postId = nonEmpty(c["postId"]),
+            let placeName = nonEmpty(c["placeName"]), let line = nonEmpty(c["line"]),
+            let notBefore = (c["notBefore"] as? NSNumber)?.doubleValue,
+            let expiresAt = (c["expiresAt"] as? NSNumber)?.doubleValue else { return nil }
+      return ReminderCandidate(placeId: placeId, postId: postId, placeName: placeName, line: line,
+                               thumbnailURL: httpsURL(c["thumbnailUrl"]), sourceURL: httpsURL(c["sourceUrl"]),
+                               notBefore: notBefore, expiresAt: expiresAt)
+    }
+    var consumed: [String: Double] = [:]
+    for (k, v) in (obj["consumed"] as? [String: Any]) ?? [:] {
+      if let t = (v as? NSNumber)?.doubleValue, !k.isEmpty { consumed[k] = t }
+    }
+    return ReminderStore(userId: userId, candidates: candidates, consumed: consumed)
+  }
+
+  /// 장소 이름 비교용: 소문자 + 글자·숫자만 (app/src/lib/collections.ts normalizePlaceName 과 같은 생각)
+  static func normalizedName(_ name: String) -> String {
+    String(name.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.map(Character.init))
+  }
+
+  /// 새로 저장했을 때만 리마인드를 붙인다 (이미 저장한 게시물·저장 실패·오류에는 붙이지 않는다). 붙일 수 있으면 (게시물 id, 장소 이름)
+  static func reminderContext(for outcome: Outcome) -> (postId: String, placeNames: [String])? {
+    if case let .analyzed(.success(names, postId?, false)) = outcome { return (postId, names) }
+    return nil
+  }
+
+  /// 알림에 붙일 후보. 다른 사용자 것·이미 쓴 것·유효 시각 밖·방금 저장한 게시물·같은 이름 장소는 건너뛴다
+  static func pickReminder(_ store: ReminderStore, userId: String?, savedPostId: String, savedNames: [String], now: Date) -> ReminderCandidate? {
+    guard let userId, store.userId == userId else { return nil }
+    let t = now.timeIntervalSince1970
+    let saved = Set(savedNames.map(normalizedName).filter { !$0.isEmpty })
+    return store.candidates.first { c in
+      store.consumed[c.placeId] == nil && c.notBefore <= t && t < c.expiresAt
+        && c.postId != savedPostId && !saved.contains(normalizedName(c.placeName))
+    }
+  }
+
+  /// 후보를 썼다고 적은 JSON (다른 필드는 그대로 둔다). 앱이 다음에 읽어 노출 기록으로 옮긴다
+  static func consumeReminder(_ json: String, placeId: String, now: Date) -> String? {
+    guard let data = json.data(using: .utf8),
+          var obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+    var consumed = (obj["consumed"] as? [String: Any]) ?? [:]
+    consumed[placeId] = Int(now.timeIntervalSince1970)
+    obj["consumed"] = consumed
+    guard let out = try? JSONSerialization.data(withJSONObject: obj) else { return nil }
+    return String(data: out, encoding: .utf8)
+  }
+
+  /// 완료 알림 본문 아래에 리마인드 한 줄을 붙이고, 버튼 묶음·첨부 이미지를 단다
+  static func withReminder(_ notice: Notice, _ reminder: ReminderCandidate) -> Notice {
+    var out = notice
+    out.body = notice.body + "\n" + reminder.line
+    out.reminderLink = postLink(reminder.postId)
+    out.categoryId = reminderCategory
+    out.imageURL = reminder.thumbnailURL
+    return out
+  }
+
+  /// 알림 첨부 이미지 상한 (iOS 이미지 첨부 한도 10MB 보다 작게)
+  static let attachmentMaxBytes = 5_000_000
+
+  /// 내려받은 이미지의 확장자 (첨부 형식은 확장자로 정해진다). JPEG·PNG·GIF 만, 아니면 nil
+  static func attachmentExtension(for data: Data) -> String? {
+    guard data.count <= attachmentMaxBytes else { return nil }
+    let head = [UInt8](data.prefix(8))
+    if head.starts(with: [0xFF, 0xD8, 0xFF]) { return "jpg" }
+    if head.starts(with: [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) { return "png" }
+    if head.starts(with: Array("GIF8".utf8)) { return "gif" }
+    return nil
   }
 
   // MARK: - 진행 중 공유 (같은 링크를 연달아 공유)

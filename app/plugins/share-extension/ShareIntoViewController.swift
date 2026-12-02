@@ -5,6 +5,8 @@
 // - 로그인 세션(공유 키체인) + 알림 허용 + 지원 링크 → 앱을 열지 않고 "저장할게요" 카드를 잠깐 띄우고 닫는다.
 //   분석·저장(analyze)은 ProcessInfo.performExpiringActivity 안에서 이어 하고, 끝나면 로컬 알림으로 결과를 알린다.
 // - 조건이 하나라도 빠지면 expo-sharing 원래 방식대로 payload 를 App Group 에 넣고 앱을 연다 (분석 화면).
+// - 새로 저장했으면 앱이 공유 키체인에 미리 써 둔 잊은 곳 후보(app/src/lib/shareReminderSync.ts)를 알림 본문에 한 줄 붙이고,
+//   그 영상 썸네일을 첨부 이미지로, "잊은 곳 보기" 버튼을 단다. 쓴 후보는 키체인 항목에 적어 앱이 노출 기록으로 옮긴다.
 import UIKit
 import UniformTypeIdentifiers
 import UserNotifications
@@ -18,6 +20,7 @@ private enum ShareInfo {
   static var hostScheme: String? { string("MainTargetUrlScheme") }
   static var keychainService: String? { string("LCKeychainService") }
   static var configKey: String? { string("LCConfigKey") }
+  static var reminderKey: String? { string("LCReminderKey") }
 }
 
 // MARK: - 공유 키체인 (expo-secure-store 와 같은 항목 모양)
@@ -133,6 +136,20 @@ private final class BackgroundAnalyzer {
     case let .success((status, data)): return .analyzed(ShareCore.parseAnalyze(status: status, data: data))
     case .failure: return isCancelled ? .expired : .network
     }
+  }
+
+  /// 완료 알림에 붙일 잊은 곳 후보를 꺼내고 쓴 것으로 적는다 (새로 저장했을 때만). 앱이 다음에 읽어 노출 기록으로 옮긴다
+  func takeReminder(for outcome: ShareCore.Outcome) -> ShareCore.ReminderCandidate? {
+    guard let context = ShareCore.reminderContext(for: outcome),
+          let key = ShareInfo.reminderKey,
+          let json = keychain.read(key),
+          let store = ShareCore.parseReminderStore(json) else { return nil }
+    let userId = keychain.read(config.sessionKey).flatMap(ShareCore.sessionUserId)
+    let now = Date()
+    guard let pick = ShareCore.pickReminder(store, userId: userId, savedPostId: context.postId,
+                                            savedNames: context.placeNames, now: now) else { return nil }
+    if let next = ShareCore.consumeReminder(json, placeId: pick.placeId, now: now) { keychain.update(key, next) }
+    return pick
   }
 
   /// 리프레시 토큰으로 새 세션을 받아 키체인에 쓴다. 앱(supabase-js)은 다음 getSession() 때 이 값을 읽는다
@@ -266,7 +283,9 @@ class ShareIntoViewController: UIViewController {
       Task.detached {
         let outcome = await analyzer.run(url: url)
         Self.clearInflight(key)
-        await Self.post(ShareCore.notice(for: outcome, sharedURL: url))
+        var notice = ShareCore.notice(for: outcome, sharedURL: url)
+        if let reminder = analyzer.takeReminder(for: outcome) { notice = ShareCore.withReminder(notice, reminder) }
+        await Self.post(notice)
         done.signal()
       }
       done.wait()
@@ -279,9 +298,49 @@ class ShareIntoViewController: UIViewController {
     content.body = notice.body
     content.sound = .default
     content.threadIdentifier = "share"
-    content.userInfo = ["url": notice.link]
+    var info: [String: String] = ["url": notice.link]
+    if let reminderLink = notice.reminderLink { info["reminderUrl"] = reminderLink }
+    content.userInfo = info
+    if let category = notice.categoryId {
+      await registerReminderCategory()
+      content.categoryIdentifier = category
+    }
+    // 길게 누르면 잊은 곳 영상 장면이 크게 보인다. 못 받으면 글자만 보낸다
+    if let imageURL = notice.imageURL, let attachment = await downloadAttachment(imageURL) {
+      content.attachments = [attachment]
+    }
     let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
     try? await UNUserNotificationCenter.current().add(request)
+  }
+
+  /// "잊은 곳 보기" 버튼 묶음. 앱이 따로 등록하지 않아도 되도록 확장이 처음 쓸 때 기존 묶음에 더한다
+  nonisolated private static func registerReminderCategory() async {
+    let center = UNUserNotificationCenter.current()
+    let existing = await center.notificationCategories()
+    guard !existing.contains(where: { $0.identifier == ShareCore.reminderCategory }) else { return }
+    let open = UNNotificationAction(identifier: ShareCore.reminderAction, title: "잊은 곳 보기", options: [.foreground])
+    let category = UNNotificationCategory(identifier: ShareCore.reminderCategory, actions: [open], intentIdentifiers: [], options: [])
+    center.setNotificationCategories(existing.union([category]))
+  }
+
+  /// 썸네일을 임시 파일로 받아 알림 첨부로 만든다 (JPEG·PNG·GIF, 5MB 이하, 5초 안). 실패하면 nil
+  nonisolated private static func downloadAttachment(_ url: URL) async -> UNNotificationAttachment? {
+    let conf = URLSessionConfiguration.ephemeral
+    conf.timeoutIntervalForRequest = 5
+    conf.timeoutIntervalForResource = 6
+    let session = URLSession(configuration: conf)
+    defer { session.finishTasksAndInvalidate() }
+    guard let (data, response) = try? await session.data(from: url),
+          (response as? HTTPURLResponse)?.statusCode == 200,
+          let ext = ShareCore.attachmentExtension(for: data) else { return nil }
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("lc-reminder-\(UUID().uuidString).\(ext)")
+    do {
+      try data.write(to: file)
+      // 시스템이 파일을 알림 저장소로 옮긴다
+      return try UNNotificationAttachment(identifier: "reminder-thumbnail", url: file, options: nil)
+    } catch {
+      return nil
+    }
   }
 
   // MARK: 같은 링크 연달아 공유

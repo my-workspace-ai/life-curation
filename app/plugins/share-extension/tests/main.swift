@@ -56,5 +56,62 @@ check(ShareCore.isInflight("k", in: ["k": 1_799_999_990.0], now: now), "10초 �
 check(!ShareCore.isInflight("k", in: ["k": 1_799_999_900.0], now: now), "100초 전 → 끝난 것으로")
 check(ShareCore.pruned(["a": 1_799_999_900.0, "b": 1_800_000_000.0], now: now) == ["b": 1_800_000_000.0], "오래된 항목 정리")
 
+// 잊은 곳 리마인드 (app/src/lib/shareReminder.ts 가 쓴 값)
+check(ShareCore.sessionUserId(sessionJSON) == "u", "세션 user.id")
+check(ShareCore.sessionUserId(#"{"access_token":"a","refresh_token":"r"}"#) == nil, "user 없으면 nil")
+let storeJSON = #"""
+{"v":1,"userId":"u","writtenAt":1799990000,"consumed":{"gone":1799999000},"candidates":[
+ {"placeId":"gone","postId":"pg","placeName":"이미 쓴 곳","line":"참, 쓴 곳","thumbnailUrl":null,"sourceUrl":null,"notBefore":1799990000,"expiresAt":1800100000},
+ {"placeId":"expired","postId":"pe","placeName":"지난 곳","line":"참, 지난 곳","thumbnailUrl":null,"sourceUrl":null,"notBefore":1799990000,"expiresAt":1800000000},
+ {"placeId":"same","postId":"pp","placeName":"성수 오브젝트","line":"참, 같은 이름","thumbnailUrl":null,"sourceUrl":null,"notBefore":1799990000,"expiresAt":1800100000},
+ {"placeId":"p1","postId":"post-1","placeName":"을지로 노가리집","line":"참, 3주 전에 저장한 을지로 노가리집은 아직 안 가셨네요","thumbnailUrl":"https://x.supabase.co/storage/v1/object/public/thumbnails/u/a.jpg","sourceUrl":"https://www.youtube.com/shorts/ABC","notBefore":1799990000,"expiresAt":1800100000},
+ {"placeId":"bad"}
+]}
+"""#
+let store = ShareCore.parseReminderStore(storeJSON)
+check(store?.candidates.count == 4, "형식이 틀린 후보는 버림")
+check(store?.consumed == ["gone": 1_799_999_000], "소비 기록 파싱")
+check(ShareCore.parseReminderStore(#"{"v":2,"userId":"u","candidates":[]}"#) == nil, "다른 버전 무시")
+check(ShareCore.parseReminderStore("nope") == nil, "깨진 JSON 무시")
+let picked = ShareCore.pickReminder(store!, userId: "u", savedPostId: "p-new", savedNames: ["성수  오브젝트!"], now: now)
+check(picked?.placeId == "p1", "쓴 것·만료·같은 이름 건너뛰고 첫 유효 후보")
+check(picked?.thumbnailURL?.absoluteString == "https://x.supabase.co/storage/v1/object/public/thumbnails/u/a.jpg", "썸네일 URL")
+check(ShareCore.pickReminder(store!, userId: "other", savedPostId: "p-new", savedNames: [], now: now) == nil, "다른 사용자 후보는 쓰지 않음")
+check(ShareCore.pickReminder(store!, userId: nil, savedPostId: "p-new", savedNames: [], now: now) == nil, "세션 사용자 모르면 쓰지 않음")
+check(ShareCore.pickReminder(store!, userId: "u", savedPostId: "post-1", savedNames: ["성수 오브젝트"], now: now) == nil, "방금 저장한 게시물의 장소는 빼기")
+check(ShareCore.pickReminder(store!, userId: "u", savedPostId: "p-new", savedNames: [], now: Date(timeIntervalSince1970: 1_799_980_000)) == nil, "notBefore 전이면 없음")
+let consumedJSON = ShareCore.consumeReminder(storeJSON, placeId: "p1", now: now)!
+let afterConsume = ShareCore.parseReminderStore(consumedJSON)
+check(afterConsume?.consumed["p1"] == 1_800_000_000 && afterConsume?.consumed["gone"] == 1_799_999_000, "소비 기록 추가 (기존 유지)")
+check(afterConsume?.candidates.count == 4 && afterConsume?.userId == "u", "후보·사용자 그대로")
+check(ShareCore.pickReminder(afterConsume!, userId: "u", savedPostId: "p-new", savedNames: ["성수 오브젝트"], now: now) == nil, "쓴 후보는 다시 쓰지 않음")
+check(ShareCore.normalizedName(" 성수 Object-1! ") == "성수object1", "이름 정규화")
+
+let ctxSaved = ShareCore.reminderContext(for: .analyzed(.success(placeNames: ["a"], postId: "p9", existing: false)))
+check(ctxSaved?.postId == "p9" && ctxSaved?.placeNames == ["a"], "새로 저장 → 리마인드 붙임")
+check(ShareCore.reminderContext(for: .analyzed(.success(placeNames: ["a"], postId: "p9", existing: true))) == nil, "이미 저장 → 안 붙임")
+check(ShareCore.reminderContext(for: .analyzed(.success(placeNames: ["a"], postId: nil, existing: false))) == nil, "저장 실패 → 안 붙임")
+check(ShareCore.reminderContext(for: .network) == nil, "오류 → 안 붙임")
+let withR = ShareCore.withReminder(saved3, picked!)
+check(withR.title == saved3.title && withR.link == saved3.link, "제목·누르면 가는 곳은 그대로")
+check(withR.body == "성수 오브젝트 외 2곳\n참, 3주 전에 저장한 을지로 노가리집은 아직 안 가셨네요", "본문 아래 리마인드 한 줄")
+check(withR.reminderLink == "lifecuration://post/post-1" && withR.categoryId == ShareCore.reminderCategory, "잊은 곳 버튼")
+check(withR.imageURL == picked!.thumbnailURL, "첨부 이미지 = 리마인드 썸네일")
+check(saved3.categoryId == nil && saved3.reminderLink == nil && saved3.imageURL == nil, "리마인드 없으면 버튼·첨부 없음")
+check(ShareCore.attachmentExtension(for: Data([0xFF, 0xD8, 0xFF, 0xE0, 0, 0])) == "jpg", "JPEG")
+check(ShareCore.attachmentExtension(for: Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0])) == "png", "PNG")
+check(ShareCore.attachmentExtension(for: Data("GIF89a".utf8)) == "gif", "GIF")
+check(ShareCore.attachmentExtension(for: Data("RIFF0000WEBP".utf8)) == nil, "WebP 등은 첨부 안 함")
+check(ShareCore.attachmentExtension(for: Data([0xFF, 0xD8, 0xFF]) + Data(count: ShareCore.attachmentMaxBytes)) == nil, "너무 크면 첨부 안 함")
+
+// 앱(constants.json)과 같은 버튼 id
+if let data = FileManager.default.contents(atPath: "constants.json"),
+   let constants = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+  check(constants["reminderCategory"] as? String == ShareCore.reminderCategory, "알림 버튼 묶음 id = constants.json")
+  check(constants["reminderAction"] as? String == ShareCore.reminderAction, "알림 버튼 id = constants.json")
+} else {
+  check(false, "constants.json 읽기")
+}
+
 if failures > 0 { print("\(failures) failed"); exit(1) }
 print("all passed")

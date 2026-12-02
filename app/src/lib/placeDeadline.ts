@@ -40,6 +40,11 @@ export function readPlaceDeadline(raw: unknown): PlaceDeadline | null {
   };
 }
 
+/** 화면 모델(SavedPlace 의 endsOn·endsReason) → 마감 정보. 없으면 null */
+export function readPlaceDeadlineOf(place: { endsOn?: string | null; endsReason?: EndsReason | null }): PlaceDeadline | null {
+  return place.endsOn && dateDayNumber(place.endsOn) !== null ? { endsOn: place.endsOn, endsReason: place.endsReason ?? null } : null;
+}
+
 /** ends_on 은 한국 달력 날짜라 남은 날도 한국 시간(UTC+9)으로 센다. 기기 시간대와 무관 */
 export const KST_OFFSET_MINUTES = 540;
 

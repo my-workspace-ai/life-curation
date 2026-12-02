@@ -103,7 +103,8 @@ export function useNotificationRouting(ready: boolean) {
       if (!alive || !response) return;
       const data = response.notification.request.content.data;
       // 공유 결과 알림, 아니면 코스 도착 알림 (courseVisit)
-      const route = notificationRouteOf(data) ?? courseNotificationRouteOf(data);
+      // "잊은 곳 보기" 버튼이면 리마인드 장소의 게시물로 (backgroundShare.notificationRouteOf)
+      const route = notificationRouteOf(data, response.actionIdentifier) ?? courseNotificationRouteOf(data);
       console.log(`[notification] open route=${route ?? 'none'}`);
       // 같은 응답을 다음 실행에 다시 처리하지 않게 비운다
       Notifications.clearLastNotificationResponse();

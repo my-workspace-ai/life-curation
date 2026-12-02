@@ -45,6 +45,16 @@ export function placeFadeStage(post: Pick<SavedPost, 'createdAt'>, place: Pick<S
   return fadeStage({ savedAt: post.createdAt, visitedAt: place.visitedAt ?? null }, now, offsetMinutes);
 }
 
+/**
+ * 게시물 카드 책갈피 단계. 장소 저장 시각이 게시물 저장 시각과 같으므로 안 간 장소는 모두 같은 단계다.
+ * 장소를 모두 다녀왔으면 visited (책갈피 없음), 장소가 없으면 null (가 볼 곳이 없어 책갈피를 그리지 않는다)
+ */
+export function postFadeStage(post: Pick<SavedPost, 'createdAt' | 'places'>, now: Date, offsetMinutes?: number): FadeStage | null {
+  if (post.places.length === 0) return null;
+  if (post.places.every((p) => Boolean(p.visitedAt))) return 'visited';
+  return fadeStage({ savedAt: post.createdAt }, now, offsetMinutes);
+}
+
 /** "곧 잊힐 곳" 장소가 하나라도 있는 게시물만 (목록 순서 유지) */
 export function soonForgottenPosts(posts: readonly SavedPost[], now: Date, offsetMinutes?: number): SavedPost[] {
   return posts.filter((post) => post.places.some((place) => placeFadeStage(post, place, now, offsetMinutes) === 'forgotten'));

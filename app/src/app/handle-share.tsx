@@ -10,6 +10,7 @@ import { BackgroundShareCard } from '@/components/BackgroundShareCard';
 import { SaveBookmark, staggeredEntering } from '@/components/Bookmark';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
+import { ForgottenReminderCard } from '@/components/ForgottenReminderCard';
 import { Caption } from '@/components/Caption';
 import { Message } from '@/components/Message';
 import { PlaceGroup } from '@/components/PlaceGroup';
@@ -22,6 +23,9 @@ import { analyzeWithAuth } from '@/lib/analyzeWithAuth';
 import { LINK_SOURCE, shortLinkLabel } from '@/lib/analyzeDeepLink';
 import { OPEN_ALL_MAX } from '@/lib/placeList';
 import { extractUrlFromPayloads } from '@/lib/extractUrl';
+import { loadForgottenReminder, type ForgottenReminder } from '@/lib/forgottenReminder';
+import { markReminderShown } from '@/lib/reminderLogStorage';
+import { absorbShareReminderUsage, syncShareReminders } from '@/lib/shareReminderSync';
 import { withNetworkRetry } from '@/lib/networkRetry';
 import { saveNoticeOf, type SaveNotice } from '@/lib/saveNotice';
 import { authAvailable } from '@/lib/supabase';
@@ -39,6 +43,8 @@ import { useTheme, useThemedStyles } from '@/theme/useTheme';
  * - 홈·내 장소로 갈 때는 dismissTo 로 아래에 깔린 탭으로 돌아간다 (push 하면 탭 묶음이 하나 더 쌓인다)
  * - 저장 순간: 새로 저장했으면 요약 카드에 책갈피가 꽂히고 "기억해 둘게요" + 성공 햅틱, 이미 저장한 게시물이면 옅은 책갈피만.
  *   장소 카드는 차례로 떠오른다. iOS '동작 줄이기'면 Reanimated 가 움직임을 건너뛴다
+ * - 새로 저장했으면 잊은 장소 한 곳을 리마인드 카드로 함께 보여 준다 ("하나 저장하면, 잊은 하나가 돌아온다").
+ *   후보가 없거나 비로그인이면 그리지 않는다. 보여 주면 노출 기록을 남기고, 공유 완료 알림용 후보도 새로 써 둔다
  */
 export default function HandleShare() {
   const { colors } = useTheme();
@@ -54,6 +60,7 @@ export default function HandleShare() {
   const [loading, setLoading] = useState(false);
   const [outcome, setOutcome] = useState<AnalyzeOutcome | null>(null);
   const [notice, setNotice] = useState<SaveNotice | null>(null);
+  const [reminder, setReminder] = useState<ForgottenReminder | null>(null);
   const lastPayloadKey = useRef<string | null>(null);
   const currentUrl = useRef<string | null>(null);
 
@@ -130,6 +137,7 @@ export default function HandleShare() {
     setLoading(true);
     setOutcome(null);
     setNotice(null);
+    setReminder(null);
     analyzeWithAuth(targetUrl, { analyze: withNetworkRetry(analyze), ...authDeps }).then(({ outcome: res, authed, signedOut }) => {
       if (cancelled) return;
       console.log(`[analyze] user=${authed ? 'authed' : 'anon'}${signedOut ? ' (signed out after AUTH_INVALID)' : ''}`);
@@ -148,6 +156,29 @@ export default function HandleShare() {
       cancelled = true;
     };
   }, [targetUrl, attempt]);
+
+  // 새로 저장한 직후에만 잊은 장소 한 곳 (이미 저장한 게시물·비로그인·저장 실패면 없음)
+  useEffect(() => {
+    if (!outcome?.ok || notice?.kind !== 'saved') return;
+    let cancelled = false;
+    const justSaved = { postId: outcome.saved?.postId ?? null, places: outcome.places };
+    void (async () => {
+      // 공유 완료 알림에서 이미 보여 준 곳이 다시 나오지 않게 확장의 사용 기록부터 옮긴다
+      await absorbShareReminderUsage();
+      const next = await loadForgottenReminder(justSaved);
+      if (cancelled) return;
+      setReminder(next);
+      if (next) {
+        console.log(`[reminder] show place=${next.pick.candidate.placeId} reason=${next.pick.reason}`);
+        await markReminderShown(next.pick.candidate.placeId);
+      }
+      // 방금 보여 준 곳은 재노출 간격으로 빠진 채, 다음 공유 완료 알림 후보를 새로 쓴다
+      void syncShareReminders({ force: true });
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [outcome, notice]);
 
   const failure = outcome && !outcome.ok ? describeFailure(outcome) : null;
   const httpStatus =
@@ -170,6 +201,15 @@ export default function HandleShare() {
       ) : outcome?.ok ? (
         <>
           <ResultList data={outcome} notice={notice} />
+          {reminder ? (
+            <Animated.View entering={FadeIn.duration(momentMotion.fadeMs)}>
+              <ForgottenReminderCard
+                reminder={reminder}
+                recordShown={false}
+                onOpenPlace={() => router.push({ pathname: '/post/[id]', params: { id: reminder.pick.candidate.postId } })}
+              />
+            </Animated.View>
+          ) : null}
           {/* 공유로 앱이 열려 저장까지 됐다면, 다음부터 앱을 열지 않도록 알림 권한을 이 순간에 묻는다 */}
           {notice?.kind === 'saved' || notice?.kind === 'existing' ? (
             <BackgroundShareCard show={['needs-permission', 'denied']} framed />

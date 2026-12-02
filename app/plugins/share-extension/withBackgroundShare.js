@@ -4,7 +4,7 @@
  * expo-sharing 플러그인이 iOS 확장 타깃(expo-sharing-extension)과 Xcode 프로젝트 등록을 만든다. 이 플러그인은 그 뒤
  * (finalized mod: 모든 dangerous·Xcode 프로젝트 mod 다음)에 확장 폴더의 파일 두 개만 바꾼다.
  *   - ShareIntoViewController.swift ← ShareCore.swift + ShareIntoViewController.swift (파일 하나로 합쳐 프로젝트 등록을 그대로 쓴다)
- *   - Info.plist ← 공유 키체인 서비스·설정 키, 카드 색(디자인 토큰과 같은 값, constants.json)
+ *   - Info.plist ← 공유 키체인 서비스·설정 키·리마인드 후보 키, 카드 색(디자인 토큰과 같은 값, constants.json)
  * `npx expo prebuild --clean` 뒤에도 같은 결과가 나온다 (ios/ 는 git 비추적). 결정 근거: docs/product/background-share.md
  */
 const fs = require('fs');
@@ -41,6 +41,7 @@ function infoPlistKeys() {
   const keys = {
     LCKeychainService: constants.keychainService,
     LCConfigKey: constants.configKey,
+    LCReminderKey: constants.reminderKey,
   };
   for (const scheme of ['light', 'dark']) {
     for (const [name, hex] of Object.entries(constants.colors[scheme])) {

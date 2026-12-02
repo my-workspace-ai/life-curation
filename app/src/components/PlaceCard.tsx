@@ -3,10 +3,13 @@ import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, { FadeIn, FadeOut, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 
 import { Button } from '@/components/Button';
+import { DeadlineBadge } from '@/components/DeadlineBadge';
 import { cardLayout } from '@/components/Motion';
 import type { Place } from '@/lib/analyzeClient';
+import type { FadeStage } from '@/lib/fading';
+import { deadlineBadge, type PlaceDeadline } from '@/lib/placeDeadline';
 import { placeSubtitle } from '@/lib/placeList';
-import { fontSize, fontWeight, lineHeight, motion, placeRow, radius, size, spacing, type Colors } from '@/theme/tokens';
+import { fade as fadeToken, fontSize, fontWeight, lineHeight, motion, placeRow, radius, size, spacing, type Colors } from '@/theme/tokens';
 import { useThemedStyles } from '@/theme/useTheme';
 
 /** 장소 이름 옆 작은 배지. tone="accent" 는 다녀온 장소처럼 내 기록을 드러낼 때 (accentMuted 채움) */
@@ -33,6 +36,8 @@ export function toBadges(badge: PlaceBadgeInput): PlaceBadge[] {
  * - variant="nested": 게시물 카드 안 장소 묶음(PlaceGroup)의 한 행. 묶음 배경(surfaceMuted) 위에 그린다
  * - variant="card": 단독 카드 (게시물 상세). 이름을 한 단계 크게
  * 펼침 상태는 부른 쪽이 갖는다 (목록이 다시 그려져도 유지되게).
+ * - deadline: 마감 배지("12월 31일까지"·"끝났어요")를 배지 줄에 단다
+ * - fade: 시들어가는 책갈피 단계(lib/fading.ts). 행 왼쪽 강조 띠가 단계에 따라 옅어지고, 다녀온 곳은 띠가 없다
  */
 export function PlaceRow({
   place,
@@ -41,6 +46,8 @@ export function PlaceRow({
   onToggle,
   variant = 'nested',
   badge = null,
+  deadline = null,
+  fade = null,
   children,
 }: {
   place: Place;
@@ -50,6 +57,8 @@ export function PlaceRow({
   onToggle: () => void;
   variant?: 'nested' | 'card';
   badge?: PlaceBadgeInput;
+  deadline?: PlaceDeadline | null;
+  fade?: FadeStage | null;
   /** 펼쳤을 때 상세 아래에 붙는 내용 (예: 가 봤어요, 수정·삭제) */
   children?: ReactNode;
 }) {
@@ -58,17 +67,29 @@ export function PlaceRow({
   const subtitle = placeSubtitle(place);
   const badges = toBadges(badge);
   const card = variant === 'card';
+  // 행이 버튼 하나로 읽히므로 마감 배지 내용을 행 라벨에 붙인다
+  const deadlineInfo = deadlineBadge(deadline, new Date());
+  const stripeOpacity = fade ? fadeToken.accentOpacity[fade] : 0;
 
   const a11yLabel = [
     index !== null ? `${index}번째 장소, ${name}` : name,
     subtitle,
     ...badges.map((b) => b.a11yLabel ?? b.label),
+    deadlineInfo?.a11yLabel ?? null,
   ]
     .filter(Boolean)
     .join(', ');
 
   return (
     <Animated.View layout={cardLayout} style={card ? styles.cardRow : styles.nestedRow}>
+      {stripeOpacity > 0 ? (
+        <View
+          pointerEvents="none"
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+          style={[styles.fadeStripe, { opacity: stripeOpacity }]}
+        />
+      ) : null}
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={a11yLabel}
@@ -86,7 +107,7 @@ export function PlaceRow({
           <Text style={card ? styles.nameCard : styles.name} numberOfLines={expanded ? undefined : 1}>
             {name}
           </Text>
-          {subtitle || badges.length > 0 ? (
+          {subtitle || badges.length > 0 || deadlineInfo ? (
             <View style={styles.subRow}>
               {subtitle ? (
                 <Text style={styles.subtitle} numberOfLines={1}>
@@ -100,6 +121,7 @@ export function PlaceRow({
                   </Text>
                 </View>
               ))}
+              <DeadlineBadge deadline={deadline} />
             </View>
           ) : null}
         </View>
@@ -198,6 +220,16 @@ export function MapButtons({ place }: { place: Place }) {
 const makeStyles = (c: Colors) =>
   StyleSheet.create({
     nestedRow: {},
+    // 시들어가는 책갈피 강조 띠 (행 왼쪽 끝, 투명도는 fade.accentOpacity)
+    fadeStripe: {
+      position: 'absolute',
+      left: 0,
+      top: 0,
+      bottom: 0,
+      width: fadeToken.stripeWidth,
+      backgroundColor: c.accent,
+      zIndex: 1,
+    },
     cardRow: {
       backgroundColor: c.surface,
       borderRadius: radius.lg,

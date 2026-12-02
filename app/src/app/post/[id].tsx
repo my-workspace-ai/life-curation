@@ -17,6 +17,7 @@ import { VisitSection, type VisitComposer, type VisitNotice } from '@/components
 import { PLATFORM_LABEL } from '@/lib/analyzeClient';
 import { authDeps, useSession } from '@/lib/auth';
 import { canShowNearby } from '@/lib/nearby';
+import { readPlaceDeadlineOf } from '@/lib/placeDeadline';
 import { OPEN_ALL_MAX } from '@/lib/placeList';
 import { formatSavedDate, selectPostsWithFallback, toSavedPosts, type SavedPlace, type SavedPost } from '@/lib/myPosts';
 import {
@@ -444,6 +445,7 @@ export default function PostScreen() {
                   expanded={p.id ? (openIds?.has(p.id) ?? false) : true}
                   onToggle={() => p.id && toggleOpen(p.id)}
                   badge={isVisited(p) ? { label: '다녀옴', tone: 'accent', a11yLabel: '다녀온 장소' } : null}
+                  deadline={readPlaceDeadlineOf(p)}
                 >
                   {p.id ? (
                     <VisitSection

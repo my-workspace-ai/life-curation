@@ -9,9 +9,9 @@
  */
 import { isPlatform, safeHttpsUrl, type Platform } from './analyzeClient.ts';
 import { normalizePlaceName } from './collections.ts';
-import { daysSince, deviceOffsetMinutes, parseIso } from './localDay.ts';
+import { dayNumberToDate, daysSince, deviceOffsetMinutes, localDayNumber, parseIso } from './localDay.ts';
 import { thumbnailPublicUrl } from './myPosts.ts';
-import { daysUntil, DEADLINE_URGENT_DAYS, readPlaceDeadline, type EndsReason } from './placeDeadline.ts';
+import { daysUntil, DEADLINE_URGENT_DAYS, KST_OFFSET_MINUTES, readPlaceDeadline, type EndsReason } from './placeDeadline.ts';
 import { regionOf } from './postFilter.ts';
 
 export const REMINDER_RULES = {
@@ -33,8 +33,10 @@ const POST_EMBED = 'posts(id, source_url, source_platform, thumbnail_path, thumb
 export const REMINDER_SELECT = `${BASE_COLUMNS}, ends_on, ends_reason, ${POST_EMBED}`;
 /** 마감일 마이그레이션(20261202160000) 전 서버용 */
 export const REMINDER_SELECT_NO_DEADLINE = `${BASE_COLUMNS}, ${POST_EMBED}`;
-/** 한 번에 읽는 후보 상한 (오래된 순). 저장이 이보다 많아지면 마감 임박 전용 조회를 따로 둔다 */
+/** 한 번에 읽는 후보 상한 (오래된 순). 이 안에 들지 못한 마감 임박 장소는 마감 임박 조회(REMINDER_URGENT_LIMIT)가 따로 읽는다 */
 export const REMINDER_FETCH_LIMIT = 500;
+/** 마감 임박 조회 상한 (마감이 빠른 순) */
+export const REMINDER_URGENT_LIMIT = 100;
 
 export interface ReminderCandidate {
   placeId: string;
@@ -117,6 +119,50 @@ export async function selectReminderRows(run: (select: string) => PromiseLike<Se
   return run(REMINDER_SELECT_NO_DEADLINE);
 }
 
+/** 마감 임박 조회 범위: 오늘(한국 날짜)부터 7일 뒤까지 'YYYY-MM-DD' (양 끝 포함) */
+export function urgentDeadlineWindow(now: Date): { from: string; to: string } {
+  const today = localDayNumber(now, KST_OFFSET_MINUTES);
+  return { from: dayNumberToDate(today), to: dayNumberToDate(today + DEADLINE_URGENT_DAYS) };
+}
+
+/** 두 조회 결과를 합친다 (같은 id 는 앞의 행을 쓴다, 순서 유지) */
+export function mergeReminderRows(first: unknown, second: unknown): unknown[] {
+  const out: unknown[] = [];
+  const seen = new Set<string>();
+  for (const rows of [first, second]) {
+    if (!Array.isArray(rows)) continue;
+    for (const row of rows) {
+      const id = isObject(row) ? str(row.id) : null;
+      if (id !== null) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+      }
+      out.push(row);
+    }
+  }
+  return out;
+}
+
+export type ReminderQueryScope = 'oldest' | 'urgent';
+
+/**
+ * 후보 조회: 오래된 순 상한(REMINDER_FETCH_LIMIT) 조회 + 마감 임박 조회를 합친다.
+ * 저장이 상한보다 많으면 최근에 저장한 마감 임박 장소가 오래된 순 조회에서 빠지므로 따로 읽는다 (QA P2).
+ * 마감일 컬럼이 없는 서버(마이그레이션 전)면 마감 임박 조회는 하지 않는다. 마감 임박 조회만 실패하면 오래된 순 결과만 쓴다.
+ * `run` 은 select 문과 조회 종류를 받아 쿼리를 실행한다 (urgent 면 ends_on 범위를 건다: urgentDeadlineWindow).
+ */
+export async function selectReminderCandidateRows(
+  run: (select: string, scope: ReminderQueryScope) => PromiseLike<SelectResult>,
+): Promise<SelectResult> {
+  const first = await run(REMINDER_SELECT, 'oldest');
+  if (first.error) {
+    return isMissingDeadlineColumn(first.error) ? run(REMINDER_SELECT_NO_DEADLINE, 'oldest') : first;
+  }
+  const urgent = await run(REMINDER_SELECT, 'urgent');
+  if (urgent.error) return first;
+  return { data: mergeReminderRows(first.data, urgent.data), error: null };
+}
+
 /** 방금 저장한 게시물 (결과 화면·완료 알림에서 넘긴다) */
 export interface JustSaved {
   /** 저장된 게시물 id. 비로그인·저장 실패면 null */
@@ -157,6 +203,20 @@ export function pickForgottenPlace(
   now: Date,
   offsetMinutes: number = deviceOffsetMinutes(now),
 ): ReminderPick | null {
+  return rankForgottenPlaces(candidates, justSaved, log, now, offsetMinutes)[0] ?? null;
+}
+
+/**
+ * 리마인드할 수 있는 장소 전부를 우선순위대로 (pickForgottenPlace 는 이 목록의 첫 장소).
+ * 공유 확장 완료 알림용 후보를 여러 개 미리 써 둘 때 쓴다 (shareReminder.ts).
+ */
+export function rankForgottenPlaces(
+  candidates: readonly ReminderCandidate[],
+  justSaved: JustSaved,
+  log: ReminderLog,
+  now: Date,
+  offsetMinutes: number = deviceOffsetMinutes(now),
+): ReminderPick[] {
   const savedNames = new Set(justSaved.places.map((p) => normalizePlaceName(p.place_name)).filter((n) => n !== ''));
   const savedRegions = new Set(justSaved.places.map((p) => regionOf(p.address)).filter((r): r is string => r !== null));
   const scored: Scored[] = [];
@@ -192,5 +252,5 @@ export function pickForgottenPlace(
       Date.parse(a.pick.candidate.savedAt) - Date.parse(b.pick.candidate.savedAt) ||
       (a.pick.candidate.placeId < b.pick.candidate.placeId ? -1 : a.pick.candidate.placeId > b.pick.candidate.placeId ? 1 : 0),
   );
-  return scored[0]?.pick ?? null;
+  return scored.map((s) => s.pick);
 }
