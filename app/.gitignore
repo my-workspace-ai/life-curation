@@ -2,5 +2,3 @@
 !.env.example
 expo-env.d.ts
 *.tsbuildinfo
-# 루트 .gitignore 가 ios/ 를 무시하므로 로컬 네이티브 모듈 소스는 다시 포함
-!modules/*/ios/

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Stack, router, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { ActivityIndicator, Alert, Linking, Platform, RefreshControl, ScrollView, StyleSheet, Switch, Text, View, type ScrollViewInstance } from 'react-native';
+import { ActivityIndicator, Alert, Keyboard, Linking, Platform, RefreshControl, ScrollView, StyleSheet, Switch, Text, View, type ScrollViewInstance } from 'react-native';
 
 import { Button } from '@/components/Button';
 import { CourseMap } from '@/components/CourseMap';
@@ -100,6 +100,10 @@ export default function CourseDetailScreen() {
   const hasMap = !!course && courseMapVisible(Platform.OS, course.stops);
   // 경로는 Apple 지도 위에서만 쓰므로 지도가 없으면 받지 않는다
   const routes = useWalkRoutes(hasMap && course ? course.stops : null, course?.transport ?? 'walk');
+  // 반이나 접힌 높이에서는 키보드가 시트를 모두 가린다
+  useEffect(() => {
+    if (snap !== 'full') Keyboard.dismiss();
+  }, [snap]);
   const heights = useMemo(() => sheetHeights(bodyHeight, courseMap.sheet), [bodyHeight]);
 
   // 기다리던 칸으로 옮긴다. 아직 그려지지 않았으면 그 행의 onLayout 이 다시 부른다
@@ -196,11 +200,13 @@ export default function CourseDetailScreen() {
       return;
     }
     haptic('success');
+    Keyboard.dismiss();
     const review = toReview(data) ?? { rating, body, visitedAt: null };
     const stops = course ? course.stops.map((s) => (s.id === stop.id ? { ...s, review } : s)) : [];
     setCourse((c) => (c ? { ...c, stops: c.stops.map((s) => (s.id === stop.id ? { ...s, review } : s)) } : c));
     setDrafts((d) => dropDraft(d, stop.id));
     setSelection((s) => ({ ...s, editingId: null }));
+    scrollToRow(stop.id);
     if (course && watchingId === course.id) {
       await markStopReviewed(course.id, stop.id, stops);
       setWatchingId(await currentWatchCourseId());
@@ -429,6 +435,7 @@ export default function CourseDetailScreen() {
                 onChange={(d) => setDrafts((all) => putDraft(all, s.id, d, s.review))}
                 busy={reviewBusy}
                 error={reviewError}
+                onFocus={() => setSnap('full')}
                 onSubmit={(rating, body) => void saveReview(s, rating, body)}
                 onCancel={() => {
                   setDrafts((all) => dropDraft(all, s.id));
@@ -530,6 +537,7 @@ export default function CourseDetailScreen() {
               contentContainerStyle={[styles.sheetContent, { paddingBottom: heights.full - heights[snap] + spacing.xxl }]}
               keyboardShouldPersistTaps="handled"
               automaticallyAdjustKeyboardInsets
+              keyboardDismissMode="interactive"
               refreshControl={refresh}
             >
               {status}

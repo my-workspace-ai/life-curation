@@ -19,6 +19,7 @@ export function ReviewEditor({
   onChange,
   busy,
   error,
+  onFocus,
   onSubmit,
   onCancel,
 }: {
@@ -27,6 +28,8 @@ export function ReviewEditor({
   onChange: (draft: ReviewDraft) => void;
   busy: boolean;
   error: string | null;
+  /** 글 입력에 초점이 올 때 (부모가 시트를 펼친다) */
+  onFocus?: () => void;
   onSubmit: (rating: number, body: string | null) => void;
   onCancel: () => void;
 }) {
@@ -70,6 +73,7 @@ export function ReviewEditor({
       </View>
       <TextInput
         value={body}
+        onFocus={onFocus}
         onChangeText={(text) => onChange({ ...draft, body: text })}
         editable={!busy}
         placeholder="어땠는지 남겨 두세요 (선택)"
