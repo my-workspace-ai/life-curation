@@ -107,6 +107,8 @@ export const LIMITS = {
 
 /** 서버 카카오 검색 3초 + 사용자 확인 + 여유 */
 export const PLACES_TIMEOUT_MS = 15_000;
+/** 취향 문장을 넣은 course 요청 시간 상한 */
+export const COURSE_TASTE_TIMEOUT_MS = 25_000;
 export const PLACES_NETWORK_RETRY_DELAYS_MS = [700, 2000];
 
 export interface PlacesConfig {
@@ -208,7 +210,7 @@ export function createPlacesClient(config: PlacesConfig) {
   const delays = config.networkRetryDelaysMs ?? PLACES_NETWORK_RETRY_DELAYS_MS;
   const sleep = config.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
 
-  async function once(body: Record<string, unknown>, accessToken: string): Promise<Parsed> {
+  async function once(body: Record<string, unknown>, accessToken: string, callTimeoutMs = timeoutMs): Promise<Parsed> {
     if (!config.supabaseUrl || !config.anonKey) {
       return {
         kind: 'fail',
@@ -217,7 +219,7 @@ export function createPlacesClient(config: PlacesConfig) {
     }
     const endpoint = `${config.supabaseUrl.replace(/\/+$/, '')}/functions/v1/places`;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const timer = setTimeout(() => controller.abort(), callTimeoutMs);
     try {
       const res = await config.fetch(endpoint, {
         method: 'POST',
@@ -266,7 +268,7 @@ export function createPlacesClient(config: PlacesConfig) {
       };
     } catch (e) {
       if (controller.signal.aborted) {
-        return { kind: 'fail', failure: failure('TIMEOUT', `${timeoutMs / 1000}초 안에 응답이 없었어요.`) };
+        return { kind: 'fail', failure: failure('TIMEOUT', `${callTimeoutMs / 1000}초 안에 응답이 없었어요.`) };
       }
       return { kind: 'fail', failure: failure('NETWORK_ERROR', `네트워크 오류: ${e instanceof Error ? e.message : String(e)}`) };
     } finally {
@@ -274,16 +276,16 @@ export function createPlacesClient(config: PlacesConfig) {
     }
   }
 
-  async function call(body: Record<string, unknown>, accessToken: string | null, retryNetwork: boolean): Promise<Parsed> {
+  async function call(body: Record<string, unknown>, accessToken: string | null, retryNetwork: boolean, callTimeoutMs = timeoutMs): Promise<Parsed> {
     if (!accessToken) {
       return { kind: 'fail', failure: failure('AUTH_REQUIRED', '로그인이 필요해요.') };
     }
-    let r = await once(body, accessToken);
+    let r = await once(body, accessToken, callTimeoutMs);
     if (!retryNetwork) return r;
     for (const ms of delays) {
       if (r.kind === 'ok' || r.failure.error.code !== 'NETWORK_ERROR') break;
       await sleep(ms);
-      r = await once(body, accessToken);
+      r = await once(body, accessToken, callTimeoutMs);
     }
     return r;
   }
@@ -317,8 +319,17 @@ export function createPlacesClient(config: PlacesConfig) {
       return { ok: true, ...parsed };
     },
     /** 코스 미리보기 (읽기만 하므로 네트워크 오류는 짧게 다시 보낸다. 카카오 호출이 여러 번이라 응답이 늦을 수 있다) */
-    async course(placeIds: string[], slots: CourseSlot[], transport: Transport, accessToken: string | null): Promise<CourseOutcome> {
-      const r = await call({ action: 'course', placeIds, slots, transport }, accessToken, true);
+    async course(
+      placeIds: string[],
+      slots: CourseSlot[],
+      transport: Transport,
+      accessToken: string | null,
+      taste: string | null = null,
+    ): Promise<CourseOutcome> {
+      const body: Record<string, unknown> = { action: 'course', placeIds, slots, transport };
+      if (taste) body.taste = taste;
+      // 취향 문장(Claude 8초) + 카카오(칸마다 최대 6초)까지 기다린다
+      const r = await call(body, accessToken, true, taste ? COURSE_TASTE_TIMEOUT_MS : timeoutMs);
       if (r.kind === 'fail') return r.failure;
       const plan = parseCourseBody(r.body);
       if (plan === null) return failure('INVALID_RESPONSE', '예상하지 못한 응답 형식이에요 (course).');

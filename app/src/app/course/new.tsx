@@ -18,6 +18,8 @@ import {
   saveCourseArgs,
   SLOT_LABEL,
   SLOT_ORDER,
+  TASTE_MAX,
+  tasteNotice,
   TRANSPORT_LABEL,
   TRANSPORTS,
   type CoursePlan,
@@ -113,6 +115,7 @@ function CourseForm({ posts }: { posts: SavedPost[] }) {
   const [transport, setTransport] = useState<Transport>('walk');
   const [date, setDate] = useState<string | null>(null);
   const [party, setParty] = useState<string>('');
+  const [taste, setTaste] = useState('');
   const [plan, setPlan] = useState<CoursePlan | null>(null);
   const [planning, setPlanning] = useState(false);
   const [planError, setPlanError] = useState<{ title: string; message: string } | null>(null);
@@ -128,7 +131,7 @@ function CourseForm({ posts }: { posts: SavedPost[] }) {
     setPlan(null);
     setPlanError(null);
     setSaveError(null);
-  }, [region, excluded, slots, transport]);
+  }, [region, excluded, slots, transport, taste]);
 
   if (regions.length === 0) {
     return (
@@ -155,7 +158,8 @@ function CourseForm({ posts }: { posts: SavedPost[] }) {
     setPlanning(true);
     setPlanError(null);
     const orderedSlots = SLOT_ORDER.filter((s) => slots.has(s));
-    const r = await withPlacesAuth((t) => placesClient.course(placeIds, orderedSlots, transport, t), authDeps);
+    const tasteText = taste.trim() || null;
+    const r = await withPlacesAuth((t) => placesClient.course(placeIds, orderedSlots, transport, t, tasteText), authDeps);
     setPlanning(false);
     if (!r.ok) {
       const d = describePlacesFailure(r);
@@ -233,6 +237,20 @@ function CourseForm({ posts }: { posts: SavedPost[] }) {
           onToggle={(v) => setDate(v === '' ? null : v)}
         />
         <ChoiceChips title="인원" choices={PARTY_CHOICES} selected={new Set([party])} onToggle={setParty} />
+        <View style={styles.field}>
+          <Text style={styles.label}>취향 (선택)</Text>
+          <TextInput
+            value={taste}
+            onChangeText={setTaste}
+            placeholder="예: 조용한 곳 위주로, 비 오는 날이라 실내로"
+            placeholderTextColor={colors.textTertiary}
+            maxLength={TASTE_MAX}
+            style={styles.input}
+            accessibilityLabel="코스 취향"
+            accessibilityHint="적으면 저장한 장소 중 취향에 맞는 곳을 먼저 골라요. 하루 10번까지 쓸 수 있어요"
+          />
+          <Text style={styles.meta}>적으면 AI가 저장한 장소 중 취향에 맞는 곳을 먼저 골라요 (하루 10번).</Text>
+        </View>
       </View>
 
       {placeIds.length === 0 ? <Text style={styles.hint}>후보 장소를 하나 이상 남겨 주세요.</Text> : null}
@@ -250,6 +268,8 @@ function CourseForm({ posts }: { posts: SavedPost[] }) {
           <Text style={styles.sectionTitle} accessibilityRole="header">
             {`추천 코스 · ${TRANSPORT_LABEL[plan.transport]}${distance ? ` · 총 ${distance} (직선 거리)` : ''}`}
           </Text>
+          {plan.taste.summary ? <Text style={styles.summary}>{plan.taste.summary}</Text> : null}
+          {tasteNotice(plan.taste) ? <Text style={styles.hint}>{tasteNotice(plan.taste)}</Text> : null}
           {plan.stops.map((s, i) => (
             <CourseStopRow key={`${s.slot}-${s.place_name}`} stop={s} index={i + 1} />
           ))}
@@ -295,6 +315,9 @@ const makeStyles = (c: Colors) =>
     sectionTitle: { fontSize: fontSize.bodyLarge, fontWeight: fontWeight.bold, color: c.textPrimary },
     hint: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textSecondary },
     label: { fontSize: fontSize.caption, fontWeight: fontWeight.semibold, color: c.textSecondary },
+    field: { gap: spacing.sm },
+    meta: { fontSize: fontSize.caption, color: c.textTertiary },
+    summary: { fontSize: fontSize.body, lineHeight: lineHeight.body, fontWeight: fontWeight.semibold, color: c.accentText },
     input: {
       minHeight: size.minTouch,
       backgroundColor: c.surfaceMuted,

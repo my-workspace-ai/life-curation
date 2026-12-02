@@ -90,7 +90,7 @@ test('날짜: 선택지·표시·기본 제목', () => {
 });
 
 test('saveCourseArgs: 제목 비면 기본 제목, 인원 범위 밖이면 null, stops 그대로', () => {
-  const plan: CoursePlan = { transport: 'walk', stops: [parseCourseBody({ course: { stops: [stop()] } })!.stops[0]], missing: [], totalDistanceM: 0 };
+  const plan: CoursePlan = { transport: 'walk', stops: [parseCourseBody({ course: { stops: [stop()] } })!.stops[0]], missing: [], totalDistanceM: 0, taste: { applied: false, reason: 'none', summary: null } };
   const args = saveCourseArgs(plan, { title: '  ', region: '서울 성동구', date: '2026-12-05', partySize: 25 });
   assert.equal(args.p_title, '서울 성동구 코스');
   assert.equal(args.p_region_label, '서울 성동구');
@@ -181,4 +181,41 @@ test('placesClient.course: action 본문과 응답 파싱', async () => {
   }
   const noToken = await client.course(['p1'], ['lunch'], 'walk', null);
   assert.equal(noToken.ok, false);
+});
+
+test('2차: 취향 결과 파싱·안내, activated_at 읽기, 컬럼 없음이면 예전 select', async () => {
+  const { selectCoursesWithFallback, COURSES_SELECT, COURSES_SELECT_LEGACY, tasteNotice } = await import('../course.ts');
+  const plan = parseCourseBody({ course: { stops: [stop()], taste: { applied: true, reason: null, summary: '조용한 하루' } } });
+  assert.deepEqual(plan?.taste, { applied: true, reason: null, summary: '조용한 하루' });
+  const limited = parseCourseBody({ course: { stops: [], taste: { applied: false, reason: 'limit' } } });
+  assert.equal(limited?.taste.reason, 'limit');
+  assert.match(tasteNotice(limited!.taste) ?? '', /한도|횟수/);
+  assert.equal(parseCourseBody({ course: { stops: [] } })?.taste.reason, 'none');
+  assert.equal(tasteNotice({ applied: true, reason: null, summary: null }), null);
+
+  assert.equal(toSavedCourse(row({ status: 'active', activated_at: '2026-12-02T03:00:00Z' }))?.activatedAt, '2026-12-02T03:00:00Z');
+  const seen: string[] = [];
+  const r = await selectCoursesWithFallback(async (sel) => {
+    seen.push(sel);
+    return sel === COURSES_SELECT ? { data: null, error: { code: '42703', message: 'column courses.activated_at does not exist' } } : { data: [], error: null };
+  });
+  assert.deepEqual(seen, [COURSES_SELECT, COURSES_SELECT_LEGACY]);
+  assert.equal(r.error, null);
+});
+
+test('placesClient.course: 취향 문장을 보내고 결과를 읽는다', async () => {
+  const sent: unknown[] = [];
+  const client = createPlacesClient({
+    supabaseUrl: 'https://proj.supabase.co',
+    anonKey: 'anon',
+    fetch: async (_url, init) => {
+      sent.push(JSON.parse(String(init.body)));
+      return new Response(JSON.stringify({ ok: true, course: { transport: 'walk', stops: [stop()], missing: [], total_distance_m: 0, taste: { applied: true, reason: null, summary: '요약' } } }), { status: 200 });
+    },
+  });
+  const r = await client.course(['p1'], ['lunch'], 'walk', 'token', '조용한 곳');
+  assert.deepEqual(sent[0], { action: 'course', placeIds: ['p1'], slots: ['lunch'], transport: 'walk', taste: '조용한 곳' });
+  assert.equal(r.ok && r.plan.taste.summary, '요약');
+  await client.course(['p1'], ['lunch'], 'walk', 'token');
+  assert.equal('taste' in (sent[1] as object), false);
 });

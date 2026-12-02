@@ -82,6 +82,7 @@ export function normalizeSlots(raw: readonly unknown[]): CourseSlot[] {
 interface Score {
   over: number;
   filled: number;
+  preferred: number;
   distance: number;
   key: string;
 }
@@ -89,16 +90,23 @@ interface Score {
 function better(a: Score, b: Score): boolean {
   if (a.over !== b.over) return a.over < b.over;
   if (a.filled !== b.filled) return a.filled > b.filled;
+  if (a.preferred !== b.preferred) return a.preferred > b.preferred;
   if (Math.abs(a.distance - b.distance) > 1e-6) return a.distance < b.distance;
   return a.key < b.key;
 }
 
 /**
  * 저장 장소를 칸에 배치한다 (설계 4-2). 칸마다 그 종류의 후보 또는 빈 칸 중에서 모든 조합을 따져
- * ① 구간 상한을 넘는 구간 수 적은 순 ② 채운 칸 많은 순 ③ 채운 칸 사이 총 거리 짧은 순 ④ id 순으로 고른다.
+ * ① 구간 상한을 넘는 구간 수 적은 순 ② 채운 칸 많은 순 ③ 취향에 맞는 장소(preferred) 많은 순
+ * ④ 채운 칸 사이 총 거리 짧은 순 ⑤ id 순으로 고른다.
  * 결과는 slots와 같은 길이 (빈 칸 = null). 한 장소는 한 칸에만 놓는다.
  */
-export function arrangeSaved(candidates: readonly CourseCandidate[], slots: readonly CourseSlot[], legMaxM: number): Array<CourseCandidate | null> {
+export function arrangeSaved(
+  candidates: readonly CourseCandidate[],
+  slots: readonly CourseSlot[],
+  legMaxM: number,
+  preferred: ReadonlySet<string> = new Set(),
+): Array<CourseCandidate | null> {
   const pool = [...candidates].slice(0, COURSE_CANDIDATES_MAX).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const byKind: Record<StopKind, CourseCandidate[]> = { meal: [], cafe: [], sight: [] };
   for (const c of pool) {
@@ -112,11 +120,13 @@ export function arrangeSaved(candidates: readonly CourseCandidate[], slots: read
   const evaluate = () => {
     let over = 0;
     let filled = 0;
+    let pref = 0;
     let distance = 0;
     let prev: CourseCandidate | null = null;
     for (const p of pick) {
       if (!p) continue;
       filled++;
+      if (preferred.has(p.id)) pref++;
       if (prev) {
         const d = dist(prev, p);
         distance += d;
@@ -124,7 +134,7 @@ export function arrangeSaved(candidates: readonly CourseCandidate[], slots: read
       }
       prev = p;
     }
-    const score: Score = { over, filled, distance, key: pick.map((p) => p?.id ?? "~").join("|") };
+    const score: Score = { over, filled, preferred: pref, distance, key: pick.map((p) => p?.id ?? "~").join("|") };
     if (!best || better(score, best.score)) best = { pick: [...pick], score };
   };
 

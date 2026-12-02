@@ -220,6 +220,7 @@
 - 빈 칸 채우기: 카카오 카테고리 검색(`FD6` 식사, `AT4` 뒤 결과가 없으면 `CT1` 볼거리, `CE7` 카페)을 빈 칸마다 호출한다. 기준점은 앞 칸 저장 장소, 없으면 뒤 칸, 둘 다 없으면 후보 좌표 평균이다. 반경은 걷기 800m·대중교통 2km·자동차 5km. 결과 중 이름이 후보 장소·코스의 다른 칸과 같은 곳은 빼고, 앞 칸과 뒤 칸까지 거리 합이 가장 짧은 곳을 고른다. 카카오 실패·결과 없음·`KAKAO_REST_API_KEY` 없음이면 그 칸은 `missing`에 넣고 200으로 응답한다.
 - `CourseStop` = `{ "slot", "source" ("saved" | "suggested"), "place_id" (saved면 places.id, 아니면 null), "place_name", "address", "category", "lat", "lng", "naver_map_url", "kakao_map_url", "leg_distance_m" (바로 앞 칸에서 직선 거리 m 정수, 첫 칸 null) }`. `total_distance_m`은 `leg_distance_m` 합.
 - 호출 한도는 `search`·`nearby`와 같은 사용자당 시간 60회·하루 300회를 함께 쓴다(`course` 1회 = 1회). 카카오 호출은 칸마다 3초, 최대 5번(볼거리 칸은 2번까지).
+- 취향 문장(2차, 선택): 요청에 `"taste": "조용한 곳 위주로"`(공백 정리 후 1~100자, 빈 문자열·null은 없음으로 본다, 넘으면 400)를 넣으면 Claude Haiku(`claude-haiku-5-5`, thinking 끔, 8초)에 후보 이름·카테고리만 짧은 id(`c1`…)로 보내 `preferred`·`avoid`·한 줄 `summary`(60자)를 받는다. `avoid` 후보는 빼고(다 빠지면 그대로), 배치 기준 ②(채운 칸 수) 다음에 ③ 선호 장소 수가 많은 조합을 고른다. 한도는 사용자당 하루 10회 + 전체 하루 300회(KST, 저장소 키 `course-taste:`, 저장소 오류면 허용). 응답 `course.taste` = `{ "applied": boolean, "reason": null | "none" | "off" | "limit" | "failed", "summary": string | null }`. 한도 초과·키 없음·호출 실패여도 취향 없이 200이다. 앱은 취향 문장이 있을 때 시간 상한을 25초로 늘린다.
 
 ### 코스 저장·후기 (2026-12-02 추가, 마이그레이션 `20261202130000_courses.sql`)
 - 테이블 `courses`(제목·동네·날짜·이동수단·인원·상태 `planned|active|done`·`is_public`·총 거리), `course_stops`(칸 순서·slot·source·`place_id` (places on delete set null)·이름·주소·카테고리·좌표·지도 링크·구간 거리), `reviews`(칸당 1개: `rating` 1~5, `body` null 또는 1~500자, `visited_at`). RLS 본인 행만. `authenticated` 권한은 `courses`·`reviews` select·delete, `course_stops` select. 코스를 지우면 칸·후기가 cascade로 지워진다.
@@ -228,6 +229,12 @@
   - `rpc/set_course_status(p_course_id uuid, p_status text) → courses`: `planned` ↔ `done`만 (`active`는 2차 방문 감지에서 연다). 없거나 남의 것이면 `NOT_FOUND`(P0002).
   - `rpc/save_stop_review(p_stop_id uuid, p_rating smallint, p_body text) → reviews`: 칸 후기 저장·수정(있으면 덮어씀). 글은 앞뒤 공백을 지우고 비면 null, 500자 초과는 `BAD_REQUEST`. 칸이 저장 장소를 가리키면 그 장소의 `visited_at`이 비어 있을 때 `now()`로 채운다(`visit_note`는 그대로).
 - 조회: `courses` select + `course_stops(..., reviews(...))` 중첩 select. 삭제: `courses`·`reviews` 행 직접 삭제.
+
+### 코스 활성화 (2차, 마이그레이션 `20261202140000_course_activation.sql`)
+- `courses.activated_at timestamptz` 추가. `status = 'active'`일 때만 값이 있다(check 제약). 사용자당 활성 코스는 하나(부분 유일 인덱스).
+- `rpc/activate_course(p_course_id uuid) → courses`: 날짜가 오늘(KST)이거나 비어 있는 코스만 켠다(비어 있으면 오늘로 채움). 다녀온(`done`) 코스·다른 날 코스는 `BAD_REQUEST`(22023), 없거나 남의 것은 `NOT_FOUND`(P0002). 다른 활성 코스는 `planned`로 되돌린다.
+- `rpc/set_course_status`는 그대로 `planned`·`done`만 받고 `activated_at`을 지운다(코스 끝내기 = `planned`).
+- 활성 상태는 `activated_at`에서 12시간 뒤 끝난 것으로 본다(앱이 판단). 방문 감지(지오펜싱)·도착 알림은 기기 안에서만 하고 서버로 위치를 보내지 않는다. 알림 `data.url` = `lifecuration://course/<courseId>?review=<stopId>` → 앱 경로 `/course/<courseId>?review=<stopId>`.
 
 ### DB (마이그레이션 `20261202110000_place_editing.sql`)
 - `places`에 `origin text not null default 'ai' check (origin in ('ai', 'user'))`, `updated_at timestamptz not null default now()` 추가. 함수로 추가·수정한 장소는 `origin = 'user'`.

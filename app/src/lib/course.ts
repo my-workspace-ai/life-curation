@@ -42,11 +42,43 @@ export interface CourseStop {
   leg_distance_m: number | null;
 }
 
+/** 취향 문장 적용 결과 (2차). reason: none = 문장 없음, off = 서버 설정 없음, limit = 오늘 한도, failed = 분석 실패 */
+export interface CourseTaste {
+  applied: boolean;
+  reason: 'none' | 'off' | 'limit' | 'failed' | null;
+  summary: string | null;
+}
+
 export interface CoursePlan {
   transport: Transport;
   stops: CourseStop[];
   missing: CourseSlot[];
   totalDistanceM: number;
+  taste: CourseTaste;
+}
+
+/** 취향 문장 최대 길이 (서버와 같음) */
+export const TASTE_MAX = 100;
+
+const TASTE_REASONS = new Set(['none', 'off', 'limit', 'failed']);
+
+function toTaste(raw: unknown): CourseTaste {
+  if (!isObject(raw)) return { applied: false, reason: 'none', summary: null };
+  const reason = typeof raw.reason === 'string' && TASTE_REASONS.has(raw.reason) ? (raw.reason as CourseTaste['reason']) : null;
+  return { applied: raw.applied === true, reason: raw.applied === true ? null : reason ?? 'none', summary: str(raw.summary) };
+}
+
+/** 취향 문장을 쓰지 못했을 때 안내 (적용됐거나 문장이 없으면 null) */
+export function tasteNotice(taste: CourseTaste): string | null {
+  switch (taste.reason) {
+    case 'limit':
+      return '오늘 취향 반영 횟수를 다 썼어요. 이번 코스는 거리 기준으로만 짰어요.';
+    case 'failed':
+    case 'off':
+      return '취향을 반영하지 못해 거리 기준으로만 짰어요.';
+    default:
+      return null;
+  }
 }
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -95,6 +127,7 @@ export function parseCourseBody(body: Record<string, unknown>): CoursePlan | nul
     stops,
     missing,
     totalDistanceM: total !== null && total >= 0 ? Math.round(total) : stops.reduce((s, x) => s + (x.leg_distance_m ?? 0), 0),
+    taste: toTaste(c.taste),
   };
 }
 
@@ -211,10 +244,27 @@ export function saveCourseArgs(
 
 // ---- 저장한 코스 ----
 
-export const COURSES_SELECT =
-  'id, title, region_label, course_date, transport, party_size, status, total_distance_m, created_at, ' +
+const COURSE_STOPS_SELECT =
   'course_stops(id, position, slot, source, place_id, place_name, address, category, lat, lng, naver_map_url, kakao_map_url, leg_distance_m, ' +
   'reviews(id, rating, body, visited_at, updated_at))';
+
+/** activated_at 은 코스 활성화 마이그레이션(20261202140000) 이후 컬럼 */
+export const COURSES_SELECT =
+  `id, title, region_label, course_date, transport, party_size, status, activated_at, total_distance_m, created_at, ${COURSE_STOPS_SELECT}`;
+
+/** 활성화 마이그레이션 전 서버용 */
+export const COURSES_SELECT_LEGACY =
+  `id, title, region_label, course_date, transport, party_size, status, total_distance_m, created_at, ${COURSE_STOPS_SELECT}`;
+
+type SelectResult = { data: unknown; error: { message: string; code?: string } | null };
+
+/** 새 select 로 조회하고, activated_at 컬럼이 없어 실패하면(42703) 예전 select 로 다시 조회한다 */
+export async function selectCoursesWithFallback(run: (select: string) => PromiseLike<SelectResult>): Promise<SelectResult> {
+  const first = await run(COURSES_SELECT);
+  const e = first.error;
+  if (!e || !(e.code === '42703' || /activated_at/.test(e.message))) return first;
+  return run(COURSES_SELECT_LEGACY);
+}
 
 export interface StopReview {
   rating: number;
@@ -236,6 +286,8 @@ export interface SavedCourse {
   transport: Transport;
   partySize: number | null;
   status: CourseStatus;
+  /** 코스를 시작한 시각 (status active 일 때만). 활성화 마이그레이션 전 서버면 null */
+  activatedAt: string | null;
   totalDistanceM: number;
   createdAt: string | null;
   stops: SavedCourseStop[];
@@ -273,6 +325,7 @@ export function toSavedCourse(raw: unknown): SavedCourse | null {
     transport: isTransport(raw.transport) ? raw.transport : 'walk',
     partySize: num(raw.party_size),
     status,
+    activatedAt: str(raw.activated_at),
     totalDistanceM: num(raw.total_distance_m) ?? 0,
     createdAt: str(raw.created_at),
     stops,

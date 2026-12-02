@@ -8,8 +8,8 @@ import { Message } from '@/components/Message';
 import { signInWithKakao, useSession } from '@/lib/auth';
 import {
   classifyCourseError,
-  COURSES_SELECT,
   describeCourseError,
+  selectCoursesWithFallback,
   formatCourseDate,
   reviewProgress,
   SLOT_LABEL,
@@ -87,11 +87,14 @@ function CourseList() {
 
   const load = useCallback(async () => {
     if (!supabase) return;
-    const { data, error: e } = await supabase
-      .from('courses')
-      .select(COURSES_SELECT)
-      .order('created_at', { ascending: false })
-      .order('position', { referencedTable: 'course_stops', ascending: true });
+    const client = supabase;
+    const { data, error: e } = await selectCoursesWithFallback((select) =>
+      client
+        .from('courses')
+        .select(select)
+        .order('created_at', { ascending: false })
+        .order('position', { referencedTable: 'course_stops', ascending: true }),
+    );
     if (e) {
       console.log(`[course] list error=${e.message}`);
       setError(describeCourseError(classifyCourseError(e)));
