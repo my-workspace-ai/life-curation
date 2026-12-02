@@ -61,7 +61,7 @@ supabase functions deploy places --no-verify-jwt   # 장소 편집·검색·주�
 supabase secrets set KAKAO_REST_API_KEY=<REST API 키>
 ```
 
-2026-12-02 기준 마이그레이션은 아래 순서로 적용된다. 함수 배포보다 먼저 적용한다.
+마이그레이션은 아래 순서로 적용한다. 함수 배포보다 먼저 적용한다. 2026-12-03 기준 운영 DB에는 `20261202210000`까지 적용했고 `20261202220000`·`20261202230000`은 적용하지 않았다(`20261202190000`은 보류).
 
 | 파일 | 내용 |
 |---|---|
@@ -72,6 +72,13 @@ supabase secrets set KAKAO_REST_API_KEY=<REST API 키>
 | `20261202100000_admin_vip_role.sql` | VIP 역할 |
 | `20261202110000_place_editing.sql` | 장소 추가·수정 RPC, `origin`·`updated_at` |
 | `20261202120000_place_visits.sql` | 가 봤어요(`visited_at`·`visit_note`), `set_place_visit` |
+| `20261202130000_courses.sql` | 코스와 후기 |
+| `20261202140000_course_activation.sql` | 코스 시작 |
+| `20261202150000_public_courses.sql` | 공개 코스 |
+| `20261202160000_place_deadline.sql` | 마감일 |
+| `20261202170000_course_moderation.sql` | 공개 코스 신고와 숨기기 |
+| `20261202180000_admin_insights.sql` | 관리자 지표·한도·실패 |
+| `20261202185000_user_rate_limits.sql` | 회원별 한도 |
 | `20261202200000_prompt_polls.sql` | 문장 추천 투표. 서랍보다 먼저 적용한다 |
 | `20261202210000_bookmark_drawer.sql` | 책갈피 서랍. 투표 테이블이 없으면 적용이 실패한다 |
 | `20261202220000_friends_overlap.sql` | 친구 연결, 둘 다 찜한 곳 |
@@ -219,10 +226,10 @@ curl -s -X POST https://txxxapjwlakspgzydgtl.supabase.co/functions/v1/polls -H '
 
    4. 하나라도 정상이 아니면 `polls/handler.ts`의 `publicIp`가 읽는 헤더를 고치고 함수를 다시 배포한 뒤 1번부터 다시 확인한다. 확인용 투표는 앱에서 지운다.
 
-## 6-4. 저녁 겹침 알림 (빌드 9, 사용자가 직접)
-아래를 마치기 전에는 알림을 보내지 않는다. 저장할 때의 안내와 친구 목록은 마이그레이션과 빌드 9만으로 동작한다. 시크릿 값은 대화나 저장소에 적지 않는다.
+## 6-4. 저녁 겹침 알림 (빌드 8, 사용자가 직접)
+아래를 마치기 전에는 알림을 보내지 않는다. 저장할 때의 안내와 친구 목록은 마이그레이션(`20261202220000`, `20261202230000`)과 빌드 8만으로 동작한다. 시크릿 값은 대화나 저장소에 적지 않는다.
 
-1. **APNs 키**: `cd app && eas credentials -p ios` → production → Push Notifications에서 키를 만들거나 올린다. Apple 개발자 팀에 APNs 키가 이미 있으면 그 키를 고른다. 앱 식별자의 Push Notifications capability는 빌드 9의 첫 EAS 빌드에서 함께 켜진다. 이 빌드는 `--non-interactive` 없이 실행한다.
+1. **APNs 키**: `cd app && eas credentials -p ios` → production → Push Notifications에서 키를 만들거나 올린다. Apple 개발자 팀에 APNs 키가 이미 있으면 그 키를 고른다. 앱 식별자의 Push Notifications capability는 빌드 8의 EAS 빌드에서 함께 켜진다. 이 빌드는 `--non-interactive` 없이 실행한다.
    ```bash
    cd app && eas build -p ios --profile production
    ```
@@ -251,18 +258,22 @@ curl -s -X POST https://txxxapjwlakspgzydgtl.supabase.co/functions/v1/polls -H '
 5. **확인**: 19시 이후 `select status_code, error_msg from net._http_response order by created desc limit 5;`가 200이고 함수 로그에 `[friend-alerts] prepared=… sent=…`가 있는지 본다. 404면 시크릿이 다르거나 등록되지 않았다.
 6. **멈추기**: `select cron.unschedule('friend-alerts');` 또는 `supabase secrets unset FRIEND_ALERT_SECRET`.
 
-빌드 9부터 `aps-environment` 자격이 들어가 무료 Apple 계정(Personal Team)으로는 실기기 로컬 빌드에 서명할 수 없다. 유료 팀으로 서명한다. 로컬에서 만든 개발 빌드의 푸시는 APNs 개발 환경을 사용한다.
+APNs 키나 시크릿을 등록하기 전에도 앱과 서버는 동작한다. 저녁 알림을 켜면 앱이 Expo 푸시 토큰을 받아 서버에 등록하고(마이그레이션 전이면 "지금은 켤 수 없어요" 안내), cron이 없으면 발송하지 않는다. cron만 있고 APNs 키가 없으면 Expo가 발송을 거절해 `failed`로 기록된다. 이때도 앱의 스위치는 켜짐으로 보이므로 키와 cron을 등록한 뒤 테스터에게 알림을 켜도록 안내한다.
+
+자격은 `npx expo config --type introspect`와 `npx expo prebuild -p ios` 결과로 확인했다(2026-12-03). 메인 앱 entitlements에 `aps-environment`(`development`)와 App Group이 함께 들어가고 공유 확장에는 App Group만 있다. 값은 EAS의 App Store 서명에서 `production`으로 바뀌어야 하므로 빌드 8을 받은 뒤 TestFlight 기기에서 5번으로 확인한다.
+
+빌드 8부터 `aps-environment` 자격이 들어가 무료 Apple 계정(Personal Team)으로는 실기기 로컬 빌드에 서명할 수 없다. 유료 팀으로 서명한다. 로컬에서 만든 개발 빌드의 푸시는 APNs 개발 환경을 사용한다.
 
 ## 7. (선택) `redesign/expo-supabase`에 병합되면 자동 배포
 GitHub 저장소 → Settings → Secrets and variables → Actions 에 추가:
 - `SUPABASE_ACCESS_TOKEN`: Supabase 대시보드 → Account → Access Tokens에서 발급
 - `SUPABASE_PROJECT_REF`: 1단계 프로젝트의 ref
 
-추가하면 `.github/workflows/ci.yml`이 **`redesign/expo-supabase`** push(병합) 때 테스트 통과 후 `analyze`·`places`·`admin`을 자동 배포한다. 없으면 테스트만 돈다.
+추가하면 `.github/workflows/ci.yml`이 **`redesign/expo-supabase`** push(병합) 때 테스트 통과 후 `analyze`·`places`·`admin`·`polls`를 자동 배포한다. 없으면 배포를 건너뛰고 실행 화면에 "함수를 배포하지 않았습니다" 경고와 수동 배포 명령을 남긴다(잡은 성공으로 끝난다). 2026-12-03 기준 등록하지 않아 수동으로 배포한다.
 - `main`은 재설계 이전 구버전이라 배포하지 않는다.
 - DB 마이그레이션이 들어간 변경은 **병합 전에** 마이그레이션을 먼저 적용한다(`supabase db push`). 함수가 먼저 배포돼도 분석은 되지만, 테이블이 생길 때까지 캐시·호출 제한·저장이 조용히 꺼진다(로그 `cache=error`·`quota=error`·`save_error=`).
 - 수동 배포: GitHub → Actions → ci → Run workflow → 브랜치 `redesign/expo-supabase` 선택.
-- 테스트와 앱 타입 체크는 `main`·`redesign/expo-supabase` push와 모든 PR에서 돈다.
+- 테스트, DB 테스트(`tests/db/run.sh`, `tests/friends/run.sh test`), 앱 타입 체크는 `main`·`redesign/expo-supabase` push와 모든 PR에서 돈다.
 
 ## 월 비용 예상 (지인 10명, 하루 5번 공유 기준)
 | 항목 | 비용 |

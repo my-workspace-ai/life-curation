@@ -23,7 +23,7 @@
    - 기존 사용자의 세션(AsyncStorage)은 처음 읽을 때 키체인으로 옮겨 로그인을 유지한다.
    - 키체인 쓰기가 실패하면 AsyncStorage에 저장한다. 로그인은 유지되고 확장은 이전처럼 앱을 연다.
    - App Group을 키체인 접근 그룹으로 사용하므로 새 capability(Keychain Sharing)가 필요 없다. 확장이 읽는 설정(Supabase 주소, anon 키, 세션 키)도 앱이 같은 키체인에 쓴다. anon 키는 이미 앱에 들어 있는 공개 키다.
-3. **확장이 로컬 알림을 보낸다.** 확장이 결과를 직접 받아 `UNUserNotificationCenter`로 알리므로 원격 푸시(APNs)의 기기 토큰 저장·서버 발송·Push capability가 필요 없다. 공유 결과 알림에는 원격 푸시를 사용하지 않는다. `aps-environment` 자격은 빌드 9의 저녁 겹침 알림에 사용한다(`docs/product/friends-overlap.md` 3-1절).
+3. **확장이 로컬 알림을 보낸다.** 확장이 결과를 직접 받아 `UNUserNotificationCenter`로 알리므로 원격 푸시(APNs)의 기기 토큰 저장·서버 발송·Push capability가 필요 없다. 공유 결과 알림에는 원격 푸시를 사용하지 않는다. `aps-environment` 자격은 빌드 8의 저녁 겹침 알림에 사용한다(`docs/product/friends-overlap.md` 3-1절).
    - 알림 권한은 앱이 묻는다. 앱을 열어 저장한 직후 결과 화면과 설정 탭에 "알림 켜기" 버튼이 있다.
 4. **config plugin이 확장 코드를 만든다** (`app/plugins/share-extension/`). expo-sharing 플러그인이 만든 확장 타깃을 그대로 사용하고, `withFinalizedMod`에서 `ShareIntoViewController.swift`(=`ShareIntoViewController.swift` + `ShareCore.swift`)와 `Info.plist` 키만 바꾼다. `npx expo prebuild --clean` 뒤에도 같다. Android 공유와 앱을 여는 폴백은 expo-sharing 그대로다.
    - 순수 로직(`ShareCore.swift`: 링크 판별, 세션 파싱·갱신 응답, analyze 응답, 알림 문구, 진행 중 공유 표)은 `plugins/share-extension/test.sh`로 Mac에서 검증한다.
