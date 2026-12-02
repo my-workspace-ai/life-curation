@@ -12,7 +12,7 @@ import type { NearbyCenter, NearbySaved, PlaceRow } from "../_shared/nearby.ts";
 import { buildMapLinks } from "../_shared/maps.ts";
 import {
   COURSE_CANDIDATES_MAX, SLOT_FILL_CODES, TRANSPORTS, TRANSPORT_RULES,
-  arrangeSaved, centroid, fillAnchor, legDistances, neighbors, normalizeSlots, pickFill,
+  arrangeSaved, centroid, fillAnchor, legDistances, normalizeSlots, pickFill,
 } from "../_shared/course.ts";
 import type { CourseCandidate, CourseSlot, LatLng, Transport } from "../_shared/course.ts";
 import { DEFAULT_TASTE_LIMITS, applyTaste, normalizeTaste, withoutAvoided } from "../_shared/courseTaste.ts";
@@ -792,10 +792,12 @@ async function course(body: Record<string, unknown>, deps: PlacesDeps, log: (l: 
       failDetails.push(outcome.detail);
       continue;
     }
-    const { prev, next } = neighbors(drafts, i);
+    const isDraft = (d: Draft | null): d is Draft => d !== null;
+    const before = drafts.slice(0, i).filter(isDraft);
+    const after = drafts.slice(i + 1).filter(isDraft);
     const anchor = fillAnchor(drafts, i, fallback) as LatLng;
-    const taken = drafts.filter((d): d is Draft => d !== null).map((d) => d.place_name);
-    const r = pickFill(outcome.results, prev, next, anchor, [...excludeNames, ...taken]);
+    const taken = [...before, ...after].map((d) => d.place_name);
+    const r = pickFill(outcome.results, before, after, anchor, [...excludeNames, ...taken]);
     if (r) drafts[i] = { slot: req.slots[i], source: "suggested", place_id: null, place_name: r.place_name, address: r.address, category: r.category, lat: r.lat, lng: r.lng };
   }
 

@@ -79,11 +79,60 @@ export function normalizeSlots(raw: readonly unknown[]): CourseSlot[] {
   return SLOT_ORDER.filter((s) => set.has(s));
 }
 
+// ---- 되돌아가는 동선 (설계 4-2-1) ----
+
+/** 되돌아가는 거리 1m를 이동 거리 몇 m로 칠지 */
+export const BACKTRACK_WEIGHT = 0.5;
+
+/** 좁은 범위라 평면으로 본다 (m). 경도는 첫 점 위도에서의 길이로 줄인다 */
+function toPlane(path: readonly LatLng[]): Array<{ x: number; y: number }> {
+  const rad = Math.PI / 180;
+  const k = 6_371_008.8 * rad;
+  const cos = Math.cos(path[0].lat * rad);
+  return path.map((p) => ({ x: (p.lng - path[0].lng) * cos * k, y: (p.lat - path[0].lat) * k }));
+}
+
+type Pt = { x: number; y: number };
+const cross = (o: Pt, a: Pt, b: Pt) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+const opposite = (p: number, q: number) => (p > 1e-6 && q < -1e-6) || (p < -1e-6 && q > 1e-6);
+
+/** 두 선분이 안쪽에서 엇갈리는지 (끝점만 닿거나 겹치는 경우는 아님) */
+function segmentsCross(a: Pt, b: Pt, c: Pt, d: Pt): boolean {
+  return opposite(cross(a, b, c), cross(a, b, d)) && opposite(cross(c, d, a), cross(c, d, b));
+}
+
+/**
+ * 순서대로 도는 길에서 되돌아가는 거리 (m).
+ * - 꺾이는 곳마다 왔던 방향으로 되돌아가는 만큼: min(앞 구간, 뒤 구간) × cos(꺾인 안쪽 각), 90도 이상이면 0
+ * - 서로 엇갈리는 구간 쌍마다 짧은 쪽 길이
+ */
+export function backtrackMeters(path: readonly LatLng[]): number {
+  if (path.length < 3) return 0;
+  const pts = toPlane(path);
+  const len: number[] = [];
+  for (let i = 1; i < pts.length; i++) len.push(Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y));
+  let total = 0;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const a = len[i - 1];
+    const b = len[i];
+    if (a === 0 || b === 0) continue;
+    const dot = (pts[i - 1].x - pts[i].x) * (pts[i + 1].x - pts[i].x) + (pts[i - 1].y - pts[i].y) * (pts[i + 1].y - pts[i].y);
+    total += Math.min(a, b) * Math.max(0, dot / (a * b));
+  }
+  for (let i = 0; i < len.length; i++) {
+    for (let j = i + 2; j < len.length; j++) {
+      if (segmentsCross(pts[i], pts[i + 1], pts[j], pts[j + 1])) total += Math.min(len[i], len[j]);
+    }
+  }
+  return total;
+}
+
 interface Score {
   over: number;
   filled: number;
   preferred: number;
-  distance: number;
+  /** 총 거리 + 되돌아가는 거리 × BACKTRACK_WEIGHT */
+  cost: number;
   key: string;
 }
 
@@ -91,14 +140,14 @@ function better(a: Score, b: Score): boolean {
   if (a.over !== b.over) return a.over < b.over;
   if (a.filled !== b.filled) return a.filled > b.filled;
   if (a.preferred !== b.preferred) return a.preferred > b.preferred;
-  if (Math.abs(a.distance - b.distance) > 1e-6) return a.distance < b.distance;
+  if (Math.abs(a.cost - b.cost) > 1e-6) return a.cost < b.cost;
   return a.key < b.key;
 }
 
 /**
  * 저장 장소를 칸에 배치한다 (설계 4-2). 칸마다 그 종류의 후보 또는 빈 칸 중에서 모든 조합을 따져
  * ① 구간 상한을 넘는 구간 수 적은 순 ② 채운 칸 많은 순 ③ 취향에 맞는 장소(preferred) 많은 순
- * ④ 채운 칸 사이 총 거리 짧은 순 ⑤ id 순으로 고른다.
+ * ④ 채운 칸 사이 총 거리에 되돌아가는 거리를 더한 비용이 적은 순 ⑤ id 순으로 고른다.
  * 결과는 slots와 같은 길이 (빈 칸 = null). 한 장소는 한 칸에만 놓는다.
  */
 export function arrangeSaved(
@@ -123,8 +172,10 @@ export function arrangeSaved(
     let pref = 0;
     let distance = 0;
     let prev: CourseCandidate | null = null;
+    const path: CourseCandidate[] = [];
     for (const p of pick) {
       if (!p) continue;
+      path.push(p);
       filled++;
       if (preferred.has(p.id)) pref++;
       if (prev) {
@@ -134,7 +185,7 @@ export function arrangeSaved(
       }
       prev = p;
     }
-    const score: Score = { over, filled, preferred: pref, distance, key: pick.map((p) => p?.id ?? "~").join("|") };
+    const score: Score = { over, filled, preferred: pref, cost: distance + BACKTRACK_WEIGHT * backtrackMeters(path), key: pick.map((p) => p?.id ?? "~").join("|") };
     if (!best || better(score, best.score)) best = { pick: [...pick], score };
   };
 
@@ -182,19 +233,24 @@ export function fillAnchor<T extends LatLng>(stops: ReadonlyArray<T | null>, i: 
 
 /**
  * 카카오 추천 중 빈 칸에 넣을 곳: 이름이 excludeNames와 같은 곳(namesEqual)은 빼고,
- * 앞 칸까지 거리 + 뒤 칸까지 거리(없는 쪽은 0, 둘 다 없으면 anchor까지 거리)가 가장 짧은 곳. 같으면 이름 순.
+ * 앞 칸까지 거리 + 뒤 칸까지 거리(없는 쪽은 0, 둘 다 없으면 anchor까지 거리)에
+ * 코스 전체(before → 추천 → after)에서 되돌아가는 거리를 더한 비용이 가장 적은 곳. 같으면 이름 순.
+ * before·after 는 앞뒤로 채운 칸 전부(코스 순서).
  */
 export function pickFill(
   results: readonly SearchResult[],
-  prev: LatLng | null,
-  next: LatLng | null,
+  before: readonly LatLng[],
+  after: readonly LatLng[],
   anchor: LatLng,
   excludeNames: readonly string[],
 ): SearchResult | null {
+  const prev = before.length > 0 ? before[before.length - 1] : null;
+  const next = after.length > 0 ? after[0] : null;
   let best: { r: SearchResult; cost: number } | null = null;
   for (const r of results) {
     if (excludeNames.some((n) => namesEqual(n, r.place_name))) continue;
-    const cost = prev || next ? (prev ? dist(prev, r) : 0) + (next ? dist(next, r) : 0) : dist(anchor, r);
+    const move = prev || next ? (prev ? dist(prev, r) : 0) + (next ? dist(next, r) : 0) : dist(anchor, r);
+    const cost = move + BACKTRACK_WEIGHT * backtrackMeters([...before, r, ...after]);
     if (!best || cost < best.cost - 1e-6 || (Math.abs(cost - best.cost) <= 1e-6 && r.place_name < best.r.place_name)) best = { r, cost };
   }
   return best ? best.r : null;
