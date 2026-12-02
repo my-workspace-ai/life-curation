@@ -1,6 +1,7 @@
 import { useRef, useState, type ReactNode } from 'react';
 import {
   ActivityIndicator,
+  Keyboard,
   Modal,
   StyleSheet,
   Text,
@@ -91,6 +92,8 @@ export function PlaceEditorSheet({
       setSearchError({ title: checked.message, message: '' });
       return;
     }
+    // 결과와 오류가 입력칸 아래에 나온다 (키보드의 검색 키와 같게)
+    Keyboard.dismiss();
     setSearching(true);
     setSearchError(null);
     try {

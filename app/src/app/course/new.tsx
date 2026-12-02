@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { router, useFocusEffect } from 'expo-router';
-import { ActivityIndicator, Platform, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Keyboard, Platform, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { Button } from '@/components/Button';
 import { ChoiceChips, type Choice } from '@/components/ChoiceChips';
@@ -159,6 +159,8 @@ function CourseForm({ posts }: { posts: SavedPost[] }) {
 
   const makePlan = async () => {
     if (placeIds.length === 0 || slots.size === 0) return;
+    // 결과와 오류가 버튼 아래에 나온다
+    Keyboard.dismiss();
     setPlanning(true);
     setPlanError(null);
     const orderedSlots = SLOT_ORDER.filter((s) => slots.has(s));
@@ -302,9 +304,9 @@ function CourseForm({ posts }: { posts: SavedPost[] }) {
               style={styles.input}
               accessibilityLabel="코스 이름"
             />
+            {saveError ? <Message tone="error" title={saveError.title} body={saveError.message} /> : null}
             <Button label={saving ? '저장 중…' : '이 코스 저장'} onPress={() => void save()} disabled={saving} />
           </KeyboardBlock>
-          {saveError ? <Message tone="error" title={saveError.title} body={saveError.message} /> : null}
         </View>
       ) : null}
     </KeyboardFormScroll>

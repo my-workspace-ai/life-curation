@@ -1,21 +1,22 @@
 import { createContext, use, useCallback, useEffect, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from 'react';
 import {
+  AppState,
   Dimensions,
   Keyboard,
-  KeyboardAvoidingView,
   Platform,
   ScrollView,
   StyleSheet,
   TextInput,
   View,
   type HostInstance,
+  type KeyboardEvent,
   type ScrollViewInstance,
   type ScrollViewProps,
   type ViewProps,
 } from 'react-native';
 import { useReducedMotion } from 'react-native-reanimated';
 
-import { revealDelta } from '@/lib/keyboardReveal';
+import { keyboardTopOf, revealDelta } from '@/lib/keyboardReveal';
 import { duration, keyboardReveal } from '@/theme/tokens';
 
 type Block = HostInstance | null;
@@ -48,6 +49,7 @@ export function KeyboardFormScroll({
   ref,
   children,
   onScroll,
+  onScrollBeginDrag,
   onContentSizeChange,
   onFocus,
   onBlur,
@@ -60,6 +62,9 @@ export function KeyboardFormScroll({
   // 이 화면의 입력칸에 초점이 있는지 (뒤에 깔린 다른 화면은 움직이지 않는다)
   const focusInside = useRef(false);
   const block = useRef<Block>(null);
+  const measured = useRef<{ field: HostInstance; height: number } | null>(null);
+  // 긴 입력칸의 아래 끝을 따라가는 중 (스크롤 애니메이션 도중에 다시 재도 이어 간다). 손으로 끌면 멈춘다
+  const following = useRef<HostInstance | null>(null);
   const keyboardTop = useRef<number | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -67,9 +72,11 @@ export function KeyboardFormScroll({
     const field = TextInput.State.currentlyFocusedInput();
     const top = keyboardTop.current;
     const list = scroll.current;
-    if (!focusInside.current || !field || top === null || !list) return;
+    if (!focusInside.current || !field || top === null || !list || AppState.currentState !== 'active') return;
     list.measureInWindow((_x, viewTop, _w, viewHeight) => {
       field.measureInWindow((_fx, fieldTop, _fw, fieldHeight) => {
+        const before = measured.current?.field === field ? measured.current.height : fieldHeight;
+        measured.current = { field, height: fieldHeight };
         const run = (blockBottom: number | null) => {
           const delta = revealDelta({
             fieldTop,
@@ -78,8 +85,10 @@ export function KeyboardFormScroll({
             viewTop,
             visibleBottom: Math.min(top, viewTop + viewHeight),
             margin: keyboardReveal.margin,
+            grew: following.current === field && fieldHeight > before ? Infinity : fieldHeight - before,
           });
           if (Math.abs(delta) < 1) return;
+          if (delta > 0) following.current = field;
           list.scrollTo({ y: Math.max(0, offset.current + delta), animated: !reduced });
         };
         if (block.current) block.current.measureInWindow((_bx, y, _bw, h) => run(y + h));
@@ -88,28 +97,42 @@ export function KeyboardFormScroll({
     });
   }, [reduced]);
 
-  // 시스템이 스스로 하는 스크롤이 끝난 뒤 위치를 잰다
-  const revealSoon = useCallback(() => {
+  const cancel = useCallback(() => {
     if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(reveal, duration.press);
-  }, [reveal]);
+    timer.current = null;
+  }, []);
+
+  // 시스템이 스스로 하는 스크롤이 끝난 뒤 위치를 잰다
+  const revealSoon = useCallback(
+    (delay: number = duration.press) => {
+      cancel();
+      timer.current = setTimeout(reveal, delay);
+    },
+    [cancel, reveal],
+  );
 
   useEffect(() => {
     const show = Keyboard.addListener('keyboardDidShow', (e) => {
-      // '크로스페이드 전환 선호'에서는 좌표가 0으로 온다
-      const y = e.endCoordinates.screenY;
-      keyboardTop.current = y > 0 ? y : Dimensions.get('window').height - e.endCoordinates.height;
+      const top = keyboardTopOf(e.endCoordinates, Dimensions.get('window').height);
+      if (top === null) return;
+      keyboardTop.current = top;
       revealSoon();
     });
     const hide = Keyboard.addListener('keyboardDidHide', () => {
       keyboardTop.current = null;
     });
+    // 다른 앱에 다녀오는 동안에는 재지 않고, 돌아와 화면이 안정된 뒤 한 번 다시 맞춘다
+    const app = AppState.addEventListener('change', (state) => {
+      if (state !== 'active') cancel();
+      else if (keyboardTop.current !== null) revealSoon(duration.slow);
+    });
     return () => {
       show.remove();
       hide.remove();
-      if (timer.current) clearTimeout(timer.current);
+      app.remove();
+      cancel();
     };
-  }, [revealSoon]);
+  }, [cancel, revealSoon]);
 
   const enter = useCallback((b: Block, on: boolean) => {
     if (on) block.current = b;
@@ -134,6 +157,10 @@ export function KeyboardFormScroll({
           focusInside.current = false;
           onBlur?.(e);
         }}
+        onScrollBeginDrag={(e) => {
+          following.current = null;
+          onScrollBeginDrag?.(e);
+        }}
         onScroll={(e) => {
           offset.current = e.nativeEvent.contentOffset.y;
           onScroll?.(e);
@@ -152,19 +179,36 @@ export function KeyboardFormScroll({
 }
 
 /**
- * KeyboardAvoidingView 는 부모 기준 위치로 계산해 헤더 높이(시트는 시트 위 빈 높이)만큼 모자란다.
- * 시트 안에서는 화면 기준 좌표를 잴 수 없어, 아래가 화면 끝에 닿는 영역이라는 점으로 위 빈 높이를 구한다.
+ * 아래가 화면 끝에 닿는 영역을 키보드 높이만큼 줄인다. 시트 안에서도 같은 값이면 된다.
+ * KeyboardAvoidingView 는 쓰지 않는다. 앱이 백그라운드로 갈 때 iOS 가 보내는 빈 키보드 이벤트(좌표·높이 0)를
+ * 화면 전체를 덮은 키보드로 계산해 영역 높이가 0이 된다.
+ * Android 는 시스템이 피한다.
  */
 function BottomKeyboardAvoider({ children }: { children: ReactNode }) {
-  const [height, setHeight] = useState<number | null>(null);
-  const top = height === null ? 0 : Math.max(0, Dimensions.get('window').height - height);
-  return (
-    <View style={styles.flex} onLayout={(e) => setHeight(e.nativeEvent.layout.height)}>
-      <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={top}>
-        {children}
-      </KeyboardAvoidingView>
-    </View>
-  );
+  const [bottom, setBottom] = useState(0);
+  const current = useRef(0);
+
+  useEffect(() => {
+    if (Platform.OS !== 'ios') return;
+    const set = (next: number, e: KeyboardEvent) => {
+      if (next === current.current) return;
+      current.current = next;
+      Keyboard.scheduleLayoutAnimation(e);
+      setBottom(next);
+    };
+    const show = Keyboard.addListener('keyboardWillShow', (e) => {
+      const windowHeight = Dimensions.get('window').height;
+      const top = keyboardTopOf(e.endCoordinates, windowHeight);
+      if (top !== null) set(Math.max(0, windowHeight - top), e);
+    });
+    const hide = Keyboard.addListener('keyboardWillHide', (e) => set(0, e));
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
+
+  return <View style={[styles.flex, { paddingBottom: bottom }]}>{children}</View>;
 }
 
 const styles = StyleSheet.create({ flex: { flex: 1 } });

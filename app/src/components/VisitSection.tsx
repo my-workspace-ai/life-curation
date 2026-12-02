@@ -189,8 +189,10 @@ function NoteComposer({
 const makeStyles = (c: Colors) =>
   StyleSheet.create({
     section: { gap: spacing.sm, paddingHorizontal: spacing.sm },
-    row: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, minHeight: size.minTouch },
+    // 글자를 키우면 버튼이 다음 줄로 내려간다
+    row: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: spacing.md, rowGap: spacing.xs, minHeight: size.minTouch },
     toggle: {
+      flexShrink: 1,
       minHeight: size.chipHeight,
       paddingHorizontal: spacing.lg,
       borderRadius: radius.pill,
@@ -228,8 +230,8 @@ const makeStyles = (c: Colors) =>
       lineHeight: lineHeight.body,
       color: c.textPrimary,
     },
-    composerFooter: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
-    composerButtons: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
+    composerFooter: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', columnGap: spacing.sm, rowGap: spacing.xs },
+    composerButtons: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: spacing.xs, rowGap: spacing.xs },
     counter: { flexShrink: 1, fontSize: fontSize.caption, color: c.textTertiary },
     errorText: { flexShrink: 1, fontSize: fontSize.caption, color: c.danger },
     notice: {
