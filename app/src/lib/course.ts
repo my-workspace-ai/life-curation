@@ -172,6 +172,18 @@ export function courseRegions(posts: readonly SavedPost[]): CourseRegion[] {
     .sort((a, b) => b.places.length - a.places.length || a.region.localeCompare(b.region, 'ko'));
 }
 
+/**
+ * 카테고리가 없어 코스에 넣지 못한 후보 안내 (서버는 category 없는 장소를 칸에 배치하지 않는다).
+ * 고른 후보 중 카테고리 없는 곳이 없으면 null. 이름은 앞 3곳까지.
+ */
+export function uncategorizedNotice(places: readonly RegionPlace[], selectedIds: readonly string[]): string | null {
+  const selected = new Set(selectedIds);
+  const names = places.filter((p) => selected.has(p.id) && (p.category ?? '').trim() === '').map((p) => p.name);
+  if (names.length === 0) return null;
+  const shown = names.slice(0, 3).join(', ') + (names.length > 3 ? ` 외` : '');
+  return `카테고리가 없는 장소 ${names.length}곳(${shown})은 코스에 넣지 못했어요. 내 장소에서 카테고리를 넣으면 다음에 함께 짤 수 있어요.`;
+}
+
 /** 'YYYY-MM-DD' (기기 시간대) */
 export function localDateString(d: Date): string {
   const p = (n: number) => String(n).padStart(2, '0');

@@ -219,3 +219,19 @@ test('placesClient.course: 취향 문장을 보내고 결과를 읽는다', asyn
   await client.course(['p1'], ['lunch'], 'walk', 'token');
   assert.equal('taste' in (sent[1] as object), false);
 });
+
+// ---- 카테고리 없는 후보 안내
+import { uncategorizedNotice } from '../course.ts';
+
+test('uncategorizedNotice: 고른 후보 중 카테고리 없는 곳만 센다, 이름은 3곳까지', () => {
+  const places = [
+    { id: 'a', name: '국밥', category: '한식' },
+    { id: 'b', name: '이름만', category: null },
+    { id: 'c', name: '빈칸', category: '  ' },
+    { id: 'd', name: '뺀 곳', category: null },
+  ];
+  assert.equal(uncategorizedNotice(places, ['a', 'b', 'c']), '카테고리가 없는 장소 2곳(이름만, 빈칸)은 코스에 넣지 못했어요. 내 장소에서 카테고리를 넣으면 다음에 함께 짤 수 있어요.');
+  assert.equal(uncategorizedNotice(places, ['a']), null);
+  const many = ['1', '2', '3', '4'].map((id) => ({ id, name: `곳${id}`, category: null }));
+  assert.match(uncategorizedNotice(many, ['1', '2', '3', '4']) ?? '', /4곳\(곳1, 곳2, 곳3 외\)/);
+});

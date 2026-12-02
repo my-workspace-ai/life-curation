@@ -41,3 +41,38 @@ test('parsePublicRegions·lockMessage·isPlanRequired·신고 사유', () => {
   assert.equal(isPlanRequired({ code: '22023', message: 'BAD_REQUEST' }), false);
   assert.deepEqual(REPORT_REASONS.map((r) => r.value), ['spam', 'inappropriate', 'privacy', 'other']);
 });
+
+// ---- 공개 코스 관리 (20261202170000_course_moderation.sql)
+import { isTermsRequired, publishConfirm } from '../publicCourses.ts';
+
+test('parsePublicCoursePage: blocked_authors 를 읽고, 없으면 0', () => {
+  assert.equal(parsePublicCoursePage({ plan: 'free', total: 0, locked: 0, blocked_authors: 2, courses: [] })?.blockedAuthors, 2);
+  assert.equal(parsePublicCoursePage({ plan: 'free', total: 0, locked: 0, courses: [] })?.blockedAuthors, 0);
+  assert.equal(parsePublicCoursePage({ plan: 'free', blocked_authors: -3, courses: [] })?.blockedAuthors, 0);
+});
+
+test('isTermsRequired: TERMS_REQUIRED 오류만', () => {
+  assert.equal(isTermsRequired({ code: '22023', message: 'TERMS_REQUIRED' }), true);
+  assert.equal(isTermsRequired({ code: '22023', message: 'BAD_REQUEST' }), false);
+  assert.equal(isTermsRequired(null), false);
+});
+
+test('publishConfirm: 노출 항목을 알리고, 직접 추가한 장소를 경고하고, 처음이면 이용 규칙을 붙인다', () => {
+  const stops = [
+    { place_name: '우리 집', place_id: 'p-user' },
+    { place_name: '성수 국밥', place_id: 'p-ai' },
+    { place_name: '추천 카페', place_id: null },
+  ];
+  const first = publishConfirm({ stops, userAddedPlaceIds: new Set(['p-user']), termsAccepted: false });
+  for (const word of ['이름', '주소', '좌표', '공개한 시각', '익명 닉네임']) assert.ok(first.message.includes(word), word);
+  assert.match(first.message, /직접 추가하거나 고친 장소가 있어요: 우리 집\./);
+  assert.ok(!first.message.includes('성수 국밥'));
+  assert.match(first.message, /이용 규칙/);
+  assert.match(first.message, /가져간 사본은 공개를 해제해도 남아요/);
+  assert.equal(first.confirmLabel, '규칙에 동의하고 공개');
+
+  const again = publishConfirm({ stops, userAddedPlaceIds: new Set(), termsAccepted: true });
+  assert.ok(!again.message.includes('직접 추가'));
+  assert.ok(!again.message.includes('이용 규칙'));
+  assert.equal(again.confirmLabel, '공개하기');
+});

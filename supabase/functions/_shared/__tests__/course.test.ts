@@ -296,7 +296,7 @@ test("course: 입력 검증 (placeIds·slots·transport)", async () => {
 
 // ---- 취향 문장 (2차) ----
 
-import { buildTasteRequest, normalizeTaste, parseTasteResult, tasteQuotaPlan, withoutAvoided } from "../courseTaste.ts";
+import { DEFAULT_TASTE_LIMITS, buildTasteRequest, normalizeTaste, parseTasteResult, tasteQuotaPlan, withoutAvoided } from "../courseTaste.ts";
 import { claudeResponse } from "./fake-fetch.ts";
 import { fakeStore } from "./fake-store.ts";
 
@@ -335,6 +335,10 @@ test("withoutAvoided·arrangeSaved preferred: 피할 곳은 빼되 다 빠지면
   assert.deepEqual(withoutAvoided(cs, new Set(["m1", "m2"])).map((c) => c.id), ["m1", "m2"]);
   assert.deepEqual(arrangeSaved(cs, ["lunch"], 1500).map((c) => c?.id), ["m1"]);
   assert.deepEqual(arrangeSaved(cs, ["lunch"], 1500, new Set(["m2"])).map((c) => c?.id), ["m2"]);
+});
+
+test("DEFAULT_TASTE_LIMITS: 사용자당 하루 10회·전체 하루 100회", () => {
+  assert.deepEqual(DEFAULT_TASTE_LIMITS, { perUserDay: 10, globalDay: 100 });
 });
 
 test("tasteQuotaPlan: 전체·사용자 하루 카운터 (KST)", () => {
@@ -380,13 +384,46 @@ test("course + taste: 한도 초과·키 없음·Claude 실패면 취향 없이 
   assert.ok(!c2.some((c) => c.url.includes("anthropic")));
 
   const { fetch: f3 } = fakeFetch([...base(), [/api\.anthropic\.com/, () => new Response("overloaded", { status: 529 })]]);
-  const failed = await handlePlaces(req(body), deps(f3, { anthropicApiKey: "k" }).d);
+  const failed = await handlePlaces(req(body), deps(f3, { anthropicApiKey: "k", store: fakeStore() }).d);
   assert.equal(failed.status, 200);
   assert.equal((await failed.json()).course.taste.reason, "failed");
+
+  // 한도 저장소가 없으면 한도를 셀 수 없으므로 Claude를 부르지 않는다 (fail-closed)
+  const { fetch: f4, calls: c4 } = fakeFetch([...base(), [/api\.anthropic\.com/, () => claudeResponse('{"preferred":[],"avoid":[],"summary":"요약"}')]]);
+  const noStore = await (await handlePlaces(req(body), deps(f4, { anthropicApiKey: "k" }).d)).json();
+  assert.equal(noStore.course.taste.reason, "off");
+  assert.ok(!c4.some((c) => c.url.includes("anthropic")));
 
   const none = await (await handlePlaces(req(courseBody({ placeIds: [P1], slots: ["lunch"] })), deps(fakeFetch(base()).fetch).d)).json();
   assert.deepEqual(none.course.taste, { applied: false, reason: "none", summary: null });
 
   const bad = await handlePlaces(req(courseBody({ taste: "가".repeat(101) })), deps(fakeFetch(base()).fetch).d);
   assert.equal(bad.status, 400);
+});
+
+// ---------------------------------------------------------------- course 전용 한도
+
+import { DEFAULT_COURSE_LIMITS, courseQuotaPlan } from "../../places/handler.ts";
+
+test("courseQuotaPlan: course 전용(시간 10·하루 30) 다음에 search 공통 버킷", () => {
+  assert.deepEqual(DEFAULT_COURSE_LIMITS, { perHour: 10, perDay: 30 });
+  const plan = courseQuotaPlan(UID, DEFAULT_COURSE_LIMITS, { perHour: 60, perDay: 300 }, new Date("2026-12-01T15:30:00Z"));
+  assert.deepEqual(plan.map((p) => [p.scope, p.kind, p.limit]), [
+    ["course", "day", 30], ["course", "hour", 10], ["search", "day", 300], ["search", "hour", 60],
+  ]);
+  assert.ok(plan[0].key.startsWith(`places-course:user:${UID}:d:`));
+  assert.ok(plan[2].key.startsWith(`places-search:user:${UID}:d:`));
+});
+
+test("course: 시간 10회를 넘으면 429 코스 안내, search 버킷은 그만큼만 쓴다", async () => {
+  const store = fakeStore();
+  const { fetch } = fakeFetch(routes({ places: () => jsonResponse([row(P1, "국밥", "한식", 0)]) }));
+  const { d } = deps(fetch, { store, courseLimits: { perHour: 2, perDay: 30 } });
+  const body = courseBody({ placeIds: [P1], slots: ["lunch"] });
+  for (let i = 0; i < 2; i++) assert.equal((await handlePlaces(req(body), d)).status, 200);
+  const res = await handlePlaces(req(body), d);
+  assert.equal(res.status, 429);
+  assert.match((await res.json()).error.message, /코스 짜기가 너무 많아요/);
+  const searchHour = [...store.counters.entries()].find(([k]) => k.startsWith("places-search:") && k.includes(":h:"));
+  assert.equal(searchHour?.[1], 2);
 });

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Stack, router, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { ActivityIndicator, Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Linking, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 
 import { Button } from '@/components/Button';
 import { CourseStopRow } from '@/components/CourseStopRow';
@@ -26,6 +26,7 @@ import {
 import {
   ACTIVATE_COURSE_RPC,
   canActivate,
+  courseWatchSupported,
   describeWatchStart,
   formatUntil,
   isActiveNow,
@@ -33,7 +34,14 @@ import {
 } from '@/lib/courseVisit';
 import { currentWatchCourseId, markStopReviewed, startCourseWatch, stopCourseWatch } from '@/lib/courseWatch';
 import { formatDistance } from '@/lib/nearby';
-import { SET_COURSE_PUBLIC_RPC, SET_REVIEW_BODY_PUBLIC_RPC } from '@/lib/publicCourses';
+import {
+  ACCEPT_COURSE_TERMS_RPC,
+  COURSE_TERMS_ACCEPTED_RPC,
+  isTermsRequired,
+  publishConfirm,
+  SET_COURSE_PUBLIC_RPC,
+  SET_REVIEW_BODY_PUBLIC_RPC,
+} from '@/lib/publicCourses';
 import { supabase } from '@/lib/supabase';
 import { fontSize, fontWeight, lineHeight, radius, spacing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
@@ -44,6 +52,8 @@ import { useTheme, useThemedStyles } from '@/theme/useTheme';
  * 후기를 저장하면 그 칸이 저장 장소일 때 서버가 "가 봤어요"도 함께 표시한다 (rpc/save_stop_review).
  * 2차: "오늘 이 코스로 가요"(rpc/activate_course) → 위치 "항상 허용"을 물어 기기 안 지오펜싱으로 도착을 감지하고 로컬 알림
  * (lib/courseWatch). 거부하면 알림 없이 진행한다 (사용자 결정 2). 도착 알림을 누르면 ?review=<칸 id> 로 열려 후기 입력을 띄운다.
+ * Android 는 도착 감시를 하지 않는다 (수동 후기).
+ * 3차: 공개로 바꿀 때 노출 항목·직접 추가한 장소 경고와 (처음이면) 이용 규칙 동의를 확인한다 (rpc/accept_course_terms).
  */
 export default function CourseDetailScreen() {
   const params = useLocalSearchParams<{ id?: string; review?: string }>();
@@ -63,7 +73,8 @@ export default function CourseDetailScreen() {
   const [statusBusy, setStatusBusy] = useState(false);
   // 이 기기에서 도착 감시 중인 코스 id (null = 감시 없음)
   const [watchingId, setWatchingId] = useState<string | null>(null);
-  const [watchNotice, setWatchNotice] = useState<{ title: string; message: string } | null>(null);
+  const [watchNotice, setWatchNotice] = useState<{ title: string; message: string; openSettings?: boolean } | null>(null);
+  const [publicBusy, setPublicBusy] = useState(false);
 
   const load = useCallback(async () => {
     if (!supabase || !courseId) return;
@@ -125,7 +136,9 @@ export default function CourseDetailScreen() {
     if (!course) return;
     Alert.alert(
       '오늘 이 코스로 가요',
-      '코스 장소에 20분 넘게 머물면 "이용하셨나요?" 알림을 보내 드려요. 앱을 닫아 두어도 알림을 받으려면 위치 권한을 "항상 허용"으로 골라 주세요. 위치는 기기 안에서만 쓰고 서버로 보내지 않으며, 12시간이 지나면 멈춰요.',
+      courseWatchSupported(Platform.OS)
+        ? '코스 장소에 20분 넘게 머물면 "이용하셨나요?" 알림을 보내 드려요. 앱을 닫아 두어도 알림을 받으려면 위치 권한을 "항상 허용"으로 골라 주세요. 위치는 기기 안에서만 쓰고 서버로 보내지 않으며, 12시간이 지나면 멈춰요.'
+        : '이 기기에서는 도착 알림을 보내지 않아요. 다녀온 곳의 후기는 코스 화면에서 직접 쓸 수 있어요.',
       [
         { text: '취소', style: 'cancel' },
         { text: '시작하기', onPress: () => void doActivate() },
@@ -192,16 +205,61 @@ export default function CourseDetailScreen() {
     setCourse({ ...course, status: next, activatedAt: null });
   };
 
-  const setPublic = async (value: boolean) => {
+  const applyPublic = async (value: boolean) => {
     if (!supabase || !course) return;
     const prev = course.isPublic;
-    setCourse({ ...course, isPublic: value });
+    setCourse((c) => (c ? { ...c, isPublic: value } : c));
     const { error: e } = await supabase.rpc(SET_COURSE_PUBLIC_RPC, { p_course_id: course.id, p_public: value });
     if (e) {
       setCourse((c) => (c ? { ...c, isPublic: prev } : c));
-      const d = describeCourseError(classifyCourseError(e));
+      const d = isTermsRequired(e)
+        ? { title: '이용 규칙 동의가 필요해요', message: '다시 공개를 켜서 이용 규칙에 동의해 주세요.' }
+        : describeCourseError(classifyCourseError(e));
       Alert.alert(d.title, d.message);
     }
+  };
+
+  // 공개 끄기는 바로, 켜기는 노출 항목·직접 추가한 장소·이용 규칙(처음 한 번)을 확인한 뒤에
+  const setPublic = async (value: boolean) => {
+    if (!supabase || !course || publicBusy) return;
+    if (!value) {
+      await applyPublic(false);
+      return;
+    }
+    const client = supabase;
+    setPublicBusy(true);
+    const placeIds = course.stops.map((s) => s.place_id).filter((id): id is string => typeof id === 'string');
+    const [terms, places] = await Promise.all([
+      client.rpc(COURSE_TERMS_ACCEPTED_RPC),
+      placeIds.length > 0 ? client.from('places').select('id, origin').in('id', placeIds) : Promise.resolve({ data: [], error: null }),
+    ]);
+    setPublicBusy(false);
+    if (terms.error) console.log(`[course] terms check error=${terms.error.message}`);
+    if (places.error) console.log(`[course] places origin error=${places.error.message}`);
+    const termsAccepted = !terms.error && typeof terms.data === 'string';
+    const userAdded = new Set(
+      (Array.isArray(places.data) ? (places.data as Array<{ id?: unknown; origin?: unknown }>) : [])
+        .filter((p) => p.origin === 'user' && typeof p.id === 'string')
+        .map((p) => p.id as string),
+    );
+    const c = publishConfirm({ stops: course.stops, userAddedPlaceIds: userAdded, termsAccepted });
+    Alert.alert(c.title, c.message, [
+      { text: '취소', style: 'cancel' },
+      {
+        text: c.confirmLabel,
+        onPress: async () => {
+          if (!termsAccepted) {
+            const { error: e } = await client.rpc(ACCEPT_COURSE_TERMS_RPC);
+            if (e) {
+              const d = describeCourseError(classifyCourseError(e));
+              Alert.alert(d.title, d.message);
+              return;
+            }
+          }
+          await applyPublic(true);
+        },
+      },
+    ]);
   };
 
   const setBodyPublic = async (stop: SavedCourseStop, value: boolean) => {
@@ -309,13 +367,14 @@ export default function CourseDetailScreen() {
               <Text style={styles.switchLabel}>다른 사람에게 공개</Text>
               <Switch
                 value={course.isPublic}
+                disabled={publicBusy}
                 onValueChange={(v) => void setPublic(v)}
                 trackColor={{ true: colors.accent, false: colors.surfaceMuted }}
                 accessibilityLabel="이 코스를 다른 사람에게 공개"
               />
             </View>
             <Text style={styles.meta}>
-              공개하면 코스 이름·동네·장소 순서와 별점이 익명 닉네임으로 보여요. 날짜·인원과 후기 글은 보이지 않고, 글은 장소마다 따로 공개할 수 있어요.
+              공개하면 코스 이름·동네·공개 시각과 장소 이름·주소·지도 위치·별점이 익명 닉네임으로 보여요. 날짜·인원과 후기 글은 보이지 않고, 글은 장소마다 따로 공개할 수 있어요. 후기 글을 고치면 글 공개가 꺼져요.
             </Text>
           </View>
           <Button
@@ -344,11 +403,19 @@ function ActivePanel({
   course: SavedCourse;
   watching: boolean;
   busy: boolean;
-  notice: { title: string; message: string } | null;
+  notice: { title: string; message: string; openSettings?: boolean } | null;
   onActivate: () => void;
   onFinish: () => void;
 }) {
   const styles = useThemedStyles(makeStyles);
+  const noticeView = notice ? (
+    <>
+      <Text style={styles.meta}>{`${notice.title} · ${notice.message}`}</Text>
+      {notice.openSettings ? (
+        <Button label="설정 앱에서 위치 권한 바꾸기" variant="secondary" onPress={() => void Linking.openSettings()} />
+      ) : null}
+    </>
+  ) : null;
   const now = new Date();
   if (isActiveNow(course, now)) {
     const end = watchEndsAt(course.activatedAt);
@@ -360,7 +427,7 @@ function ActivePanel({
             ? `${end ? formatUntil(end) : ''} 코스 장소에 20분 넘게 머물면 후기 알림을 보내요.`
             : '이 기기에서는 도착 알림이 꺼져 있어요. 다녀온 곳의 후기는 아래에서 직접 쓸 수 있어요.'}
         </Text>
-        {notice ? <Text style={styles.meta}>{`${notice.title} · ${notice.message}`}</Text> : null}
+        {noticeView}
         <Button label={busy ? '끝내는 중…' : '코스 끝내기'} variant="secondary" onPress={onFinish} disabled={busy} />
       </View>
     );
@@ -369,7 +436,7 @@ function ActivePanel({
   return (
     <View style={styles.card}>
       <Text style={styles.muted}>오늘 이 코스로 다녀오면, 장소에 도착한 뒤 후기 알림을 보내 드려요.</Text>
-      {notice ? <Text style={styles.meta}>{`${notice.title} · ${notice.message}`}</Text> : null}
+      {noticeView}
       <Button label={busy ? '시작하는 중…' : '오늘 이 코스로 가요'} onPress={onActivate} disabled={busy} />
     </View>
   );

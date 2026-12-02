@@ -1,21 +1,25 @@
 /**
  * 코스 방문 감지 — 네이티브 연결부 (expo-location 지오펜싱 + expo-task-manager + expo-notifications 로컬 알림).
- * 판단은 courseVisit.ts (순수 함수). 이 파일은 루트 레이아웃에서 import 해 앱이 백그라운드로 깨어날 때도 태스크가 정의되게 한다.
- * 위치는 기기 안에서만 쓰고 서버로 보내지 않는다.
+ * 판단은 courseVisit.ts (순수 함수). 이 파일은 app/index.ts 진입점에서 import 해 앱이 백그라운드로 깨어날 때도 태스크가 정의되게 한다.
+ * 위치는 기기 안에서만 쓰고 서버로 보내지 않는다. iOS만 감시한다 (Android 는 수동 후기, courseWatchSupported).
+ * 12시간 만료 정리는 앱 시작·앞으로 올 때(useCourseWatchHousekeeping)와 지오펜스 이벤트·코스 상세 진입 때 한다. 로그아웃하면 감시를 끝낸다.
  */
+import { useEffect } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Location from 'expo-location';
 import * as Notifications from 'expo-notifications';
 import * as TaskManager from 'expo-task-manager';
-import { Platform } from 'react-native';
+import { AppState, Platform } from 'react-native';
 
 import {
   buildRegions,
   buildWatch,
+  courseWatchSupported,
   decideGeofenceEvent,
   GEOFENCE_TASK,
   isWatchExpired,
   parseWatch,
+  recordGeofenceEvent,
   visitNotificationId,
   WATCH_STORAGE_KEY,
   withoutStop,
@@ -24,6 +28,7 @@ import {
   type WatchStop,
 } from './courseVisit';
 import { ensureNotificationPermission } from './notifications';
+import { supabase } from './supabase';
 
 type GeofenceTaskData = { eventType: Location.GeofencingEventType; region: Location.LocationRegion };
 
@@ -68,13 +73,22 @@ if (Platform.OS !== 'web' && !TaskManager.isTaskDefined(GEOFENCE_TASK)) {
     }
     const kind = data.eventType === Location.GeofencingEventType.Enter ? 'enter' : 'exit';
     const watch = await readWatch();
-    const action = decideGeofenceEvent(watch, { kind, identifier: data.region?.identifier }, new Date());
+    const now = new Date();
+    const event = { kind, identifier: data.region?.identifier } as const;
+    const action = decideGeofenceEvent(watch, event, now);
     console.log(`[course-watch] event=${kind} action=${action.kind}`);
     if (action.kind === 'stop') {
       await cancelVisitNotifications(watch);
       await writeWatch(null);
       await stopGeofencing();
-    } else if (action.kind === 'cancel') {
+      return;
+    }
+    // 칸별 진입 시각·알림 발송 기록 (같은 칸에 알림을 두 번 보내지 않게)
+    if (watch) {
+      const next = recordGeofenceEvent(watch, event, now);
+      if (next !== watch) await writeWatch(next);
+    }
+    if (action.kind === 'cancel') {
       await Notifications.cancelScheduledNotificationAsync(action.id).catch(() => {});
     } else if (action.kind === 'schedule') {
       await Notifications.scheduleNotificationAsync({
@@ -94,7 +108,8 @@ export async function startCourseWatch(
   course: { id: string; title: string; stops: readonly WatchStop[] },
   activatedAt: string,
 ): Promise<WatchStartResult> {
-  if (Platform.OS === 'web') return { ok: false, reason: 'unavailable' };
+  // Android 는 백그라운드 위치 권한을 매니페스트에 넣지 않아 권한 요청이 예외를 던진다 → 묻지 않고 수동 후기
+  if (!courseWatchSupported(Platform.OS)) return { ok: false, reason: 'unavailable' };
   const regions = buildRegions(course.id, course.stops);
   if (regions.length === 0) return { ok: false, reason: 'no_regions' };
   try {
@@ -153,4 +168,25 @@ export async function currentWatchCourseId(now: Date = new Date()): Promise<stri
     return null;
   }
   return watch.courseId;
+}
+
+/** 앱 시작과 앞으로 올 때(active) 12시간이 지난 감시를 정리한다. 루트 레이아웃에서 한 번 부른다 */
+export function useCourseWatchHousekeeping(): void {
+  useEffect(() => {
+    if (Platform.OS === 'web') return;
+    void currentWatchCourseId().catch(() => null);
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void currentWatchCourseId().catch(() => null);
+    });
+    return () => sub.remove();
+  }, []);
+}
+
+// 로그아웃(설정의 로그아웃·토큰 갱신 실패 등 모든 signOut 경로)하면 감시를 끝낸다: 다른 계정의 코스 알림이 남지 않게
+if (Platform.OS !== 'web' && supabase) {
+  supabase.auth.onAuthStateChange((event) => {
+    if (event === 'SIGNED_OUT') {
+      void stopCourseWatch().catch((e) => console.log(`[course-watch] sign-out stop error=${String(e)}`));
+    }
+  });
 }

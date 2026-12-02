@@ -99,3 +99,19 @@ test('canActivate·isActiveNow·formatUntil·describeWatchStart', () => {
   assert.equal(describeWatchStart({ ok: true, regions: 3 }).title, '도착하면 알려 드릴게요');
   assert.equal(describeWatchStart({ ok: false, reason: 'location_denied' }).title, '도착 알림 없이 진행해요');
 });
+
+// ---- 칸별 알림 기록
+import { recordGeofenceEvent } from '../courseVisit.ts';
+
+test('parseWatch·withoutStop: 진입·알림 기록을 보존하고 칸을 빼면 함께 지운다', () => {
+  const w = buildWatch({ id: C, title: '코스', stops: [stop(S1, '국밥'), stop(S2, '카페')] }, T0);
+  const entered = recordGeofenceEvent(w, { kind: 'enter', identifier: regionIdentifier(C, S1) }, new Date('2026-12-02T02:00:00Z'));
+  const left = recordGeofenceEvent(entered, { kind: 'exit', identifier: regionIdentifier(C, S1) }, new Date('2026-12-02T02:30:00Z'));
+  assert.equal(left.notified?.[S1], '2026-12-02T02:20:00.000Z');
+  assert.deepEqual(parseWatch(JSON.stringify(left)), left);
+  assert.equal(withoutStop(left, S1).notified?.[S1], undefined);
+  // 감시 대상이 아닌 이벤트는 같은 객체
+  assert.equal(recordGeofenceEvent(w, { kind: 'enter', identifier: 'garbage' }, new Date()), w);
+  // 손상된 기록은 버린다
+  assert.equal(parseWatch(JSON.stringify({ ...w, notified: { [S1]: 1 } }))?.notified, undefined);
+});

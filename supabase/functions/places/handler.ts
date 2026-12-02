@@ -16,6 +16,7 @@ import {
 } from "../_shared/course.ts";
 import type { CourseCandidate, CourseSlot, LatLng, Transport } from "../_shared/course.ts";
 import { applyTaste, normalizeTaste, withoutAvoided } from "../_shared/courseTaste.ts";
+import { tasteEventRow } from "../_shared/events.ts";
 import type { TasteLimits } from "../_shared/courseTaste.ts";
 import type { MapLinks } from "../_shared/maps.ts";
 import { RPC_TIMEOUT_MS, SAVE_LIMITS } from "../_shared/posts.ts";
@@ -57,6 +58,14 @@ export const DEFAULT_SEARCH_LIMITS: SearchLimits = { perHour: 60, perDay: 300 };
 /** 카운터 키 접두사 (analyze의 ip:·global: 과 겹치지 않게) */
 export const SEARCH_QUOTA_PREFIX = "places-search:user:";
 
+/**
+ * course 전용 사용자 한도 (search·nearby 버킷과 함께 센다). course 1회는 카카오를 최대 5번 부르므로
+ * search와 같은 시간 60회를 그대로 주면 카카오 호출이 시간 300번까지 늘 수 있다. 코스는 하루에 몇 번 짜는 기능이라
+ * 시간 10회·하루 30회로 낮춘다 (사용자당 카카오 최대 하루 150번). 근거: docs/product/course-and-review.md 4-3.
+ */
+export const DEFAULT_COURSE_LIMITS: SearchLimits = { perHour: 10, perDay: 30 };
+export const COURSE_QUOTA_PREFIX = "places-course:user:";
+
 export const QUERY_MAX = 100;
 const LOG_TEXT_MAX = 300;
 
@@ -69,11 +78,13 @@ export interface PlacesDeps {
   kakaoRestApiKey?: string | undefined;
   /** ANTHROPIC_API_KEY. 없으면 course의 취향 문장을 쓰지 않는다 (taste.reason = "off") */
   anthropicApiKey?: string | undefined;
-  /** 취향 문장 한도 (기본 사용자당 하루 10회 + 전체 하루 300회) */
+  /** 취향 문장 한도 (기본 사용자당 하루 10회 + 전체 하루 100회). store가 없으면 취향 문장을 쓰지 않는다 */
   tasteLimits?: TasteLimits;
   /** 검색 호출 한도 저장소 (_shared/store.ts). 없으면 한도 없음 */
   store?: AnalyzeStore | null;
   searchLimits?: SearchLimits;
+  /** course 전용 한도 (기본 시간 10회·하루 30회). search 버킷도 함께 1 쓴다 */
+  courseLimits?: SearchLimits;
   now?: () => Date;
   log?: (line: string) => void;
 }
@@ -362,6 +373,8 @@ async function callPlaceRpc(ctx: SupabaseCtx, fn: "add_place" | "update_place", 
 
 export interface SearchQuotaItem {
   kind: "hour" | "day";
+  /** 어느 한도인지 (안내 문구용). 기본 search */
+  scope?: "search" | "course";
   key: string;
   limit: number;
   ttlSeconds: number;
@@ -369,25 +382,33 @@ export interface SearchQuotaItem {
 }
 
 /** 사용자 검색 카운터 (KST 고정 창, 하루 → 시간 순). 한도 0 이하는 뺀다 */
-export function searchQuotaPlan(userId: string, limits: SearchLimits, now: Date): SearchQuotaItem[] {
+export function searchQuotaPlan(userId: string, limits: SearchLimits, now: Date, prefix = SEARCH_QUOTA_PREFIX, scope: "search" | "course" = "search"): SearchQuotaItem[] {
   const w = kstWindows(now);
-  const subject = `${SEARCH_QUOTA_PREFIX}${userId}`;
+  const subject = `${prefix}${userId}`;
   const plan: SearchQuotaItem[] = [
-    { kind: "day", key: `${subject}:d:${w.dayId}`, limit: limits.perDay, ttlSeconds: 2 * 86400, retryAfterSeconds: w.untilNextDay },
-    { kind: "hour", key: `${subject}:h:${w.hourId}`, limit: limits.perHour, ttlSeconds: 2 * 3600, retryAfterSeconds: w.untilNextHour },
+    { kind: "day", scope, key: `${subject}:d:${w.dayId}`, limit: limits.perDay, ttlSeconds: 2 * 86400, retryAfterSeconds: w.untilNextDay },
+    { kind: "hour", scope, key: `${subject}:h:${w.hourId}`, limit: limits.perHour, ttlSeconds: 2 * 3600, retryAfterSeconds: w.untilNextHour },
   ];
   return plan.filter((p) => p.limit > 0);
 }
 
-export function searchLimitMessage(kind: "hour" | "day", retryAfterSeconds: number): string {
+/** course 카운터: course 전용(하루 → 시간) 다음에 search 공통 버킷(하루 → 시간). 한 번에 모두 쓰거나 하나도 안 쓴다 */
+export function courseQuotaPlan(userId: string, courseLimits: SearchLimits, searchLimits: SearchLimits, now: Date): SearchQuotaItem[] {
+  return [
+    ...searchQuotaPlan(userId, courseLimits, now, COURSE_QUOTA_PREFIX, "course"),
+    ...searchQuotaPlan(userId, searchLimits, now),
+  ];
+}
+
+export function searchLimitMessage(kind: "hour" | "day", retryAfterSeconds: number, scope: "search" | "course" = "search"): string {
+  const what = scope === "course" ? "코스 짜기" : "검색";
   return kind === "hour"
-    ? `검색이 너무 많아요. ${Math.max(1, Math.ceil(retryAfterSeconds / 60))}분 뒤에 다시 시도해 주세요`
-    : "오늘 검색 한도를 다 썼어요. 내일 다시 시도해 주세요";
+    ? `${what}가 너무 많아요. ${Math.max(1, Math.ceil(retryAfterSeconds / 60))}분 뒤에 다시 시도해 주세요`
+    : `오늘 ${what} 한도를 다 썼어요. 내일 다시 시도해 주세요`;
 }
 
 /** 한도 1 사용. 저장소 오류면 허용(fail-open, 로그만) — analyze와 같은 정책 */
-async function consumeSearchQuota(store: AnalyzeStore, userId: string, limits: SearchLimits, now: Date, log: (l: string) => void): Promise<void> {
-  const plan = searchQuotaPlan(userId, limits, now);
+async function consumeSearchQuota(store: AnalyzeStore, plan: SearchQuotaItem[], log: (l: string) => void): Promise<void> {
   if (plan.length === 0) return;
   let hit: number;
   try {
@@ -398,8 +419,8 @@ async function consumeSearchQuota(store: AnalyzeStore, userId: string, limits: S
   }
   const item = hit > 0 ? plan[hit - 1] : undefined;
   if (!item) return;
-  log(`[places] quota=exceeded limit=${item.kind}`);
-  throw new PlacesFailure("RATE_LIMITED", searchLimitMessage(item.kind, item.retryAfterSeconds), undefined, {
+  log(`[places] quota=exceeded scope=${item.scope ?? "search"} limit=${item.kind}`);
+  throw new PlacesFailure("RATE_LIMITED", searchLimitMessage(item.kind, item.retryAfterSeconds, item.scope), undefined, {
     "Retry-After": String(item.retryAfterSeconds),
   });
 }
@@ -408,7 +429,15 @@ async function consumeSearchQuota(store: AnalyzeStore, userId: string, limits: S
 async function consumeUserQuota(deps: PlacesDeps, userId: string, log: (l: string) => void): Promise<void> {
   if (!deps.store) return;
   const now = (deps.now ?? (() => new Date()))();
-  await consumeSearchQuota(deps.store, userId, deps.searchLimits ?? DEFAULT_SEARCH_LIMITS, now, log);
+  await consumeSearchQuota(deps.store, searchQuotaPlan(userId, deps.searchLimits ?? DEFAULT_SEARCH_LIMITS, now), log);
+}
+
+/** course 한도: course 전용 + search 공통 버킷을 함께 1씩 쓴다 */
+async function consumeCourseQuota(deps: PlacesDeps, userId: string, log: (l: string) => void): Promise<void> {
+  if (!deps.store) return;
+  const now = (deps.now ?? (() => new Date()))();
+  const plan = courseQuotaPlan(userId, deps.courseLimits ?? DEFAULT_COURSE_LIMITS, deps.searchLimits ?? DEFAULT_SEARCH_LIMITS, now);
+  await consumeSearchQuota(deps.store, plan, log);
 }
 
 // ---------------------------------------------------------------- 핸들러
@@ -674,7 +703,7 @@ async function fillCandidates(slot: CourseSlot, anchor: LatLng, radiusM: number,
 
 async function course(body: Record<string, unknown>, deps: PlacesDeps, log: (l: string) => void, userId: string, ctx: SupabaseCtx): Promise<Response> {
   const req = parseCourseRequest(body);
-  await consumeUserQuota(deps, userId, log);
+  await consumeCourseQuota(deps, userId, log);
   const rule = TRANSPORT_RULES[req.transport];
 
   // 1. 후보 (본인 장소만, RLS + user_id 조건). 남의 id·없는 id는 조용히 빠진다
@@ -697,9 +726,19 @@ async function course(body: Record<string, unknown>, deps: PlacesDeps, log: (l: 
   const taste: CourseTaste = { applied: false, reason: "none", summary: null };
   if (req.taste) {
     const now = (deps.now ?? (() => new Date()))();
+    const startedMs = Date.now();
     const t = await applyTaste(userId, req.taste, candidates, {
       apiKey: deps.anthropicApiKey, fetch: deps.fetch, store: deps.store, limits: deps.tasteLimits, now,
     });
+    // Claude 토큰을 관리자 비용 화면(analyze_events)에 남긴다. 기록 실패는 로그만 (코스 응답은 막지 않는다)
+    const usage = t.usage;
+    if (usage && deps.store?.insertEvent) {
+      try {
+        await deps.store.insertEvent(tasteEventRow(userId, usage, Date.now() - startedMs));
+      } catch (e) {
+        log(`[places] taste_event=error detail=${JSON.stringify(safeDetail(e))}`);
+      }
+    }
     if (t.applied) {
       pool = withoutAvoided(candidates, t.result.avoid);
       preferred = t.result.preferred;

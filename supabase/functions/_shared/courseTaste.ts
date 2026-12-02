@@ -1,6 +1,7 @@
 // 코스 취향 문장 (2차, 사용자 결정 4 = A): "조용한 곳 위주로" 같은 문장을 Claude Haiku로 후보 장소 선호·제외와 한 줄 소개로 바꾼다.
-// 계약 docs/api-contract.md "코스 만들기 — course action > 취향 문장". 한도: 사용자당 하루 10회 + 전체 하루 300회(KST).
-// 실패·한도 초과·키 없음이면 취향 없이 코스를 짠다 (코스 응답은 항상 200).
+// 계약 docs/api-contract.md "코스 만들기 — course action > 취향 문장". 한도: 사용자당 하루 10회 + 전체 하루 100회(KST).
+// 실패·한도 초과·키 없음·한도 저장소 없음·저장소 오류면 취향 없이 코스를 짠다 (코스 응답은 항상 200).
+// 한도를 셀 수 없을 때 Claude를 부르지 않는다(fail-closed): 취향 문장은 없어도 코스가 나오므로, 비용 상한을 지키는 쪽을 고른다.
 import { CLAUDE_MODEL, parseJsonFromText, readUsage } from "./claude.ts";
 import type { ClaudeUsage } from "./claude.ts";
 import type { CourseCandidate } from "./course.ts";
@@ -19,7 +20,7 @@ export interface TasteLimits {
   perUserDay: number;
   globalDay: number;
 }
-export const DEFAULT_TASTE_LIMITS: TasteLimits = { perUserDay: 10, globalDay: 300 };
+export const DEFAULT_TASTE_LIMITS: TasteLimits = { perUserDay: 10, globalDay: 100 };
 export const TASTE_QUOTA_PREFIX = "course-taste:";
 
 export const TASTE_SYSTEM_PROMPT = `당신은 사용자가 저장한 장소 목록에서 오늘 코스의 취향에 맞는 곳을 고르는 도구입니다.
@@ -110,7 +111,7 @@ export function tasteQuotaPlan(userId: string, limits: TasteLimits, now: Date): 
 
 export type TasteOutcome =
   | { applied: true; result: TasteResult; usage: ClaudeUsage }
-  | { applied: false; reason: "off" | "limit" | "failed"; detail?: string };
+  | { applied: false; reason: "off" | "limit" | "failed"; detail?: string; usage?: ClaudeUsage };
 
 export interface TasteDeps {
   apiKey: string | undefined;
@@ -122,19 +123,16 @@ export interface TasteDeps {
 }
 
 /**
- * 한도를 1 쓰고 Claude를 부른다. 한도 저장소 오류는 허용(fail-open, analyze와 같은 정책).
- * 키가 없으면 off, 한도 초과면 limit, 호출·파싱 실패면 failed (한도는 이미 쓴 것으로 센다).
+ * 한도를 1 쓰고 Claude를 부른다. 한도 저장소가 없거나 오류면 부르지 않는다(fail-closed, analyze와 다른 정책).
+ * 키·저장소가 없으면 off, 한도 초과면 limit, 저장소 오류·호출·파싱 실패면 failed (호출 실패는 한도를 이미 쓴 것으로 센다).
  */
 export async function applyTaste(userId: string, taste: string, candidates: readonly CourseCandidate[], deps: TasteDeps): Promise<TasteOutcome> {
-  if (!deps.apiKey) return { applied: false, reason: "off" };
-  if (deps.store) {
-    const plan = tasteQuotaPlan(userId, deps.limits ?? DEFAULT_TASTE_LIMITS, deps.now);
-    try {
-      if (plan.length > 0 && (await deps.store.consumeQuota(plan)) > 0) return { applied: false, reason: "limit" };
-    } catch (e) {
-      // fail-open
-      void e;
-    }
+  if (!deps.apiKey || !deps.store) return { applied: false, reason: "off" };
+  const plan = tasteQuotaPlan(userId, deps.limits ?? DEFAULT_TASTE_LIMITS, deps.now);
+  try {
+    if (plan.length > 0 && (await deps.store.consumeQuota(plan)) > 0) return { applied: false, reason: "limit" };
+  } catch (e) {
+    return { applied: false, reason: "failed", detail: `취향 한도 저장소 오류 (Claude 호출 안 함): ${safeDetail(e, [deps.apiKey])}` };
   }
   const secrets = [deps.apiKey];
   const { body, ids } = buildTasteRequest(taste, candidates);
@@ -166,7 +164,7 @@ export async function applyTaste(userId: string, taste: string, candidates: read
   try {
     parsed = parseJsonFromText(text);
   } catch (e) {
-    return { applied: false, reason: "failed", detail: `취향 응답에서 JSON을 찾지 못함: ${safeDetail(e, secrets)}` };
+    return { applied: false, reason: "failed", detail: `취향 응답에서 JSON을 찾지 못함: ${safeDetail(e, secrets)}`, usage };
   }
   return { applied: true, result: parseTasteResult(parsed, ids), usage };
 }

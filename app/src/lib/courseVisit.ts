@@ -27,6 +27,19 @@ export interface CourseWatch {
   activatedAt: string;
   /** 후기를 아직 안 쓴 칸: 칸 id → 장소 이름 */
   stops: Record<string, string>;
+  /** 지금 영역 안에 있는 칸: 칸 id → 들어간 시각(ISO). 나가면 지운다 */
+  entered?: Record<string, string>;
+  /** 도착 알림이 이미 나간 칸: 칸 id → 알림 시각(ISO). 같은 칸에는 다시 알리지 않는다 */
+  notified?: Record<string, string>;
+}
+
+/**
+ * 도착 감시를 지원하는 OS. iOS만 지원한다.
+ * Android는 app.json 의 isAndroidBackgroundLocationEnabled = false 라 ACCESS_BACKGROUND_LOCATION 이 매니페스트에 없어
+ * requestBackgroundPermissionsAsync 가 예외를 던진다. Android 는 권한을 묻지 않고 수동 후기로 진행한다.
+ */
+export function courseWatchSupported(os: string): boolean {
+  return os === 'ios';
 }
 
 export interface WatchStop {
@@ -79,12 +92,23 @@ export function buildWatch(course: { id: string; title: string; stops: readonly 
   return { courseId: course.id, courseTitle: course.title, activatedAt, stops };
 }
 
+const isRecord = (v: unknown): v is Record<string, string> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v) && Object.values(v).every((x) => typeof x === 'string');
+
 export function parseWatch(raw: string | null | undefined): CourseWatch | null {
   if (!raw) return null;
   try {
     const v = JSON.parse(raw) as Partial<CourseWatch>;
     if (typeof v.courseId !== 'string' || typeof v.activatedAt !== 'string' || !v.stops || typeof v.stops !== 'object') return null;
-    return { courseId: v.courseId, courseTitle: typeof v.courseTitle === 'string' ? v.courseTitle : '', activatedAt: v.activatedAt, stops: v.stops };
+    const watch: CourseWatch = {
+      courseId: v.courseId,
+      courseTitle: typeof v.courseTitle === 'string' ? v.courseTitle : '',
+      activatedAt: v.activatedAt,
+      stops: v.stops,
+    };
+    if (isRecord(v.entered)) watch.entered = v.entered;
+    if (isRecord(v.notified)) watch.notified = v.notified;
+    return watch;
   } catch {
     return null;
   }
@@ -139,11 +163,20 @@ export type GeofenceAction =
   | { kind: 'cancel'; id: string }
   | { kind: 'ignore' };
 
+/** 들어간 뒤 20분이 지났는지 (= 예약한 알림이 이미 나갔는지) */
+function dwellDone(enteredAt: string | undefined, now: Date): boolean {
+  if (!enteredAt) return false;
+  const t = new Date(enteredAt).getTime();
+  return Number.isFinite(t) && now.getTime() - t >= DWELL_SECONDS * 1000;
+}
+
 /**
  * 지오펜스 이벤트 → 할 일.
  * - 감시 상태가 없거나 12시간이 지났으면 감시를 끝낸다
  * - 다른 코스·후기를 이미 쓴 칸이면 무시
  * - 들어가면 20분 뒤 알림 예약, 나가면 예약 취소 (20분 안에 나가면 알림이 오지 않는다)
+ * - 알림이 이미 나간 칸(notified)이나, 이미 들어가 있어 예약이 걸려 있는 칸(entered)에 다시 들어오면 무시 (칸마다 알림 한 번)
+ * 이벤트를 처리한 뒤 recordGeofenceEvent 로 상태를 갱신해 저장한다.
  */
 export function decideGeofenceEvent(watch: CourseWatch | null, event: { kind: GeofenceEventKind; identifier: unknown }, now: Date): GeofenceAction {
   if (!watch || isWatchExpired(watch.activatedAt, now)) return { kind: 'stop' };
@@ -151,14 +184,45 @@ export function decideGeofenceEvent(watch: CourseWatch | null, event: { kind: Ge
   if (!region || region.courseId !== watch.courseId || !(region.stopId in watch.stops)) return { kind: 'ignore' };
   const id = visitNotificationId(region.stopId);
   if (event.kind === 'exit') return { kind: 'cancel', id };
+  if (watch.notified?.[region.stopId] || watch.entered?.[region.stopId]) return { kind: 'ignore' };
   return { kind: 'schedule', id, seconds: DWELL_SECONDS, content: visitNotificationContent(watch, region.stopId) };
+}
+
+/**
+ * 지오펜스 이벤트 뒤의 감시 상태 (순수 함수, 입력은 바꾸지 않는다). 감시 대상이 아닌 이벤트면 같은 객체를 돌려준다.
+ * - 들어가면 entered 에 시각을 남긴다 (이미 있으면 처음 시각 유지)
+ * - 나가면 entered 를 지우고, 20분 넘게 머물렀으면(알림이 나갔으면) notified 에 남긴다
+ * - 이탈 이벤트를 놓친 채 다시 들어와도 처음 들어간 뒤 20분이 지났으면 알림이 나간 것으로 본다
+ */
+export function recordGeofenceEvent(watch: CourseWatch, event: { kind: GeofenceEventKind; identifier: unknown }, now: Date): CourseWatch {
+  const region = parseRegionIdentifier(event.identifier);
+  if (!region || region.courseId !== watch.courseId || !(region.stopId in watch.stops)) return watch;
+  const stopId = region.stopId;
+  const entered = { ...(watch.entered ?? {}) };
+  const notified = { ...(watch.notified ?? {}) };
+  const prev = entered[stopId];
+  if (dwellDone(prev, now) && !notified[stopId]) {
+    notified[stopId] = new Date(new Date(prev as string).getTime() + DWELL_SECONDS * 1000).toISOString();
+  }
+  if (event.kind === 'exit' || notified[stopId]) delete entered[stopId];
+  else if (!prev) entered[stopId] = now.toISOString();
+  return { ...watch, entered, notified };
 }
 
 /** 후기를 쓴 칸을 감시에서 뺀 새 상태 */
 export function withoutStop(watch: CourseWatch, stopId: string): CourseWatch {
   const stops = { ...watch.stops };
   delete stops[stopId];
-  return { ...watch, stops };
+  const next: CourseWatch = { ...watch, stops };
+  if (watch.entered) {
+    next.entered = { ...watch.entered };
+    delete next.entered[stopId];
+  }
+  if (watch.notified) {
+    next.notified = { ...watch.notified };
+    delete next.notified[stopId];
+  }
+  return next;
 }
 
 /** "오늘 이 코스로 가요"를 보여도 되는지: 다녀온 코스가 아니고 날짜가 오늘이거나 비어 있음 */
@@ -182,18 +246,24 @@ export type WatchStartResult =
   | { ok: true; regions: number }
   | { ok: false; reason: 'location_denied' | 'unavailable' | 'no_regions' | 'error'; message?: string };
 
-export function describeWatchStart(r: WatchStartResult): { title: string; message: string } {
+/** 감시 시작 결과 안내. openSettings = 위치 권한을 바꾸러 설정 앱을 여는 버튼을 보여 줄지 */
+export function describeWatchStart(r: WatchStartResult): { title: string; message: string; openSettings?: boolean } {
   if (r.ok) {
     return { title: '도착하면 알려 드릴게요', message: `코스 장소 ${r.regions}곳 근처에 20분 넘게 머물면 후기 알림을 보내요.` };
   }
   switch (r.reason) {
     case 'location_denied':
-      return { title: '도착 알림 없이 진행해요', message: '위치 권한을 "항상 허용"으로 바꾸면 도착 알림을 받을 수 있어요. 후기는 코스 화면에서 직접 쓸 수 있어요.' };
+      return {
+        title: '도착 알림 없이 진행해요',
+        message: '설정 앱에서 위치 권한을 "항상"으로 바꾸면 도착 알림을 받을 수 있어요. 후기는 코스 화면에서 직접 쓸 수 있어요.',
+        openSettings: true,
+      };
     case 'no_regions':
       return { title: '모든 장소에 후기를 남겼어요', message: '알림을 보낼 장소가 남아 있지 않아요.' };
     case 'unavailable':
       return { title: '이 기기에서는 도착 알림을 쓸 수 없어요', message: '후기는 코스 화면에서 직접 쓸 수 있어요.' };
     default:
-      return { title: '도착 알림을 켜지 못했어요', message: r.message ?? '잠시 후 다시 시도해 주세요.' };
+      // 네이티브 오류 원문(영어)은 로그에만 남기고 화면에는 고정 문구를 쓴다
+      return { title: '도착 알림을 켜지 못했어요', message: '코스는 그대로 진행돼요. 후기는 코스 화면에서 직접 쓸 수 있어요.' };
   }
 }

@@ -10,6 +10,8 @@ import { useSession } from '@/lib/auth';
 import { classifyCourseError, describeCourseError, ratingStars, TRANSPORT_LABEL } from '@/lib/course';
 import { formatDistance } from '@/lib/nearby';
 import {
+  BLOCK_COURSE_AUTHOR_RPC,
+  CLEAR_COURSE_AUTHOR_BLOCKS_RPC,
   COPY_PUBLIC_COURSE_RPC,
   isPlanRequired,
   lockMessage,
@@ -31,6 +33,7 @@ import { useTheme, useThemedStyles } from '@/theme/useTheme';
  * 다른 사람 코스 (/course/explore, 3차): 동네 → 공개 코스 목록(익명 닉네임·별점·공개한 후기 글).
  * 무료는 동네마다 최신 3개와 잠금 안내, 프리미엄(my_plan)은 전체와 "내 코스로 가져오기". 결제는 없다.
  * 데이터는 security definer RPC(public_course_regions·public_courses)로만 읽는다.
+ * 신고 외에 "이 작성자 숨기기"(rpc/block_course_author)로 그 작성자의 코스를 내 화면에서 뺄 수 있고, 숨긴 작성자는 한 번에 다시 보이게 한다.
  */
 export default function ExploreCoursesScreen() {
   const session = useSession();
@@ -108,11 +111,48 @@ export default function ExploreCoursesScreen() {
             Alert.alert(d.title, d.message);
             return;
           }
-          Alert.alert('신고했어요', '확인 뒤 필요하면 숨길게요.');
+          Alert.alert('신고했어요', '관리자가 확인한 뒤 필요하면 숨겨요. 이 작성자의 코스를 바로 안 보려면 "이 작성자 숨기기"를 누르세요.');
         },
       })),
       { text: '취소', style: 'cancel' as const },
     ]);
+  };
+
+  const reload = async () => {
+    setOpen(null);
+    await loadRegions();
+    if (region) await loadPage(region);
+  };
+
+  const blockAuthor = (course: PublicCourse) => {
+    Alert.alert(`${course.nickname}님의 코스를 숨길까요?`, '이 작성자가 공개한 코스가 내 화면에 보이지 않아요. 다른 사람 코스 화면 아래에서 다시 보이게 할 수 있어요.', [
+      { text: '취소', style: 'cancel' },
+      {
+        text: '숨기기',
+        style: 'destructive',
+        onPress: async () => {
+          if (!supabase) return;
+          const { error: e } = await supabase.rpc(BLOCK_COURSE_AUTHOR_RPC, { p_course_id: course.id });
+          if (e) {
+            const d = describeCourseError(classifyCourseError(e));
+            Alert.alert(d.title, d.message);
+            return;
+          }
+          await reload();
+        },
+      },
+    ]);
+  };
+
+  const clearBlocks = async () => {
+    if (!supabase) return;
+    const { error: e } = await supabase.rpc(CLEAR_COURSE_AUTHOR_BLOCKS_RPC);
+    if (e) {
+      const d = describeCourseError(classifyCourseError(e));
+      Alert.alert(d.title, d.message);
+      return;
+    }
+    await reload();
   };
 
   if (!session) {
@@ -201,6 +241,17 @@ export default function ExploreCoursesScreen() {
                     </Pressable>
                   </View>
                 )}
+                {c.mine ? null : (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`작성자 ${c.nickname} 숨기기`}
+                    accessibilityHint="이 작성자가 공개한 코스를 내 화면에서 모두 숨겨요"
+                    onPress={() => blockAuthor(c)}
+                    style={styles.blockButton}
+                  >
+                    <Text style={styles.blockText}>이 작성자 숨기기</Text>
+                  </Pressable>
+                )}
               </View>
             ) : null}
           </View>
@@ -208,6 +259,12 @@ export default function ExploreCoursesScreen() {
       })}
 
       {lock ? <Message title={lock.title} body={lock.message} /> : null}
+      {/* 숨긴 작성자 다시 보기. 공개 코스가 하나도 안 보이면(모두 숨겼을 수도 있으므로) 개수 없이 보여 준다 */}
+      {(page && page.blockedAuthors > 0) || regions?.length === 0 ? (
+        <Pressable accessibilityRole="button" onPress={() => void clearBlocks()} style={styles.blockButton}>
+          <Text style={styles.link}>{page && page.blockedAuthors > 0 ? `숨긴 작성자 ${page.blockedAuthors}명 다시 보기` : '숨긴 작성자 다시 보기'}</Text>
+        </Pressable>
+      ) : null}
     </ScrollView>
   );
 }
@@ -237,4 +294,7 @@ const makeStyles = (c: Colors) =>
     actions: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
     reportButton: { paddingVertical: spacing.md, paddingHorizontal: spacing.lg },
     reportText: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.danger },
+    blockButton: { alignSelf: 'center', paddingVertical: spacing.sm, paddingHorizontal: spacing.lg },
+    blockText: { fontSize: fontSize.caption, fontWeight: fontWeight.semibold, color: c.textSecondary },
+    link: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.accentText },
   });

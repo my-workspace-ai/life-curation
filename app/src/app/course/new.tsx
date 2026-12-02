@@ -22,6 +22,7 @@ import {
   tasteNotice,
   TRANSPORT_LABEL,
   TRANSPORTS,
+  uncategorizedNotice,
   type CoursePlan,
   type CourseSlot,
   type Transport,
@@ -273,6 +274,9 @@ function CourseForm({ posts }: { posts: SavedPost[] }) {
           {plan.stops.map((s, i) => (
             <CourseStopRow key={`${s.slot}-${s.place_name}`} stop={s} index={i + 1} />
           ))}
+          {uncategorizedNotice(current?.places ?? [], placeIds) ? (
+            <Text style={styles.hint}>{uncategorizedNotice(current?.places ?? [], placeIds)}</Text>
+          ) : null}
           {plan.missing.length > 0 ? (
             <Text style={styles.hint}>
               {`${plan.missing.map((s) => SLOT_LABEL[s]).join('·')} 칸은 근처에서 찾지 못해 비워 뒀어요.`}

@@ -219,15 +219,16 @@
 - 저장 장소 배치: 칸마다 그 종류의 후보 또는 빈 칸으로 모든 조합을 따져 ① 이동수단 구간 상한(직선 거리, 걷기 1.5km·대중교통 5km·자동차 15km)을 넘는 구간 수가 적은 순 ② 채운 칸이 많은 순 ③ 총 거리가 짧은 순으로 고른다. 한 장소는 한 칸에만 놓는다.
 - 빈 칸 채우기: 카카오 카테고리 검색(`FD6` 식사, `AT4` 뒤 결과가 없으면 `CT1` 볼거리, `CE7` 카페)을 빈 칸마다 호출한다. 기준점은 앞 칸 저장 장소, 없으면 뒤 칸, 둘 다 없으면 후보 좌표 평균이다. 반경은 걷기 800m·대중교통 2km·자동차 5km. 결과 중 이름이 후보 장소·코스의 다른 칸과 같은 곳은 빼고, 앞 칸과 뒤 칸까지 거리 합이 가장 짧은 곳을 고른다. 카카오 실패·결과 없음·`KAKAO_REST_API_KEY` 없음이면 그 칸은 `missing`에 넣고 200으로 응답한다.
 - `CourseStop` = `{ "slot", "source" ("saved" | "suggested"), "place_id" (saved면 places.id, 아니면 null), "place_name", "address", "category", "lat", "lng", "naver_map_url", "kakao_map_url", "leg_distance_m" (바로 앞 칸에서 직선 거리 m 정수, 첫 칸 null) }`. `total_distance_m`은 `leg_distance_m` 합.
-- 호출 한도는 `search`·`nearby`와 같은 사용자당 시간 60회·하루 300회를 함께 쓴다(`course` 1회 = 1회). 카카오 호출은 칸마다 3초, 최대 5번(볼거리 칸은 2번까지).
-- 취향 문장(2차, 선택): 요청에 `"taste": "조용한 곳 위주로"`(공백 정리 후 1~100자, 빈 문자열·null은 없음으로 본다, 넘으면 400)를 넣으면 Claude Haiku(`claude-haiku-5-5`, thinking 끔, 8초)에 후보 이름·카테고리만 짧은 id(`c1`…)로 보내 `preferred`·`avoid`·한 줄 `summary`(60자)를 받는다. `avoid` 후보는 빼고(다 빠지면 그대로), 배치 기준 ②(채운 칸 수) 다음에 ③ 선호 장소 수가 많은 조합을 고른다. 한도는 사용자당 하루 10회 + 전체 하루 300회(KST, 저장소 키 `course-taste:`, 저장소 오류면 허용). 응답 `course.taste` = `{ "applied": boolean, "reason": null | "none" | "off" | "limit" | "failed", "summary": string | null }`. 한도 초과·키 없음·호출 실패여도 취향 없이 200이다. 앱은 취향 문장이 있을 때 시간 상한을 25초로 늘린다.
+- 호출 한도(2026-12-02 변경): `course` 전용 사용자당 시간 10회·하루 30회(KST, 저장소 키 `places-course:user:`)와 `search`·`nearby` 공통 버킷(시간 60회·하루 300회)을 한 번에 1씩 함께 쓴다(둘 중 하나라도 넘으면 아무것도 세지 않고 429 `RATE_LIMITED` + `Retry-After`, message는 "코스 짜기가 너무 많아요…" 또는 "오늘 코스 짜기 한도를 다 썼어요…"). 카카오 호출은 칸마다 3초, 최대 5번(볼거리 칸은 2번까지)이라 사용자당 카카오 호출은 하루 최대 150번이다. 한도 저장소 오류는 허용(fail-open, `search`와 같음).
+- 취향 문장(2차, 선택): 요청에 `"taste": "조용한 곳 위주로"`(공백 정리 후 1~100자, 빈 문자열·null은 없음으로 본다, 넘으면 400)를 넣으면 Claude Haiku(`claude-haiku-5-5`, thinking 끔, 8초)에 후보 이름·카테고리만 짧은 id(`c1`…)로 보내 `preferred`·`avoid`·한 줄 `summary`(60자)를 받는다. `avoid` 후보는 빼고(다 빠지면 그대로), 배치 기준 ②(채운 칸 수) 다음에 ③ 선호 장소 수가 많은 조합을 고른다. 한도는 사용자당 하루 10회 + 전체 하루 100회(KST, 저장소 키 `course-taste:`). 한도를 셀 수 없으면 Claude를 부르지 않는다(fail-closed): 한도 저장소가 없으면 `reason: "off"`, 저장소 오류면 `"failed"`. Claude를 부른 뒤에는 토큰을 `analyze_events`에 한 행(`outcome = 'course_taste'`, `platform` null, `cache` `off`)으로 남겨 관리자 비용 화면에 더한다(관리자 요청·실패 수에서는 뺀다). 응답 `course.taste` = `{ "applied": boolean, "reason": null | "none" | "off" | "limit" | "failed", "summary": string | null }`. 한도 초과·키 없음·호출 실패여도 취향 없이 200이다. 앱은 취향 문장이 있을 때 시간 상한을 25초로 늘린다.
 
 ### 코스 저장·후기 (2026-12-02 추가, 마이그레이션 `20261202130000_courses.sql`)
 - 테이블 `courses`(제목·동네·날짜·이동수단·인원·상태 `planned|active|done`·`is_public`·총 거리), `course_stops`(칸 순서·slot·source·`place_id` (places on delete set null)·이름·주소·카테고리·좌표·지도 링크·구간 거리), `reviews`(칸당 1개: `rating` 1~5, `body` null 또는 1~500자, `visited_at`). RLS 본인 행만. `authenticated` 권한은 `courses`·`reviews` select·delete, `course_stops` select. 코스를 지우면 칸·후기가 cascade로 지워진다.
 - 앱은 함수를 거치지 않고 supabase-js로 RPC를 부른다(모두 security definer, `set search_path = ''`, `authenticated`만 실행).
   - `rpc/save_course(p_title text, p_region_label text, p_course_date date, p_transport text, p_party_size smallint, p_stops jsonb) → uuid`: `p_stops`는 `CourseStop` 배열(1~4개, 코스 순서, slot 중복 불가). 제목 1~60자, 동네 60자 이하, 인원 1~20. `place_id`가 본인 장소가 아니면 null로 저장한다. 사용자당 코스 200개를 넘으면 `LIMIT_EXCEEDED`(errcode `22023`), 형식 오류는 `BAD_REQUEST`(22023), 길이·지도 URL 접두사·좌표 범위는 테이블 check 제약(23514)이 막는다.
   - `rpc/set_course_status(p_course_id uuid, p_status text) → courses`: `planned` ↔ `done`만 (`active`는 2차 방문 감지에서 연다). 없거나 남의 것이면 `NOT_FOUND`(P0002).
-  - `rpc/save_stop_review(p_stop_id uuid, p_rating smallint, p_body text) → reviews`: 칸 후기 저장·수정(있으면 덮어씀). 글은 앞뒤 공백을 지우고 비면 null, 500자 초과는 `BAD_REQUEST`. 칸이 저장 장소를 가리키면 그 장소의 `visited_at`이 비어 있을 때 `now()`로 채운다(`visit_note`는 그대로).
+  - `rpc/save_stop_review(p_stop_id uuid, p_rating smallint, p_body text) → reviews`: 칸 후기 저장·수정(있으면 덮어씀). 글은 앞뒤 공백을 지우고 비면 null, 500자 초과는 `BAD_REQUEST`. 칸이 저장 장소를 가리키면 그 장소의 `visited_at`이 비어 있을 때 `now()`로 채운다(`visit_note`는 그대로). 글이 바뀌면 `body_public`을 `false`로 되돌린다(20261202170000, 별점만 바꾸면 그대로).
+  - `save_course` 입력 검증 보강(20261202170000): 제목·동네·장소 이름·주소·카테고리는 후기 글과 같은 공백 집합(공백·탭·줄바꿈·CR·VT·FF·NBSP·전각 공백·BOM)으로 앞뒤를 지우고, 제어문자(U+0001~U+001F, U+007F)가 있거나 위도 -90~90·경도 -180~180·`leg_distance_m` 0~1,000,000을 벗어나거나 이름 1~200자·주소 300자·카테고리 50자·지도 URL 접두사·2048자를 어기면 `BAD_REQUEST`(22023). 예전처럼 check 제약(23514)까지 가지 않는다.
 - 조회: `courses` select + `course_stops(..., reviews(...))` 중첩 select. 삭제: `courses`·`reviews` 행 직접 삭제.
 
 ### 코스 활성화 (2차, 마이그레이션 `20261202140000_course_activation.sql`)
@@ -246,6 +247,21 @@
   - `copy_public_course(p_course_id uuid) → uuid`: 프리미엄만(무료는 22023 `PLAN_REQUIRED`). 장소 이름·좌표·지도 링크만 복사하고 `place_id`·후기는 가져오지 않는다(`source = 'suggested'`). 코스 200개 상한(`LIMIT_EXCEEDED`).
   - `report_course(p_course_id uuid, p_reason text) → boolean`: 본인 코스·숨긴 코스는 `NOT_FOUND`. 서로 다른 3명이 신고하면 `hidden_at = now()`.
 - 원본 테이블 RLS는 그대로 본인 행만이다.
+
+### 공개 코스 관리 (App Store 1.2 UGC, 마이그레이션 `20261202170000_course_moderation.sql`)
+- 이 작성자 숨기기: 테이블 `course_author_blocks(user_id, blocked_user_id)`(RLS, 정책 없음, `anon`·`authenticated` 권한 없음, service_role만). 앱에는 작성자 id를 주지 않으므로 코스 id로 요청한다.
+  - `rpc/block_course_author(p_course_id uuid) → boolean`: 공개 중인 코스의 작성자를 숨긴다. 본인 코스·없는 코스·비공개 코스는 `NOT_FOUND`(P0002), 500명 넘게 숨기면 `LIMIT_EXCEEDED`(22023).
+  - `rpc/clear_course_author_blocks() → integer`: 숨긴 작성자를 모두 다시 보이게 한다(반환 = 해제 수).
+  - `public_course_regions()`·`public_courses()`는 숨긴 작성자의 코스를 빼고 센다. `public_courses` 응답에 `blocked_authors`(내가 숨긴 작성자 수)를 더한다.
+- 이용 규칙 동의: `user_profiles.course_terms_accepted_at`.
+  - `rpc/accept_course_terms() → timestamptz`: 처음 동의한 시각을 남긴다(다시 불러도 처음 시각 유지). `rpc/course_terms_accepted_at() → timestamptz | null`.
+  - `set_course_public(p_course_id, true)`는 동의가 없으면 `TERMS_REQUIRED`(22023). 공개 해제(`false`)는 동의와 관계없다.
+  - 앱은 공개를 켤 때 노출 항목(코스 이름·동네·이동수단·총 거리·공개 시각, 장소 이름·주소·좌표·카테고리·별점)을 안내하고, 칸의 저장 장소 중 `places.origin = 'user'`(직접 추가하거나 고친 장소)가 있으면 이름을 들어 경고한다. 동의 전이면 이용 규칙(불쾌한 내용·광고·남의 개인정보 금지, 위반 시 숨기거나 삭제)을 함께 보이고 확인을 누르면 `accept_course_terms` → `set_course_public` 순서로 부른다.
+- 신고 관리(최고 관리자만, 함수가 `is_super_admin()`을 검사, 아니면 42501):
+  - `rpc/admin_list_course_reports(p_limit int default 100) → table(course_id, title, region, nickname, is_public, hidden_at, moderated_at, report_count, open_report_count, reasons text[], last_reported_at)`: 신고가 1건 이상인 코스, 숨김 먼저·최근 신고 순, 최대 200. 작성자는 익명 닉네임만.
+  - `rpc/admin_set_course_hidden(p_course_id uuid, p_hidden boolean) → table(course_id, hidden_at)`: 숨기기·복구. 어느 쪽이든 `courses.moderated_at = now()`. 없는 코스는 `NOT_FOUND`.
+  - `report_course`는 `moderated_at` 뒤에 들어온 신고만 자동 숨김(서로 다른 3명)에 센다. 처리 뒤 같은 사람이 다시 신고하면 새 신고로 센다.
+- 관리자 사용량 함수(`admin_overview`·`admin_daily_usage`·`admin_month_usage`)는 `outcome = 'course_taste'` 행을 요청·새 분석·실패 수에서 빼고 토큰 합계에는 넣는다.
 
 ### DB (마이그레이션 `20261202110000_place_editing.sql`)
 - `places`에 `origin text not null default 'ai' check (origin in ('ai', 'user'))`, `updated_at timestamptz not null default now()` 추가. 함수로 추가·수정한 장소는 `origin = 'user'`.

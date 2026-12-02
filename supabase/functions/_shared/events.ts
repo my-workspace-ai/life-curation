@@ -5,7 +5,8 @@ import type { ErrorCode, Platform } from "./types.ts";
 import { safeDetail } from "./types.ts";
 
 export type EventCache = "hit" | "miss" | "off" | "saved";
-export type EventOutcome = "ok" | ErrorCode;
+/** course_taste = places 함수 course action의 취향 문장 Claude 호출 (analyze 요청 수·실패 수에는 넣지 않고 비용만 센다) */
+export type EventOutcome = "ok" | ErrorCode | "course_taste";
 
 /** analyze_events 한 행 (DB 컬럼 이름 그대로) */
 export interface AnalyzeEventRow {
@@ -75,4 +76,20 @@ export function recordEvent(
   background(
     insert(row).catch((e: unknown) => log(`[analyze] event=error detail=${JSON.stringify(safeDetail(e))}`)),
   );
+}
+
+/** 코스 취향 문장 Claude 사용량 한 행 (platform 없음, cache off, outcome course_taste) */
+export function tasteEventRow(userId: string, usage: { inputTokens: number; outputTokens: number }, durationMs: number): AnalyzeEventRow {
+  return {
+    user_id: userId,
+    platform: null,
+    cache: "off",
+    outcome: "course_taste",
+    places_count: null,
+    claude_input_tokens: Math.max(0, Math.round(usage.inputTokens)),
+    claude_output_tokens: Math.max(0, Math.round(usage.outputTokens)),
+    hikerapi_calls: 0,
+    youtube_units: 0,
+    duration_ms: Math.max(0, Math.round(durationMs)),
+  };
 }

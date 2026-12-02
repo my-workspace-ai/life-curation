@@ -11,11 +11,13 @@ import {
   adminErrorMessage,
   roleChangeErrorMessage,
   toAdminUsers,
+  toCourseReports,
   toDailyUsage,
   toMonthUsage,
   toOverview,
   type AdminOverview,
   type AdminUser,
+  type CourseReport,
   type DailyUsage,
 } from './adminData';
 import { supabase } from './supabase';
@@ -88,4 +90,26 @@ export async function loadAdminDashboard(): Promise<AdminLoadResult> {
       month: toMonthUsage(month.data),
     },
   };
+}
+
+/** 신고 받은 공개 코스 (따로 불러 마이그레이션 전 서버여도 다른 탭은 그대로 보이게 한다) */
+export async function loadCourseReports(): Promise<{ ok: true; reports: CourseReport[] } | { ok: false; message: string }> {
+  if (!supabase) return { ok: false, message: '앱 설정(Supabase 주소·키)이 비어 있어요.' };
+  const { data, error } = await supabase.rpc('admin_list_course_reports', { p_limit: 100 });
+  if (error) {
+    console.log(`[admin] reports error code=${error.code} message=${error.message}`);
+    return { ok: false, message: adminErrorMessage(error) };
+  }
+  return { ok: true, reports: toCourseReports(data) };
+}
+
+/** 공개 코스 숨기기(true)·복구(false). 처리한 뒤 들어온 신고만 다시 자동 숨김에 센다 */
+export async function setCourseHidden(courseId: string, hidden: boolean): Promise<{ ok: true } | { ok: false; message: string }> {
+  if (!supabase) return { ok: false, message: '앱 설정(Supabase 주소·키)이 비어 있어요.' };
+  const { error } = await supabase.rpc('admin_set_course_hidden', { p_course_id: courseId, p_hidden: hidden });
+  if (error) {
+    console.log(`[admin] set hidden error code=${error.code} message=${error.message}`);
+    return { ok: false, message: error.code === 'P0002' ? '코스를 찾지 못했어요. 이미 지워졌을 수 있어요.' : adminErrorMessage(error) };
+  }
+  return { ok: true };
 }
