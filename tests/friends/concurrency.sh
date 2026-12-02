@@ -83,7 +83,8 @@ for round in 1 2 3; do
   for n in 70 71 72 73 74 74 73 72 71 70; do q "$(login $n) select public.friend_saved_overlaps(null)::text" >"$tmp/o$RANDOM$n" & done; wait
 done
 if grep -q 'ERROR\|deadlock' "$tmp"/*; then echo "저장 비교 오류"; cat "$tmp"/* | grep ERROR | head; exit 1; fi
-over=$(q "select count(*) from (select u.id, count(distinct case when p.user_a = u.id then r.place_a else r.place_b end) n from auth.users u join public.friend_pairs p on u.id in (p.user_a, p.user_b) join public.friend_reveals r on r.pair_id = p.id and r.kind = 'save' group by u.id) x where n > 3")
+# 하루 상한은 저장한 쪽만 센다 (받는 쪽 수가 응답에 드러나지 않게 바꿨다)
+over=$(q "select count(*) from (select r.saver, count(distinct r.saver_place) n from public.friend_reveals r where r.kind = 'save' group by r.saver) x where n > 3")
 made=$(q "select count(*) from public.friend_reveals where kind = 'save'")
 [ "$over" = 0 ] && [ "$made" -gt 0 ] || { echo "하루 상한 초과 회원 $over, 열린 수 $made"; exit 1; }
 echo "ok 동시 저장 비교 (열린 기록 $made, 상한 초과 0)"
@@ -94,10 +95,12 @@ update public.friend_matches set shared_at = public.friend_evening_at(public.fri
 X3
 for n in 70 71 72 73 74; do q "$(login $n) select public.friend_register_push('ExponentPushToken[device${n}xxxxxxxx]', encode(sha256('$n'::bytea), 'hex'))" >/dev/null; done
 for k in 1 2 3 4; do
-  q "select public.friend_alert_prepare()" >"$tmp/p$k" &
+  q "do \$\$ declare u uuid; begin loop u := public.friend_alert_prepare(); exit when u is null; perform public.friend_alert_compare(u); end loop; end \$\$" >"$tmp/p$k" &
   q "select public.friend_alert_claim(100)::text" >"$tmp/k$k" &
   q "$(login $((70 + k))) select public.friend_saved_overlaps(null)::text" >"$tmp/l$k" &
 done; wait
+# 비교가 모두 끝난 뒤의 동시 발송
+for k in 5 6 7 8; do q "select public.friend_alert_claim(100)::text" >"$tmp/k$k" & done; wait
 if grep -q 'ERROR\|deadlock' "$tmp"/p* "$tmp"/k* "$tmp"/l*; then echo "발송 동시 실행 오류"; cat "$tmp"/[pkl]* | grep ERROR | head; exit 1; fi
 sent=$(cat "$tmp"/k* | grep -o 'ExponentPushToken\[[a-z0-9]*\]' | sort | uniq -c | awk '$1 > 1' | wc -l | tr -d ' ')
 total=$(cat "$tmp"/k* | grep -o 'ExponentPushToken' | wc -l | tr -d ' ')
@@ -120,6 +123,72 @@ case "$out" in *ERROR*|*WARNING*) echo "저장 비교 시간 초과: $out"; exit
 [ "$(q "select sum(compared) from public.friend_save_usage where user_id = t.uid(80)")" = 100 ] || { echo "비교 수가 다름"; exit 1; }
 echo "ok 저장 비교 친구 10명 × 1,000곳 $(python3 -c "print(round($t1 - $t0, 1))")초"
 rm -r "$tmp"
-# 10. 오류를 삼키는 함수 안에서도 교착·시간 초과·중복 키가 없었다 (서버 로그로 확인)
-if docker logs "$cid" 2>&1 | grep -E 'deadlock detected|friend_compare_saves:|friend_alert_prepare:'; then echo "삼킨 오류가 있음"; exit 1; fi
+# 10. 느린 비교 공격: 친구 10명이 같은 곳에 이름이 긴 1,000곳씩. 저장한 회원이 반복해서 비교해도 친구의 숨기기·끊기·차단이 막히지 않고, 다른 회원의 저녁 알림이 빠지지 않는다
+tmp=$(mktemp -d)
+sql >/dev/null <<'X5'
+delete from auth.users;
+create or replace function public.friend_now() returns timestamptz language sql stable set search_path = '' as $f$ select coalesce(nullif(current_setting('t.now', true), '')::timestamptz, now()) $f$;
+insert into auth.users (id, created_at) select t.uid(n), now() from generate_series(100, 132) n;
+insert into public.friend_profiles (user_id, nickname) select t.uid(n), '가' from generate_series(100, 132) n;
+create function t.heap(n integer, cnt integer, nm text, age interval) returns void language sql as $f$
+  insert into public.posts (user_id, post_key, source_url, source_platform, caption) select t.uid(n), 'youtube:h' || nm || n || ':' || g, 'https://youtu.be/x', 'youtube', 'c' from generate_series(1, cnt) g;
+  insert into public.places (post_id, user_id, position, place_name, address, lat, lng, naver_map_url, kakao_map_url, created_at)
+  select p.id, p.user_id, 0, nm || split_part(p.post_key, ':', 3), '서울 성동구 왕십리로 83 ' || repeat('가', 100), 37.5 + split_part(p.post_key, ':', 3)::integer * 1e-7, 127, 'n', 'k', now() - age from public.posts p where p.user_id = t.uid(n) and p.post_key like 'youtube:h' || nm || n || ':%';
+  insert into public.friend_place_evidence select distinct public.friend_evidence_hash(po.post_key, pl.place_name, pl.address, pl.lat, pl.lng) from public.places pl join public.posts po on po.id = pl.post_id where pl.user_id = t.uid(n) on conflict do nothing;
+$f$;
+select t.heap(n, 1000, repeat('가나다라마', 18), '40 days') from generate_series(101, 110) n;
+select t.heap(100, 1000, repeat('가나다라마', 18), '40 days');
+select t.heap(100, 15, repeat('가나다라마', 18) || '새', '1 hour');
+-- 절반의 친구는 이름 키가 같은 곳을 상한만큼 저장해 판정까지 가게 한다
+select t.heap(n, 15, repeat('가나다라마', 18) || '새', '40 days') from generate_series(101, 110) n;
+insert into public.friend_pairs (user_a, user_b, requested_at, accepted_at, connected_at) select t.uid(100), t.uid(n), now(), now(), now() - interval '1 day' from generate_series(101, 109) n;
+insert into public.friend_pairs (user_a, user_b, requested_at, accepted_at, connected_at) select t.uid(a), t.uid(a + 1), now(), now(), now() - interval '1 day' from unnest(array[111, 113, 115, 131]) a;
+select t.heap(a, 1, '온량', '1 hour'), t.heap(a + 1, 1, '온량', '40 days') from unnest(array[111, 113, 115, 131]) a;
+insert into public.friend_push_tokens (token, user_id, device_hash) select 'ExponentPushToken[victim' || n || 'xx]', t.uid(n), sha256(n::text::bytea) from unnest(array[112, 114, 116, 132]) n;
+insert into public.friend_pairs (user_a, user_b, requested_at, accepted_at, connected_at) values (t.uid(100), t.uid(120), now(), now(), now() - interval '1 day');
+analyze;
+X5
+now_ms() { python3 -c 'import time;print(int(time.time()*1000))'; }
+pid=$(q "select id from public.friend_pairs where user_b = t.uid(120)")
+for k in 1 2 3; do sql -At -c "set statement_timeout = '8s'" -c "$(login 100)" $(for _ in 1 2 3; do printf -- '-c select(public.friend_saved_overlaps(null)); '; done) >"$tmp/a$k" 2>&1 & done
+sleep 0.2
+for what in "public.friend_set_profile('가', true)" "public.friend_disconnect('$pid')" "public.friend_block('$pid', null)"; do
+  t0=$(now_ms); out=$(sql -At -c "set statement_timeout = '8s'" -c "$(login 120)" -c "select $what" 2>&1 | tail -1); t1=$(now_ms)
+  case "$out" in *ERROR*) echo "공격 중 실패: $what $out"; exit 1 ;; esac
+  [ $((t1 - t0)) -lt 2000 ] || { echo "공격 중 지연: $what $((t1 - t0))ms"; exit 1; }
+  echo "ok 공격 중 ${what%%(*} $((t1 - t0))ms"
+done
+wait
+if grep -q ERROR "$tmp"/a*; then echo "공격자의 비교가 오류로 끝남"; cat "$tmp"/a* | grep ERROR | head -3; exit 1; fi
+echo "ok 시도한 수 $(q "select attempts from public.friend_compare_attempts where user_id = t.uid(100)"), 비교한 수 $(q "select sum(compared) from public.friend_save_usage where user_id = t.uid(100)")"
+# 중간에 시간 제한에 걸려도 시도한 수가 남는다
+sql -c "delete from public.friend_compared" -c "delete from public.friend_save_usage" -c "delete from public.friend_compare_attempts" >/dev/null
+out=$(sql -At -c "set statement_timeout = '60ms'" -c "$(login 100)" -c "select public.friend_saved_overlaps(null)" 2>&1 | tail -1)
+tries=$(q "select coalesce(sum(attempts), 0) from public.friend_compare_attempts")
+[ "$tries" -ge 10 ] || { echo "시간 제한에 걸린 시도가 남지 않음: $tries ($out)"; exit 1; }
+echo "ok 시간 제한에 걸려도 시도한 수가 남는다 ($tries)"
+# 저녁: 8초 제한에서 느린 회원이 먼저 나와도 다른 회원 네 명에게 모두 보낸다
+sql -c "delete from public.friend_compared" -c "delete from public.friend_save_usage" >/dev/null
+evening="select set_config('t.now', to_char((now() at time zone 'Asia/Seoul')::date + time '19:05' + case when extract(isodow from (now() at time zone 'Asia/Seoul')) = 4 then interval '1 hour' else interval '0' end, 'YYYY-MM-DD HH24:MI:SS') || '+09', false)"
+sql -c "update public.places set created_at = ((now() at time zone 'Asia/Seoul')::date + time '12:00') at time zone 'Asia/Seoul' where created_at > now() - interval '2 hours'" >/dev/null
+sql -c "update public.friend_pairs set connected_at = now() - interval '2 days'" >/dev/null
+for limit in 8s 10s; do
+  sql -c "delete from public.friend_alert_runs" -c "delete from public.friend_compared" -c "delete from public.friend_save_usage" -c "delete from public.friend_reveals" -c "delete from public.friend_matches" -c "delete from public.friend_alerts" >/dev/null
+  # 느린 회원을 첫 번째로 만든다
+  sql -At -c "$evening" -c "select public.friend_alert_prepare()" -c "update public.friend_alert_runs set state = 'pending', attempts = case when user_id = t.uid(100) then 0 else 1 end, started_at = null" >/dev/null
+  n=0; while :; do
+    u=$(sql -At -c "$evening" -c "select public.friend_alert_prepare()" | tail -1); [ -n "$u" ] || break; n=$((n + 1))
+    [ "$n" != 1 ] || [ "$u" = "$(q "select t.uid(100)")" ] || { echo "느린 회원이 첫 번째가 아님"; exit 1; }
+    t0=$(now_ms); out=$(sql -At -c "$evening" -c "set statement_timeout = '$limit'" -c "select public.friend_alert_compare('$u')" 2>&1 | tail -1); t1=$(now_ms)
+    case "$out" in *ERROR*) echo "저녁 비교 오류 $out"; exit 1 ;; esac
+    [ $((t1 - t0)) -lt 4000 ] || { echo "저녁 비교가 느림 $((t1 - t0))ms"; exit 1; }
+    [ "$n" != 1 ] || slow=$((t1 - t0))
+  done
+  sent=$(sql -At -c "$evening" -c "select public.friend_alert_claim(100)::text" | tail -1 | grep -o 'victim[0-9]*' | sort -u | wc -l | tr -d ' ')
+  [ "$sent" = 4 ] || { echo "느린 회원 때문에 알림이 빠짐: $sent"; exit 1; }
+  echo "ok 저녁 $limit 제한: 회원 $n명, 느린 회원 ${slow}ms, 알림 4명"
+done
+rm -r "$tmp"
+# 11. 오류를 삼키는 함수 안에서도 교착·시간 초과·중복 키가 없었다 (서버 로그로 확인)
+if docker logs "$cid" 2>&1 | grep -E 'deadlock detected|friend_compare_saves:|friend_alert_compare:'; then echo "삼킨 오류가 있음"; exit 1; fi
 echo "ok 삼킨 오류 없음"

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { EXPO_RECEIPTS_ENDPOINT, EXPO_SEND_ENDPOINT, handleFriendAlerts, MAX_PREPARE, pushMessage } from "../../friend-alerts/handler.ts";
+import { EXPO_RECEIPTS_ENDPOINT, EXPO_SEND_ENDPOINT, handleFriendAlerts, MAX_PREPARE, MAX_SEND_REQUESTS, pushMessage } from "../../friend-alerts/handler.ts";
 import type { FriendAlertDeps } from "../../friend-alerts/handler.ts";
 
 const SECRET = "s".repeat(40);
@@ -13,7 +13,9 @@ function setup(over: Partial<Record<string, (body: any) => Response | Promise<Re
   const j = (v: unknown, status = 200) => new Response(v === undefined ? null : JSON.stringify(v), { status });
   const queue = [[{ id: "i1", token: "ExponentPushToken[aaaaaaaaaa]", count: 2, pair_id: "p1" }]];
   const routes: Record<string, (body: any) => Response | Promise<Response>> = {
-    friend_alert_prepare: () => j(false),
+    friend_alert_prepare: () => j(null),
+    friend_alert_compare: () => j(true),
+    friend_alert_finish: () => j(undefined, 204),
     friend_alert_claim: () => j(queue.shift() ?? []),
     friend_alert_tickets: () => j([]),
     friend_alert_result: () => j(undefined, 204),
@@ -29,7 +31,7 @@ function setup(over: Partial<Record<string, (body: any) => Response | Promise<Re
         const key = url === EXPO_SEND_ENDPOINT ? "send" : url === EXPO_RECEIPTS_ENDPOINT ? "receipts" : url.split("/rpc/")[1];
         return await routes[key](body);
       },
-      supabaseUrl: BASE, serviceRoleKey: "service-key", secret: SECRET, log: (l) => logs.push(l), ...deps,
+      supabaseUrl: BASE, serviceRoleKey: "service-key", secret: SECRET, log: (l) => logs.push(l), sleep: async () => {}, ...deps,
     });
   const results = () => calls.filter((c) => c.url.endsWith("friend_alert_result")).flatMap((c) => c.body.p_results);
   return { run, calls, logs, results, j };
@@ -113,7 +115,8 @@ test("다른 프로젝트의 토큰이 섞여 거절되면 나눠 보내 나머�
   });
   await s.run();
   const byId = Object.fromEntries(s.results().map((r: any) => [r.id, r.status]));
-  assert.deepEqual(byId, { i0: "sent", i1: "sent", i2: "sent", i3: "failed", i4: "sent" });
+  // 같은 묶음에서 다른 메시지가 통과했으므로 잘못된 토큰으로 보고 지운다 (전에는 failed로 남아 날마다 나눠 보냈다)
+  assert.deepEqual(byId, { i0: "sent", i1: "sent", i2: "sent", i3: "gone", i4: "sent" });
 });
 
 test("인증 거절과 티켓 수가 다른 응답은 다시 보내지 않는다", async () => {
@@ -155,12 +158,71 @@ test("마이그레이션 전이면 보내지 않고 조용히 끝난다", async 
 
 test("비교는 회원마다 한 번씩, 상한과 시간 안에서", async () => {
   let n = 0;
-  const s = setup({ friend_alert_prepare: () => { n += 1; return new Response("true"); }, friend_alert_claim: () => new Response("[]") });
+  const s = setup({ friend_alert_prepare: () => { n += 1; return new Response('"u"'); }, friend_alert_claim: () => new Response("[]") });
   await s.run();
-  assert.equal(n, MAX_PREPARE);
+  // 동시에 실행하는 만큼 조금 넘을 수 있다
+  assert.ok(n >= MAX_PREPARE && n < MAX_PREPARE + 4);
   let clock = 0;
   n = 0;
-  const slow = setup({ friend_alert_prepare: () => { n += 1; clock += 15_000; return new Response("true"); }, friend_alert_claim: () => new Response("[]") }, { nowMs: () => clock });
+  const slow = setup({ friend_alert_prepare: () => { n += 1; clock += 15_000; return new Response('"u"'); }, friend_alert_claim: () => new Response("[]") }, { nowMs: () => clock });
   await slow.run();
+  assert.ok(n >= 3 && n <= 4);
+});
+
+test("한 회원의 비교가 멈추거나 실패해도 다음 회원을 비교하고 발송한다", async () => {
+  const users = ["u1", "u2", "u3"];
+  const compared: string[] = [];
+  const s = setup({
+    friend_alert_prepare: () => new Response(JSON.stringify(users.shift() ?? null)),
+    friend_alert_compare: (b) => { compared.push(b.p_user); return b.p_user === "u1" ? new Response("{}", { status: 500 }) : new Response("true"); },
+  });
+  assert.deepEqual(await (await s.run()).json(), { ok: false });
+  assert.deepEqual(compared.sort(), ["u1", "u2", "u3"]);
+  assert.deepEqual(s.calls.filter((c) => c.url.endsWith("friend_alert_finish")).map((c) => c.body), [{ p_user: "u1", p_ok: false }]);
+  assert.equal(s.results()[0].status, "sent");
+});
+
+test("나눠 보내는 조각마다 결과를 남기고 요청 수와 전체 마감을 지킨다", async () => {
+  const bad = (m: any) => Number(/device(\d+)x/.exec(m.to)![1]) % 2 === 1;
+  const route = (body: any[]) => body.length > 1 && body.some(bad) ? new Response("{}", { status: 400 }) : body.some(bad) ? new Response("{}", { status: 400 }) : new Response(JSON.stringify({ data: body.map(() => ({ status: "ok", id: "t" })) }));
+  const s = setup({ friend_alert_claim: once(items(100)), send: route });
+  await s.run();
+  const sends = s.calls.filter((c) => c.url === EXPO_SEND_ENDPOINT).length;
+  assert.equal(sends, MAX_SEND_REQUESTS);
+  const status = s.results().map((r: any) => r.status);
+  assert.equal(status.length, 100);
+  assert.ok(status.includes("sent") && status.includes("gone") && status.includes("retry"));
+  // 첫 결과는 마지막 발송보다 먼저 남긴다
+  const first = s.calls.findIndex((c) => c.url.endsWith("friend_alert_result"));
+  assert.ok(first < s.calls.map((c) => c.url).lastIndexOf(EXPO_SEND_ENDPOINT));
+
+  let clock = 0;
+  const late = setup({ friend_alert_claim: once(items(100)), send: (b) => { clock += 14_000; return route(b); } }, { nowMs: () => clock });
+  await late.run();
+  assert.ok(clock <= 100_000);
+  assert.equal(late.results().length, 100);
+});
+
+test("모든 발송이 거절되면 토큰을 지우지 않는다", async () => {
+  const s = setup({ friend_alert_claim: once(items(3)), send: () => new Response("{}", { status: 400 }) });
+  await s.run();
+  assert.deepEqual(s.results().map((r: any) => r.status), ["failed", "failed", "failed"]);
+});
+
+test("결과 기록은 다시 시도하고 끝내 실패하면 더 가져가지 않는다", async () => {
+  let n = 0;
+  const flaky = setup({ friend_alert_result: () => { n += 1; return new Response("", { status: n < 3 ? 500 : 200 }); } });
+  assert.deepEqual(await (await flaky.run()).json(), { ok: true });
   assert.equal(n, 3);
+  let claims = 0;
+  const dead = setup({ friend_alert_claim: () => { claims += 1; return new Response(JSON.stringify(items(1))); }, friend_alert_result: () => new Response("", { status: 500 }) });
+  assert.deepEqual(await (await dead.run()).json(), { ok: false });
+  assert.equal(claims, 1);
+});
+
+test("깨진 응답의 내용을 로그에 남기지 않는다", async () => {
+  const s = setup({ friend_alert_claim: () => new Response('[{"token":"ExponentPushToken[SECRET]" oops') });
+  await s.run();
+  assert.equal(s.logs.join().includes("SECRET"), false);
+  assert.equal(s.logs.join().includes("Token"), false);
 });

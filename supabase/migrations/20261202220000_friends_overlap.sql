@@ -114,11 +114,14 @@ create table public.friend_reveals (
   saver uuid,
   saver_place uuid,
   instant boolean not null default false,
+  shared_at timestamptz,                           -- 저장할 때 열린 곳이 친구에게 보이는 시각
+  evaded boolean not null default false,           -- 바로 본 뒤 친구에게 보이기 전에 감춘 적이 있다. 되돌려도 남는다
   keys bytea[] not null,
   lat double precision not null,
   lng double precision not null
 );
 create index friend_reveals_pair_idx on public.friend_reveals (pair_id, week);
+create index friend_reveals_saver_idx on public.friend_reveals (saver) where instant;
 
 -- 서버 분석 결과에 있던 장소인지 확인하는 해시 (게시물 키·이름·주소·좌표). 회원·원문이 없다
 create table public.friend_place_evidence (hash bytea primary key);
@@ -277,11 +280,13 @@ create function public.friend_limit(p text) returns integer language sql immutab
     when 'first_reveal' then 10     -- 첫 연결: 열리는 곳 (연결한 주의 주 상한이기도 하다)
     when 'week_reveal' then 5       -- 연결마다 한 주에 열리는 곳 (저장할 때 + 주 1회 비교)
     when 'batch_reveal' then 2      -- 그중 주 1회 비교가 쓸 수 있는 몫
-    when 'day_reveal' then 3        -- 저장할 때 하루에 열리는 곳 (연결마다, 회원마다)
+    when 'day_reveal' then 3        -- 저장할 때 하루에 열리는 곳 (저장한 회원마다). 저녁 알림에 적는 수의 상한이기도 하다
     when 'batch_compare' then 5     -- 주 1회 비교: 회원마다 한 주에 새로 비교하는 곳
     when 'save_compare' then 15     -- 저장할 때: 연결마다 회원이 한 주에 비교하는 곳
     when 'save_days' then 3         -- 저장한 지 이 일수 안의 곳만 저장할 때 비교
-    when 'instant_off_days' then 28 -- 바로 보고 지운 적이 있으면 이 일수 동안 저녁에 함께 본다
+    when 'instant_off_days' then 28 -- 바로 보고 감춘 적이 있으면 이 일수 동안 저녁에 함께 본다
+    when 'day_attempts' then 100    -- 저장할 때의 비교를 회원이 하루에 시도하는 수
+    when 'candidates' then 20       -- 장소 하나와 이름 키가 같은 주변 저장이 이보다 많으면 애매하다
   end
 $$;
 
@@ -378,12 +383,19 @@ create function public.friend_reveal_keys(p_pair uuid, p_name text) returns byte
   select array_agg(distinct sha256(convert_to(p_pair::text || E'\x1f' || k, 'UTF8'))) from unnest(public.friend_hide_keys(p_name)) k where k <> ''
 $$;
 
-create function public.friend_add_reveal(p_pair uuid, p_kind text, p_a public.places, p_b public.places, p_saver uuid, p_instant boolean) returns void language sql security definer set search_path = '' as $$
-  insert into public.friend_reveals (pair_id, kind, day, week, place_a, place_b, saver, saver_place, instant, keys, lat, lng)
+create function public.friend_add_reveal(p_pair uuid, p_kind text, p_a public.places, p_b public.places, p_saver uuid, p_instant boolean, p_shared timestamptz) returns void language sql security definer set search_path = '' as $$
+  insert into public.friend_reveals (pair_id, kind, day, week, place_a, place_b, saver, saver_place, instant, shared_at, keys, lat, lng)
   values (p_pair, p_kind, (public.friend_now() at time zone 'Asia/Seoul')::date, public.friend_week(), p_a.id, p_b.id, p_saver,
-          case when p_saver = p_a.user_id then p_a.id when p_saver = p_b.user_id then p_b.id end, p_instant,
+          case when p_saver = p_a.user_id then p_a.id when p_saver = p_b.user_id then p_b.id end, p_instant, p_shared,
           coalesce(public.friend_reveal_keys(p_pair, p_a.place_name), '{}') || coalesce(public.friend_reveal_keys(p_pair, p_b.place_name), '{}'),
           round(p_a.lat::numeric, 3), round(p_a.lng::numeric, 3))
+$$;
+
+-- 바로 본 곳을 친구에게 보이기 전에 감추면(잠시 숨기기, 장소 숨기기, 연결 끊기) 기록한다. 삭제와 수정은 저장 행으로 확인한다 (friend_instant_allowed)
+create function public.friend_mark_evaded(p_user uuid, p_pair uuid, p_all boolean) returns void language sql security definer set search_path = '' as $$
+  update public.friend_reveals r set evaded = true
+   where r.saver = p_user and r.instant and not r.evaded and r.shared_at > public.friend_now() and (p_pair is null or r.pair_id = p_pair)
+     and (p_all or exists (select 1 from public.places pl where pl.id = r.saver_place and public.friend_is_hidden(pl)))
 $$;
 
 -- 이번 주에 열린 곳 수와 주 상한. 연결한 주는 첫 공개를 포함해 10곳이다
@@ -426,7 +438,10 @@ begin
     v_room := public.friend_limit(case when v_first then 'first_compare' else 'batch_compare' end);
     for r in
       select e.* from public.friend_pool(v_user) e
-       where e.created_at < v_cutoff and e.visited_at is null and not public.friend_is_hidden(e)
+       where e.created_at < v_cutoff
+         -- 저장할 때의 비교가 아직 볼 수 있는 저장은 남겨 둔다 (일요일 저녁 저장을 월요일 조회가 먼저 가져가지 않게)
+         and (v_first or e.created_at <= p.connected_at or e.created_at <= public.friend_now() - make_interval(days => public.friend_limit('save_days')))
+         and e.visited_at is null and not public.friend_is_hidden(e)
          and (e.ends_on is null or e.ends_on >= (now() at time zone 'Asia/Seoul')::date)
          and not exists (select 1 from public.friend_compared c where c.pair_id = p.id and c.place_id = e.id)
        order by e.created_at, e.id
@@ -467,7 +482,7 @@ begin
     continue when (select count(*) from (select 1 from public.places x where x.id in (r.a_id, r.b_id) for key share skip locked) y) < 2;
     v_room := v_room - 1;
     insert into public.friend_matches (pair_id, place_a, place_b, week) values (p.id, r.a_id, r.b_id, public.friend_week());
-    perform public.friend_add_reveal(p.id, case when v_first then 'first' else 'batch' end, a, b, null, false)
+    perform public.friend_add_reveal(p.id, case when v_first then 'first' else 'batch' end, a, b, null, false, null)
        from public.places a, public.places b where a.id = r.a_id and b.id = r.b_id;
   end loop;
   update public.friend_pairs f set last_batch_week = public.friend_week() where f.id = p.id;
@@ -477,6 +492,7 @@ $$;
 -- 연결을 끝내고 겹친 곳과 비교 기록을 지운다. 알리지 않는다
 create function public.friend_end_pair(p_pair uuid) returns void language plpgsql security definer set search_path = '' as $$
 begin
+  perform public.friend_mark_evaded(auth.uid(), p_pair, true);
   update public.friend_pairs f set active = false, ended_at = now(),
          name_a = (select n.nickname from public.friend_profiles n where n.user_id = f.user_a),
          name_b = (select n.nickname from public.friend_profiles n where n.user_id = f.user_b)
@@ -515,6 +531,7 @@ begin
   insert into public.friend_profiles as f (user_id, nickname, paused) values (v_uid, v_name, p_paused)
   on conflict (user_id) do update set nickname = excluded.nickname, paused = excluded.paused, updated_at = now(),
     hidden_until = case when excluded.paused then null when f.paused then public.friend_next_week_at() else f.hidden_until end;
+  if p_paused then perform public.friend_mark_evaded(v_uid, null, true); end if;
 end;
 $$;
 
@@ -745,6 +762,7 @@ begin
    order by k, pl.lat, pl.lng
    limit 300
   on conflict (user_id, key, lat, lng) do update set until = null;
+  perform public.friend_mark_evaded(v_uid, null, false);
 end;
 $$;
 

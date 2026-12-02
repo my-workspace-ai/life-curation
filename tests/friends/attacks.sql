@@ -505,14 +505,15 @@ begin
   end loop;
   for r in select p.oid, p.proname, p.prosecdef, p.proconfig from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname like 'friend\_%' loop
     perform t.eq(r.proname || ' search_path 고정', r.proconfig @> array['search_path=""'], true);
-    perform t.eq(r.proname || ' anon 실행 불가', has_function_privilege('anon', r.oid, 'execute'), false);
+    -- 로그아웃한 기기는 세션이 없으므로 기기 키로 등록을 지우는 함수만 anon이 실행한다
+    perform t.eq(r.proname || ' anon 실행', has_function_privilege('anon', r.oid, 'execute'), r.proname = 'friend_unregister_push');
     perform t.eq(r.proname || ' authenticated 실행 = 공개 목록',
       has_function_privilege('authenticated', r.oid, 'execute'),
       r.proname = any (array['friend_set_profile', 'friend_create_invite', 'friend_cancel_invite', 'friend_peek_invite', 'friend_accept_invite', 'friend_confirm_invite',
         'friend_disconnect', 'friend_block', 'friend_unblock', 'friend_candidates', 'friend_set_place_excluded', 'friend_state', 'friend_overlaps',
-        'friend_saved_overlaps', 'friend_set_alert', 'friend_register_push', 'friend_unregister_push']));
+        'friend_saved_overlaps', 'friend_ack_notices', 'friend_set_alert', 'friend_register_push', 'friend_push_registered', 'friend_unregister_push']));
     perform t.eq(r.proname || ' service_role 실행 = 발송 목록', has_function_privilege('service_role', r.oid, 'execute'),
-      r.proname = any (array['friend_alert_prepare', 'friend_alert_claim', 'friend_alert_result', 'friend_alert_tickets']));
+      r.proname = any (array['friend_alert_prepare', 'friend_alert_compare', 'friend_alert_finish', 'friend_alert_claim', 'friend_alert_result', 'friend_alert_tickets']));
   end loop;
   -- 다른 회원의 원본 행은 여전히 못 읽는다
   perform t.save(1, '어니언', 37.5, 127); perform t.save(2, '어니언', 37.5, 127); perform t.connect(1, 2); perform t.login(1);

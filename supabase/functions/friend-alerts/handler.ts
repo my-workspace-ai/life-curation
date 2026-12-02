@@ -12,6 +12,14 @@ export const BATCH_SIZE = 100;
 /** 한 번 실행에서 비교하는 회원 수와 보내는 묶음 수. 나머지는 20분 뒤 실행이 맡는다 */
 export const MAX_PREPARE = 300;
 export const MAX_BATCHES = 10;
+/** 한 번 실행의 Expo 발송 요청 상한 (잘못된 토큰이 많아 잘게 나눠도 넘지 않는다) */
+export const MAX_SEND_REQUESTS = 100;
+/** 동시에 비교하는 회원 수 (느린 회원 하나가 나머지를 막지 않게) */
+export const PREPARE_WORKERS = 4;
+/** 전체 마감. cron의 제한(120초)과 함수의 제한(150초)보다 짧게 끝낸다 */
+export const RUN_BUDGET_MS = 100_000;
+const RESULT_TRIES = 3;
+const RESULT_WAIT_MS = 500;
 const RPC_TIMEOUT_MS = 10_000;
 const EXPO_TIMEOUT_MS = 15_000;
 /** 비교에 쓰는 시간. 발송 시간을 남긴다 */
@@ -28,6 +36,7 @@ export interface FriendAlertDeps {
   expoAccessToken?: string | undefined;
   log?: (line: string) => void;
   nowMs?: () => number;
+  sleep?: (ms: number) => Promise<void>;
 }
 
 interface Claimed {
@@ -92,6 +101,7 @@ function errorStatus(v: unknown): Status {
 export async function handleFriendAlerts(req: Request, deps: FriendAlertDeps): Promise<Response> {
   const log = deps.log ?? ((line: string) => console.log(line));
   const nowMs = deps.nowMs ?? (() => Date.now());
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
   const off = () => new Response("not found", { status: 404 });
   const base = normalizeSupabaseUrl(deps.supabaseUrl);
   const given = req.headers.get("x-friend-alert-secret") ?? "";
@@ -107,7 +117,12 @@ export async function handleFriendAlerts(req: Request, deps: FriendAlertDeps): P
     });
     if (!res.ok) throw new Error(`${name} HTTP ${res.status}`);
     const text = await res.text();
-    return text === "" ? null : JSON.parse(text);
+    // JSON.parse의 오류 문구에는 응답 일부(토큰)가 들어갈 수 있다
+    try {
+      return text === "" ? null : JSON.parse(text);
+    } catch {
+      throw new Error(`${name} invalid JSON`);
+    }
   };
   const expo = (url: string, body: unknown): Promise<Response> =>
     deps.fetch(url, {
@@ -122,21 +137,50 @@ export async function handleFriendAlerts(req: Request, deps: FriendAlertDeps): P
       signal: AbortSignal.timeout(EXPO_TIMEOUT_MS),
     });
 
-  /** 한 묶음을 보낸다. 요청 자체가 거절되면(다른 프로젝트의 토큰이 섞임 등) 나눠 보내 나머지를 살린다 */
-  const send = async (items: Claimed[]): Promise<Result[]> => {
+  const begun = nowMs();
+  const left = () => RUN_BUDGET_MS - (nowMs() - begun);
+  const count: Record<Status, number> = { sent: 0, retry: 0, failed: 0, done: 0, gone: 0 };
+  let unsaved: Result[] = [];
+  /** 결과를 남긴다. 같은 결과를 두 번 남겨도 DB가 한 번만 반영하므로 응답을 잃어도 다시 부른다 */
+  const report = async (results: Result[]) => {
+    if (results.length === 0) return;
+    for (const r of results) count[r.status] += 1;
+    for (let i = 1; ; i++) {
+      try {
+        await rpc("friend_alert_result", { p_results: results });
+        return;
+      } catch {
+        if (i === RESULT_TRIES || left() < RPC_TIMEOUT_MS) break;
+        await sleep(RESULT_WAIT_MS * i);
+      }
+    }
+    unsaved = [...unsaved, ...results];
+  };
+
+  let requests = 0;
+  let accepted = false;
+  /** 한 묶음을 보내고 바로 결과를 남긴다. 요청 자체가 거절되면(다른 프로젝트의 토큰이 섞임 등) 나눠 보내 나머지를 살린다 */
+  const send = async (items: Claimed[]): Promise<void> => {
+    const all = (status: Status) => report(items.map((c) => ({ id: c.id, status })));
+    // 남은 시간이나 요청 수가 없으면 다음 실행에 맡긴다
+    if (requests >= MAX_SEND_REQUESTS || left() < EXPO_TIMEOUT_MS + RPC_TIMEOUT_MS) return all("retry");
+    requests += 1;
     let res: Response;
     try {
       res = await expo(EXPO_SEND_ENDPOINT, items.map(pushMessage));
     } catch {
-      return items.map((c) => ({ id: c.id, status: "retry" }));
+      return all("retry");
     }
-    if (res.status === 429 || res.status >= 500) return items.map((c) => ({ id: c.id, status: "retry" }));
+    if (res.status === 429 || res.status >= 500) return all("retry");
     if (!res.ok) {
       log(`[friend-alerts] send status=${res.status} size=${items.length}`);
       // 인증 거절은 나눠도 같다
-      if (items.length === 1 || res.status === 401 || res.status === 403) return items.map((c) => ({ id: c.id, status: "failed" }));
+      if (res.status === 401 || res.status === 403) return all("failed");
+      // 같은 형식의 다른 메시지가 통과했으면 이 토큰이 잘못된 것이라 지운다
+      if (items.length === 1) return all(accepted ? "gone" : "failed");
       const half = Math.ceil(items.length / 2);
-      return [...(await send(items.slice(0, half))), ...(await send(items.slice(half)))];
+      await send(items.slice(0, half));
+      return send(items.slice(half));
     }
     let data: unknown;
     try {
@@ -144,15 +188,11 @@ export async function handleFriendAlerts(req: Request, deps: FriendAlertDeps): P
     } catch {
       data = null;
     }
-    if (!Array.isArray(data) || data.length !== items.length) return items.map((c) => ({ id: c.id, status: "failed" }));
-    return items.map((c, i) => ticketResult(c.id, (data as unknown[])[i]));
+    if (!Array.isArray(data) || data.length !== items.length) return all("failed");
+    accepted = true;
+    return report(items.map((c, i) => ticketResult(c.id, (data as unknown[])[i])));
   };
 
-  const count: Record<Status, number> = { sent: 0, retry: 0, failed: 0, done: 0, gone: 0 };
-  const report = async (results: Result[]) => {
-    for (const r of results) count[r.status] += 1;
-    if (results.length > 0) await rpc("friend_alert_result", { p_results: results });
-  };
   let prepared = 0;
   let failedStep: string | null = null;
   const step = async (name: string, work: () => Promise<void>) => {
@@ -185,19 +225,45 @@ export async function handleFriendAlerts(req: Request, deps: FriendAlertDeps): P
 
   const started = nowMs();
   await step("prepare", async () => {
-    while (prepared < MAX_PREPARE && nowMs() - started < PREPARE_BUDGET_MS && (await rpc("friend_alert_prepare", {})) === true) prepared += 1;
+    let slow = 0;
+    const worker = async () => {
+      while (prepared < MAX_PREPARE && nowMs() - started < PREPARE_BUDGET_MS) {
+        // 시작 기록과 비교는 다른 트랜잭션이다. 비교가 멈춰도 이 회원은 다시 첫 번째가 되지 않는다
+        const user = await rpc("friend_alert_prepare", {});
+        if (typeof user !== "string") return;
+        prepared += 1;
+        try {
+          await rpc("friend_alert_compare", { p_user: user });
+        } catch {
+          slow += 1;
+          await rpc("friend_alert_finish", { p_user: user, p_ok: false }).catch(() => undefined);
+        }
+      }
+    };
+    // 한쪽이 실패해도 나머지 비교가 끝난 뒤 발송한다
+    const ended = await Promise.allSettled(Array.from({ length: PREPARE_WORKERS }, worker));
+    const failed = ended.find((e) => e.status === "rejected");
+    if (failed) throw failed.reason;
+    if (slow > 0) throw new Error(`compare failed=${slow}`);
   });
 
   await step("send", async () => {
-    for (let i = 0; i < MAX_BATCHES; i++) {
+    for (let i = 0; i < MAX_BATCHES && left() > EXPO_TIMEOUT_MS + 2 * RPC_TIMEOUT_MS && requests < MAX_SEND_REQUESTS; i++) {
       const items = parseClaims(await rpc("friend_alert_claim", { p_limit: BATCH_SIZE }));
       if (items.length === 0) return;
       // 회원마다 기기가 여럿이라 상한보다 조금 넘을 수 있다
-      for (let k = 0; k < items.length; k += BATCH_SIZE) await report(await send(items.slice(k, k + BATCH_SIZE)));
-      // 이번 실행에서 다시 시도하지 않는다 (20분 뒤)
-      if (count.retry > 0) return;
+      for (let k = 0; k < items.length; k += BATCH_SIZE) await send(items.slice(k, k + BATCH_SIZE));
+      // 이번 실행에서 다시 시도하지 않는다 (20분 뒤). 결과를 남기지 못하면 더 가져가지 않는다
+      if (count.retry > 0 || unsaved.length > 0) return;
     }
   });
+
+  if (unsaved.length > 0) {
+    await step("result", async () => {
+      await rpc("friend_alert_result", { p_results: unsaved });
+      unsaved = [];
+    });
+  }
 
   log(`[friend-alerts] prepared=${prepared} sent=${count.sent} retry=${count.retry} failed=${count.failed} gone=${count.gone} receipts_ok=${count.done}${failedStep ? ` failed_step=${failedStep}` : ""}`);
   return new Response(JSON.stringify({ ok: failedStep === null }), { status: 200, headers: { "Content-Type": "application/json" } });

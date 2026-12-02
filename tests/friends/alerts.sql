@@ -119,12 +119,12 @@ begin
   for k in 1..4 loop perform t.put(1, '나중' || k, 38 + k * 0.01); end loop;
   perform t.eq('연결한 주는 첫 공개를 포함해 10곳까지', cardinality(t.notice(1)), 1);
   perform t.clean();
-  -- 친구가 여러 명 겹쳐도 내 장소로 센다. 한 사람의 하루 상한을 다른 친구가 다 써도 응답이 같다
+  -- 하루 상한은 저장한 쪽만 센다. 남은 상한으로 친구의 저장을 알 수 없게 친구 쪽 수는 응답에 영향을 주지 않는다
   for k in 1..4 loop perform t.old(2, '가게' || k, 37 + k * 0.01); end loop;
   p := t.pair(1, 2); q := t.pair(3, 2);
   for k in 1..3 loop perform t.put(1, '가게' || k, 37 + k * 0.01); end loop; perform t.notice(1);
   perform t.put(3, '가게4', 37.04);
-  perform t.eq('친구의 하루 상한이 차면 다른 친구에게도 열리지 않는다', t.notice(3), '{}'::text[]);
+  perform t.eq('다른 친구가 같은 상대와 하루 상한을 다 써도 나에게 영향이 없다', t.notice(3), array['친구2:가게4']);
   perform t.clean();
 end $$;
 
@@ -244,7 +244,9 @@ begin
       when 'ended' then update public.places set ends_on = '2026-12-01' where id = x;
     end case;
     perform t.at('2026-12-02 19:00');
-    perform t.eq('발송 직전 ' || k || ' → 보내지 않는다', t.evening(), '{}'::text[]);
+    -- 저장한 사람의 방문과 마감은 비교할 때의 값을 쓴다. 알림을 막는 데 쓸 수 없고 알림의 유무로 방문이 드러나지도 않는다
+    perform t.eq('발송 직전 ' || k || case when k in ('visit_saver', 'ended') then ' → 그대로 보낸다' else ' → 보내지 않는다' end, t.evening(),
+      case when k in ('visit_saver', 'ended') then array[t.token(2) || '=1'] else '{}'::text[] end);
   end loop;
   perform t.clean();
 end $$;
@@ -290,15 +292,18 @@ begin
   perform t.clean();
   perform t.member(1); perform t.member(2); perform t.push(1);
   perform t.login(2);
-  perform public.friend_register_push(t.token(1), t.key(2));
+  perform t.eq('남의 토큰이면 등록되지 않았다고 알린다', public.friend_register_push(t.token(1), t.key(2)), false);
+  perform t.eq('등록 확인도 false', public.friend_push_registered(t.key(2)), false);
   perform t.eq('남의 토큰을 다른 기기 키로 가져갈 수 없다', (select user_id from public.friend_push_tokens where token = t.token(1)), t.uid(1));
   perform t.eq('내 기기로도 등록되지 않았다', (select count(*) from public.friend_push_tokens where user_id = t.uid(2)), 0::bigint);
-  perform public.friend_unregister_push(t.key(1));
-  perform t.eq('남의 기기를 해제할 수 없다', (select count(*) from public.friend_push_tokens where user_id = t.uid(1)), 1::bigint);
+  perform public.friend_unregister_push(t.key(2));
+  perform public.friend_unregister_push(t.token(1)); perform public.friend_unregister_push(''); perform public.friend_unregister_push(null);
+  perform t.eq('기기 키를 모르면 남의 기기를 해제할 수 없다', (select count(*) from public.friend_push_tokens where user_id = t.uid(1)), 1::bigint);
   perform public.friend_register_push(t.token(1), t.key(1));
   perform t.eq('같은 기기에서 계정을 바꾸면 옮긴다', (select array_agg(user_id) from public.friend_push_tokens), array[t.uid(2)]);
-  perform t.login(1); perform public.friend_unregister_push(t.key(1));
-  perform t.eq('앞 계정은 옮겨진 토큰을 지울 수 없다', (select count(*) from public.friend_push_tokens), 1::bigint);
+  perform t.eq('새 회원이 등록됐다', public.friend_push_registered(t.key(1)), true);
+  perform t.login(1);
+  perform t.eq('앞 회원은 등록되지 않은 것으로 본다', public.friend_push_registered(t.key(1)), false);
   perform t.login(2); perform public.friend_register_push(t.token(1, 'new'), t.key(1));
   perform t.eq('같은 기기의 토큰이 바뀌면 한 행만 남는다', (select array_agg(token) from public.friend_push_tokens), array[t.token(1, 'new')]);
   for k in 1..7 loop perform t.tick('1 second'); perform t.push(2, 'm' || k); end loop;
@@ -309,10 +314,13 @@ begin
   perform t.fails('null', format('select public.friend_register_push(null, %L)', t.key(1)), 'BAD_REQUEST');
   perform set_config('request.jwt.claim.sub', '', false);
   perform t.login(1);
-  perform t.eq('기기 키가 없으면 서버가 만들어 준다', public.friend_register_push(t.token(1), null) ~ '^[0-9a-f]{64}$', true);
-  perform t.login(2);
-  perform t.eq('남의 토큰을 기기 키 없이 등록해도 응답 형식이 같다', public.friend_register_push(t.token(1), null) ~ '^[0-9a-f]{64}$', true);
-  perform t.eq('기기 키 없이는 가져갈 수 없다', (select user_id from public.friend_push_tokens where token = t.token(1)), t.uid(1));
+  perform t.fails('기기 키가 없으면 등록할 수 없다', format('select public.friend_register_push(%L, null)', t.token(1)), 'BAD_REQUEST');
+  -- 등록 응답을 받지 못한 채 로그아웃하고 같은 기기에서 다른 회원이 켠다
+  perform public.friend_register_push(t.token(1), t.key(1));
+  perform set_config('request.jwt.claim.sub', '', false);
+  perform public.friend_unregister_push(t.key(1));
+  perform t.eq('로그아웃한 뒤 기기 키만으로 해제한다', (select count(*) from public.friend_push_tokens where token = t.token(1)), 0::bigint);
+  perform t.login(1); perform public.friend_register_push(t.token(1), t.key(1));
   perform set_config('request.jwt.claim.sub', '', false);
   perform t.fails('비로그인 등록 거절', format('select public.friend_register_push(%L, %L)', t.token(1), t.key(1)), '42501');
   update auth.users set banned_until = now() + interval '1 day' where id = t.uid(1); perform t.login(1);
@@ -371,15 +379,182 @@ begin
   perform t.clean();
 end $$;
 
--- 12. 역할로 직접 호출 ---------------------------------------------------------------------
-grant execute on all functions in schema t to authenticated, service_role;
+-- 12. 바로 보고 감추는 악용: 잠시 숨기기, 장소 숨기기, 연결 끊기, 가 봤어요, 부계정 -------------------------------
+do $$
+declare p uuid; q uuid; x uuid; k text; w integer; n integer; i integer; seen integer; pushed integer; days integer;
+begin
+  foreach k in array array['pause', 'hide', 'disconnect'] loop
+    perform t.clean();
+    perform t.old(2, '온량', 37.5); perform t.old(2, '난포', 37.6);
+    p := t.pair(1, 2); x := t.put(1, '온량', 37.5);
+    perform t.eq('먼저 바로 본다', t.notice(1), array['친구2:온량']);
+    perform t.login(1);
+    case k
+      when 'pause' then perform public.friend_set_profile('친구1', true); perform public.friend_set_profile('친구1', false); update public.friend_profiles set hidden_until = null;
+      when 'hide' then perform public.friend_set_place_excluded(x, true); delete from public.friend_hidden_places;
+      when 'disconnect' then perform public.friend_disconnect(p); p := t.pair(1, 2);
+    end case;
+    perform t.at('2026-12-08 10:00'); perform t.put(1, '난포', 37.6);
+    perform t.eq(k || ': 되돌려도 다음부터 바로 보이지 않는다', t.notice(1), '{}'::text[]);
+    perform t.at('2026-12-08 19:00');
+    perform t.prepare();
+    perform t.eq(k || ': 저녁에는 친구와 함께 본다', '난포' = any (t.names(1, p)) and '난포' = any (t.names(2, p)), true);
+  end loop;
+  perform t.clean();
+  perform t.old(2, '온량', 37.5); perform t.old(2, '난포', 37.6); p := t.pair(1, 2);
+  perform t.put(1, '온량', 37.5); perform t.notice(1);
+  perform t.login(2); perform public.friend_set_profile('친구2', true); perform public.friend_set_profile('친구2', false); update public.friend_profiles set hidden_until = null;
+  perform t.put(1, '난포', 37.6);
+  perform t.eq('친구가 숨긴 것은 저장한 사람의 벌칙이 아니다', t.notice(1), array['친구2:난포']);
+  perform t.at('2026-12-02 19:00');
+  perform t.login(1); perform public.friend_set_profile('친구1', true);
+  perform t.eq('친구에게 보인 뒤에 숨긴 것은 벌칙이 아니다', (select count(*) from public.friend_reveals where evaded), 0::bigint);
+
+  -- 8주 동안 매주 바로 보고 잠시 숨긴다
+  perform t.clean();
+  for i in 1..60 loop perform t.old(2, '가게' || i, 37 + i * 0.01); end loop;
+  p := t.pair(1, 2); perform t.push(2); seen := 0; pushed := 0; n := 0;
+  for w in 1..8 loop
+    perform t.at('2026-12-06 12:00'); perform t.tick(make_interval(days => 7 * (w - 1)));
+    for i in 1..3 loop n := n + 1; perform t.put(1, '가게' || n, 37 + n * 0.01); end loop;
+    seen := seen + cardinality(t.notice(1));
+    perform t.login(1); perform public.friend_set_profile('친구1', true);
+    perform t.tick('7 hours'); pushed := pushed + cardinality(t.evening());
+    perform t.login(1); perform public.friend_set_profile('친구1', false); update public.friend_profiles set hidden_until = null;
+  end loop;
+  perform t.eq('잠시 숨기기 반복: 8주에 바로 본 곳 6곳 이하', seen <= 6, true);
+
+  -- 21일 동안 날마다 바로 보고 가 봤어요를 켰다 끈다
+  perform t.clean();
+  for i in 1..60 loop perform t.old(2, '가게' || i, 37 + i * 0.01); end loop;
+  p := t.pair(1, 2); perform t.push(2); seen := 0; pushed := 0; n := 0; days := 0;
+  for w in 0..20 loop
+    perform t.at('2026-12-02 12:00'); perform t.tick(make_interval(days => w));
+    for i in 1..2 loop n := n + 1; perform t.put(1, '가게' || n, 37 + n * 0.01); end loop;
+    i := cardinality(t.notice(1)); seen := seen + i; days := days + (i > 0)::integer;
+    update public.places set visited_at = now() where user_id = t.uid(1) and created_at > public.friend_now() - interval '1 hour';
+    perform t.tick('8 hours'); pushed := pushed + cardinality(t.evening());
+    update public.places set visited_at = null where user_id = t.uid(1);
+  end loop;
+  perform t.eq('가 봤어요 반복: 바로 본 날마다 친구에게 알린다', pushed, days);
+  perform t.eq('가 봤어요 반복: 바로 본 곳은 모두 친구 목록에 있다', cardinality(t.names(2, p)) >= seen, true);
+
+  -- A의 저장 수를 B가 부계정과의 하루 상한으로 세지 못한다
+  for n in 0..3 loop
+    perform t.clean();
+    for i in 1..5 loop perform t.old(2, '비집' || i, 37 + i * 0.01); perform t.old(3, '씨집' || i, 38 + i * 0.01); end loop;
+    p := t.pair(1, 2); q := t.pair(2, 3);
+    for i in 1..n loop perform t.put(1, '비집' || i, 37 + i * 0.01); end loop; perform t.notice(1);
+    perform t.tick('1 hour');
+    for i in 1..3 loop perform t.put(2, '씨집' || i, 38 + i * 0.01); end loop;
+    perform t.eq(format('상대가 %s곳을 저장해도 부계정과 겹쳐 보는 수가 같다', n), cardinality(t.notice(2)), 3);
+  end loop;
+  -- 받는 쪽: 이미 보이게 된 곳은 세고, 알림에 적는 수는 3곳까지
+  perform t.clean();
+  for i in 1..9 loop perform t.old(1, '가게' || i, 37 + i * 0.01); end loop;
+  perform t.old(2, '나중', 39);
+  for i in 2..4 loop perform t.pair(1, i); end loop;
+  perform t.push(1);
+  for i in 1..3 loop
+    for n in 1..3 loop perform t.put(i + 1, '가게' || ((i - 1) * 3 + n), 37 + ((i - 1) * 3 + n) * 0.01); end loop;
+    perform t.notice(i + 1);
+  end loop;
+  perform t.at('2026-12-02 19:00');
+  perform t.eq('친구 세 명이 아홉 곳을 저장해도 한 통, 3곳', t.evening(), array[t.token(1) || '=3']);
+  perform t.put(1, '나중', 39);
+  perform t.eq('오늘 이미 보이게 된 곳은 하루 상한에 센다', t.notice(1), '{}'::text[]);
+  perform t.clean();
+end $$;
+
+-- 13. 일요일 저녁 저장, 나눠 실행하는 저녁 작업, 시도한 수 ------------------------------------------------
+do $$
+declare p uuid; u uuid; c jsonb; i integer;
+begin
+  perform t.clean(); perform t.old(2, '온량', 37.5); p := t.pair(1, 2); perform t.push(2);
+  perform t.at('2026-12-06 21:00'); perform t.put(1, '온량', 37.5);
+  perform t.at('2026-12-07 08:00');
+  perform t.eq('월요일 조회가 일요일 저녁 저장을 먼저 열지 않는다', t.names(2, p), '{}'::text[]);
+  perform t.eq('저장한 사람에게 안내한다', t.notice(1, null, false), array['친구2:온량']);
+  perform t.eq('응답을 잃으면 다음에 다시 안내한다', t.notice(1), array['친구2:온량']);
+  perform t.eq('본 것으로 남기면 나오지 않는다', t.notice(1), '{}'::text[]);
+  perform t.at('2026-12-07 19:00');
+  perform t.eq('월요일 저녁에 친구에게 알린다', t.evening(), array[t.token(2) || '=1']);
+  perform t.login(2);
+  update public.friend_matches set noticed_at = null;
+  perform public.friend_ack_notices(array[p], array[(select id from public.places where user_id = t.uid(2))]);
+  perform t.eq('친구가 내 안내를 본 것으로 바꿀 수 없다', (select count(*) from public.friend_matches where noticed_at is not null), 0::bigint);
+
+  perform t.clean(); perform t.old(2, '온량', 37.5); perform t.old(2, '난포', 37.6);
+  perform t.pair(1, 2); perform t.pair(2, 9); perform t.push(2);
+  perform t.put(1, '온량', 37.5); perform t.put(9, '난포', 37.6);
+  perform t.at('2026-12-02 19:00:10');
+  u := public.friend_alert_prepare(); perform public.friend_alert_compare(u);
+  perform t.eq('비교할 회원이 남았으면 아직 보내지 않는다', public.friend_alert_claim(100), '[]'::jsonb);
+  u := public.friend_alert_prepare();
+  perform t.eq('비교 중인 회원이 있어도 보내지 않는다', public.friend_alert_claim(100), '[]'::jsonb);
+  perform t.eq('비교를 시작한 회원은 다시 나오지 않는다', public.friend_alert_prepare(), null::uuid);
+  perform t.eq('대상이 아닌 회원은 비교하지 않는다', public.friend_alert_compare(t.uid(2)), false);
+  perform public.friend_alert_compare(u); perform t.prepare();
+  c := public.friend_alert_claim(100);
+  perform t.eq('모두 비교한 뒤 한 통에 두 곳', c -> 0 ->> 'count', '2');
+
+  -- 비교가 중단된 회원은 5분 뒤 한 번 더, 두 번까지. 다른 회원을 막지 않는다
+  perform t.clean(); perform t.old(2, '온량', 37.5); perform t.pair(1, 2); perform t.put(1, '온량', 37.5); perform t.old(4, '난포', 37.6); perform t.pair(3, 4); perform t.put(3, '난포', 37.6); perform t.push(4); perform t.push(2);
+  perform t.at('2026-12-02 19:00:10');
+  u := public.friend_alert_prepare();   -- 비교하지 않고 멈춘다
+  perform t.eq('멈춘 회원 다음 회원을 준다', public.friend_alert_prepare() <> u, true);
+  perform t.tick('11 seconds'); update public.friend_alert_runs set state = 'done' where user_id <> u;
+  perform t.eq('멈춘 회원은 10초 뒤 발송을 막지 않는다', public.friend_alert_claim(100), '[]'::jsonb);
+  perform t.tick('6 minutes');
+  perform t.eq('5분 뒤 한 번 더', public.friend_alert_prepare(), u);
+  perform public.friend_alert_finish(u, false); perform t.tick('6 minutes');
+  perform t.eq('두 번까지', public.friend_alert_prepare(), null::uuid);
+  update public.friend_alert_runs set state = 'pending';
+  perform t.eq('남은 회원이 있으면 40분 전에는 보내지 않는다', public.friend_alert_claim(100), '[]'::jsonb);
+  perform t.login(1); perform public.friend_saved_overlaps(null); update public.friend_matches set shared_at = '2026-12-02 19:00+09';
+  perform t.at('2026-12-02 19:40');
+  perform t.eq('40분이 지나면 보낸다', jsonb_array_length(public.friend_alert_claim(100)), 1);
+
+  -- 증거가 없으면 시도를 세지 않고, 시도는 하루 100번까지
+  perform t.clean(); perform t.old(2, '온량', 37.5); p := t.pair(1, 2);
+  perform t.put(1, '가짜', 37.5, null, false); perform t.notice(1); perform t.notice(1);
+  perform t.eq('분석 증거가 없으면 시도를 세지 않는다', (select count(*) from public.friend_compare_attempts), 0::bigint);
+  perform t.put(1, '온량', 37.5);
+  insert into public.friend_compare_attempts values (t.uid(1), '2026-12-02', 100);
+  perform t.eq('하루 시도 상한을 넘으면 비교하지 않는다', t.notice(1), '{}'::text[]);
+  perform t.at('2026-12-02 19:00'); perform t.push(2);
+  perform t.eq('저녁 비교는 상한과 관계없다', t.evening(), array[t.token(2) || '=1']);
+  -- 주변에 이름 키가 같은 저장이 너무 많으면 애매한 것으로 본다
+  perform t.clean();
+  for i in 1..21 loop perform t.old(2, '온량', 37.5 + i * 0.0000001); end loop;
+  p := t.pair(1, 2); perform t.put(1, '온량', 37.5);
+  perform t.eq('이름 키가 같은 주변 저장이 20곳을 넘으면 열지 않는다', t.notice(1), '{}'::text[]);
+  perform t.clean();
+end $$;
+
+-- 14. 역할로 직접 호출 ---------------------------------------------------------------------
+grant execute on all functions in schema t to anon, authenticated, service_role;
 select t.member(1), t.member(2), t.login(1);
 set role authenticated;
+select public.friend_push_registered(t.key(1));
+do $$ begin
+  perform t.fails('로그인 역할은 저녁 비교를 실행할 수 없다', format('select public.friend_alert_compare(%L)', t.uid(2)), '42501');
+  perform t.fails('로그인 역할은 감춘 기록을 바꿀 수 없다', format('select public.friend_mark_evaded(%L, null, true)', t.uid(2)), '42501');
+  perform t.fails('빈 확인 거절', 'select public.friend_ack_notices(''{}'', ''{}'')', 'BAD_REQUEST');
+  perform t.fails('길이가 다른 확인 거절', format('select public.friend_ack_notices(array[%L]::uuid[], ''{}'')', t.uid(2)), 'BAD_REQUEST');
+end $$;
 select t.eq('로그인 역할로 안내를 조회할 수 있다', public.friend_saved_overlaps(null), '{"notices": [], "pending": false}'::jsonb);
 do $$ begin
   perform t.fails('로그인 역할은 발송 목록을 가져갈 수 없다', 'select public.friend_alert_claim(1)', '42501');
   perform t.fails('로그인 역할은 토큰을 읽을 수 없다', 'select * from public.friend_push_tokens', '42501');
   perform t.fails('로그인 역할은 비교를 대신 실행할 수 없다', format('select public.friend_compare_saves(%L, true)', t.uid(2)), '42501');
+end $$;
+reset role;
+set role anon;
+select public.friend_unregister_push(t.key(1));
+do $$ begin
+  perform t.fails('비로그인은 등록할 수 없다', format('select public.friend_register_push(%L, %L)', t.token(1), t.key(1)), '42501');
+  perform t.fails('비로그인은 등록 여부를 볼 수 없다', format('select public.friend_push_registered(%L)', t.key(1)), '42501');
 end $$;
 reset role;
 set role service_role;
