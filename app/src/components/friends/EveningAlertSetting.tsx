@@ -7,7 +7,7 @@ import { isFriendPushOn, setFriendPush, verifyFriendPush } from '@/lib/friendPus
 import { readNotificationPermission } from '@/lib/notifications';
 import { useTheme } from '@/theme/useTheme';
 
-/** 저녁 알림 켜기. 등록과 권한 요청은 스위치를 켤 때만 하고, 화면을 열면 서버에 실제로 등록돼 있는지 확인한다 */
+/** 저녁 알림 켜기. 등록과 권한 요청은 스위치를 켤 때만 하고 화면을 열면 서버에 실제로 등록돼 있는지 확인한다 */
 export function EveningAlertSetting() {
   const { colors } = useTheme();
   const [on, setOn] = useState<boolean | null>(null);

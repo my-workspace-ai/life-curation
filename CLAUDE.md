@@ -45,7 +45,7 @@
 ### POC 실기기 검증 결과 (2026-12-01)
 | 항목 | 결과 |
 |---|---|
-| 공유 시트에 앱 표시 (iOS) | 됨. Personal Team(무료 계정)으로도 App Group 서명 통과 |
+| 공유 시트에 앱 표시 (iOS) | 됨. Personal Team(무료 계정)으로도 App Group 서명 통과 (빌드 9의 푸시 자격 추가 전) |
 | 공유 payload | URL 한 개만 옴 (`shareType: "url"`). YouTube는 `?si=`, Instagram은 `?knvt=`/`?img_index=` 같은 추적 파라미터가 붙음 |
 | YouTube 쇼츠 | 성공. 약 2초 |
 | Instagram 릴스·게시물 | 메타 태그 방식은 서버·일반 네트워크 모두 로그인 페이지만 받아 항상 실패 → HikerAPI로 교체 후 성공. 약 2~5초 |
@@ -57,6 +57,7 @@
 - Mac이 macOS 15(Sequoia)라 Xcode 26.3이 최신. Expo SDK 58의 `expo-modules-jsi`(58.0.24)가 Swift 6.2.4 동시성 검사로 컴파일되지 않는다 → `app/patches/expo-modules-jsi+58.0.24.patch`(`JavaScriptObject`를 `@unchecked Sendable`로)를 `patch-package`가 `npm install`/`npm ci` 뒤 `postinstall`로 자동 적용한다. 손으로 고칠 필요 없다. 이유·제거 조건은 `app/patches/README.md` (macOS·Xcode를 올려 패치 없이 빌드되면 지운다). `expo-modules-jsi` 버전이 바뀌면 패치를 다시 만든다.
 - `app/.npmrc`에 `legacy-peer-deps=true`. Expo SDK 58의 react 19.3.0 고정과 react-dom 19.3.1 peer 범위가 충돌해 기본 설정으론 ERESOLVE로 설치가 실패한다. lockfile도 이 설정으로 만든다. SDK를 올려 충돌이 없어지면 지운다.
 - 실기기 테스트는 Release 빌드(`npx expo run:ios --device <UDID> --configuration Release`)로 한다. Debug 빌드는 같은 Wi‑Fi의 Metro 접속이 필요한데 회사 네트워크에서 막혔다.
+- 빌드 9부터 Push Notifications capability(`aps-environment`)가 들어간다. Personal Team(무료 계정)으로는 실기기 로컬 빌드에 서명할 수 없어 유료 팀으로 서명한다. 빌드 9의 첫 EAS 빌드는 프로비저닝 프로필을 다시 만들어야 하므로 `--non-interactive` 없이 실행한다(`docs/setup.md` 6-3).
 
 ## 작업 방식: 오케스트레이터 + maker 서브에이전트 (ADR-015)
 메인 세션이 오케스트레이터다: 작업 분배, 계약 관리, 병합, 결정 정리, 디자인 sync(사용자와 직접).

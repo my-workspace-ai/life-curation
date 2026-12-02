@@ -87,7 +87,7 @@ function UnseenNotice() {
     const r = await friendsApi.savedOverlaps(null);
     if (!r.ok || !alive.current) return;
     setCopy((now) => noticeCopy(r.value.notices, 'unseen') ?? now);
-    // 그릴 수 없으면 본 것으로 남기지 않아 다음에 다시 안내한다
+    // 그릴 수 없으면 본 것으로 기록하지 않아 다음에 다시 안내한다
     if (r.value.notices.length > 0 && !blockedRef.current) void friendsApi.ackNotices(r.value.notices);
   }, []);
 

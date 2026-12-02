@@ -1,6 +1,6 @@
 /**
- * 친구 연결과 둘 다 찜한 곳 — 순수 함수 (Node 테스트용). RPC 호출은 friendsApi.ts.
- * 설계·위협 모델 docs/product/friends-overlap.md, 계약 docs/api-contract.md "친구".
+ * 친구 연결과 둘 다 찜한 곳: 순수 함수 (Node 테스트용). RPC 호출은 friendsApi.ts.
+ * 설계·위협 모델 docs/product/friends-overlap.md, 명세 docs/api-contract.md "친구".
  * 친구에게서 오는 값은 이름뿐이다. 겹친 곳은 서버가 내 장소 행으로 돌려준다.
  */
 export interface FriendState {
@@ -68,7 +68,7 @@ export function withTimeout<T>(work: PromiseLike<T>, ms: number, onTimeout: () =
   });
 }
 
-/** 새로 고친다. 늦어지면 onStale 로 앞서 본 값을 지우고, 결과가 오면 예약을 취소한다 */
+/** 새로 고친다. 늦어지면 onStale 로 앞서 본 값을 지우고 결과가 오면 예약을 취소한다 */
 export async function refreshOrClear<T>(work: PromiseLike<T>, onStale: () => void, ms: number = STALE_MS): Promise<T> {
   const timer = setTimeout(onStale, ms);
   try {

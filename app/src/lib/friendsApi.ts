@@ -52,7 +52,7 @@ export const friendsApi = {
   candidates: (): Promise<FriendResult<Candidate[]>> => call('friend_candidates', {}, parseCandidates),
   savedOverlaps: (postId: string | null): Promise<FriendResult<SavedOverlaps>> => call('friend_saved_overlaps', { p_post_id: postId }, parseSavedOverlaps),
   setAlert: (pairId: string, on: boolean) => call('friend_set_alert', { p_pair_id: pairId, p_on: on }, done),
-  /** 화면에 그린 안내를 본 것으로 남긴다 */
+  /** 화면에 그린 안내를 본 것으로 기록한다 */
   ackNotices: (notices: OverlapNotice[]) => call('friend_ack_notices', ackArgs(notices), done),
   registerPush: (token: string, deviceKey: string) => call('friend_register_push', { p_token: token, p_device_key: deviceKey }, bool),
   pushRegistered: (deviceKey: string) => call('friend_push_registered', { p_device_key: deviceKey }, bool),

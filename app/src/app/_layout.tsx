@@ -31,7 +31,7 @@ export default function RootLayout() {
   useNotificationRouting(ready && Boolean(useRootNavigationState()?.key));
   // 코스 도착 감시: 앱 시작·앞으로 올 때 12시간이 지났으면 끝낸다
   useCourseWatchHousekeeping();
-  // 겹침 알림: 이미 등록한 기기의 토큰을 새로 고치고, 로그아웃하면 해제한다
+  // 겹침 알림: 이미 등록한 기기의 토큰을 새로 고치고 로그아웃하면 해제한다
   useFriendPushHousekeeping();
 
   // 루트 뷰 배경도 모드에 맞춰 화면 전환·키보드 뒤로 흰 배경이 비치지 않게 한다

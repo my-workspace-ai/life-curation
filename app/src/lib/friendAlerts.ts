@@ -1,5 +1,5 @@
 /**
- * 겹침 안내와 저녁 알림 — 순수 함수 (Node 테스트용). 계약 docs/api-contract.md "겹침 알림".
+ * 겹침 안내와 저녁 알림: 순수 함수 (Node 테스트용). 명세 docs/api-contract.md "겹침 알림".
  * 푸시 등록은 friendPushCore.ts, 화면은 components/friends/FriendNotice.tsx.
  */
 export interface OverlapNotice {

@@ -115,7 +115,7 @@ test("다른 프로젝트의 토큰이 섞여 거절되면 나눠 보내 나머�
   });
   await s.run();
   const byId = Object.fromEntries(s.results().map((r: any) => [r.id, r.status]));
-  // 같은 묶음에서 다른 메시지가 통과했으므로 잘못된 토큰으로 보고 지운다 (전에는 failed로 남아 날마다 나눠 보냈다)
+  // 같은 묶음에서 다른 메시지가 통과했으므로 잘못된 토큰으로 판정해 지운다
   assert.deepEqual(byId, { i0: "sent", i1: "sent", i2: "sent", i3: "gone", i4: "sent" });
 });
 
@@ -192,7 +192,7 @@ test("나눠 보내는 조각마다 결과를 남기고 요청 수와 전체 마
   const status = s.results().map((r: any) => r.status);
   assert.equal(status.length, 100);
   assert.ok(status.includes("sent") && status.includes("gone") && status.includes("retry"));
-  // 첫 결과는 마지막 발송보다 먼저 남긴다
+  // 첫 결과는 마지막 발송보다 먼저 기록한다
   const first = s.calls.findIndex((c) => c.url.endsWith("friend_alert_result"));
   assert.ok(first < s.calls.map((c) => c.url).lastIndexOf(EXPO_SEND_ENDPOINT));
 

@@ -83,7 +83,7 @@ for round in 1 2 3; do
   for n in 70 71 72 73 74 74 73 72 71 70; do q "$(login $n) select public.friend_saved_overlaps(null)::text" >"$tmp/o$RANDOM$n" & done; wait
 done
 if grep -q 'ERROR\|deadlock' "$tmp"/*; then echo "저장 비교 오류"; cat "$tmp"/* | grep ERROR | head; exit 1; fi
-# 하루 상한은 저장한 쪽만 센다 (받는 쪽 수가 응답에 드러나지 않게 바꿨다)
+# 하루 상한은 저장한 쪽만 센다 (받는 쪽 수가 응답에 드러나지 않게)
 over=$(q "select count(*) from (select r.saver, count(distinct r.saver_place) n from public.friend_reveals r where r.kind = 'save' group by r.saver) x where n > 3")
 made=$(q "select count(*) from public.friend_reveals where kind = 'save'")
 [ "$over" = 0 ] && [ "$made" -gt 0 ] || { echo "하루 상한 초과 회원 $over, 열린 수 $made"; exit 1; }
@@ -123,7 +123,7 @@ case "$out" in *ERROR*|*WARNING*) echo "저장 비교 시간 초과: $out"; exit
 [ "$(q "select sum(compared) from public.friend_save_usage where user_id = t.uid(80)")" = 100 ] || { echo "비교 수가 다름"; exit 1; }
 echo "ok 저장 비교 친구 10명 × 1,000곳 $(python3 -c "print(round($t1 - $t0, 1))")초"
 rm -r "$tmp"
-# 10. 느린 비교 공격: 친구 10명이 같은 곳에 이름이 긴 1,000곳씩. 저장한 회원이 반복해서 비교해도 친구의 숨기기·끊기·차단이 막히지 않고, 다른 회원의 저녁 알림이 빠지지 않는다
+# 10. 느린 비교 공격: 친구 10명이 같은 곳에 이름이 긴 1,000곳씩. 저장한 회원이 반복해서 비교해도 친구의 숨기기·끊기·차단이 막히지 않고 다른 회원의 저녁 알림이 빠지지 않는다
 tmp=$(mktemp -d)
 sql >/dev/null <<'X5'
 delete from auth.users;

@@ -172,7 +172,11 @@ npx expo run:ios --device <UDID> --configuration Release
 ## 6-3. 저녁 겹침 알림 (빌드 9, 사용자가 직접)
 아래를 마치기 전에는 알림을 보내지 않는다. 저장할 때의 안내와 친구 목록은 마이그레이션과 빌드 9만으로 동작한다. 시크릿 값은 대화나 저장소에 적지 않는다.
 
-1. **APNs 키**: `cd app && eas credentials -p ios` → production → Push Notifications에서 키를 만들거나 올린다. Apple 개발자 팀에 APNs 키가 이미 있으면 그 키를 고른다. 앱 식별자의 Push Notifications capability는 다음 EAS 빌드에서 함께 켜지며, 이때 프로비저닝 프로필을 다시 만들겠다고 물으면 동의한다.
+1. **APNs 키**: `cd app && eas credentials -p ios` → production → Push Notifications에서 키를 만들거나 올린다. Apple 개발자 팀에 APNs 키가 이미 있으면 그 키를 고른다. 앱 식별자의 Push Notifications capability는 빌드 9의 첫 EAS 빌드에서 함께 켜진다. 이 빌드는 `--non-interactive` 없이 실행한다.
+   ```bash
+   cd app && eas build -p ios --profile production
+   ```
+   Apple 계정으로 로그인하고 프로비저닝 프로필을 다시 만들겠다고 물으면 동의한다(로그인은 직접 한다). 앞 빌드의 프로필에는 `aps-environment`가 없어 비대화형으로 올리면 서명에서 실패할 수 있다. 다음 빌드부터는 전처럼 `--non-interactive`로 올린다.
 2. **Expo 액세스 토큰**: expo.dev → 조직 → Robot users에서 이 프로젝트용 토큰을 만들고 Project settings → Push notifications에서 Enhanced Push Security를 켠다. 켜면 토큰을 아는 다른 사람이 알림을 보낼 수 없다.
 3. **함수 시크릿**: 전용 시크릿을 만들어 등록한다. `service_role` 키를 cron에 넣지 않는다(pg_net 대기열에 헤더가 잠시 남는다).
    ```bash
@@ -197,7 +201,7 @@ npx expo run:ios --device <UDID> --configuration Release
 5. **확인**: 19시 이후 `select status_code, error_msg from net._http_response order by created desc limit 5;`가 200이고 함수 로그에 `[friend-alerts] prepared=… sent=…`가 있는지 본다. 404면 시크릿이 다르거나 등록되지 않았다.
 6. **멈추기**: `select cron.unschedule('friend-alerts');` 또는 `supabase secrets unset FRIEND_ALERT_SECRET`.
 
-빌드 9부터 `aps-environment` 자격이 들어가 무료 Apple 계정(Personal Team)으로는 실기기 로컬 빌드에 서명할 수 없다. 유료 팀으로 서명한다.
+빌드 9부터 `aps-environment` 자격이 들어가 무료 Apple 계정(Personal Team)으로는 실기기 로컬 빌드에 서명할 수 없다. 유료 팀으로 서명한다. 로컬에서 만든 개발 빌드의 푸시는 APNs 개발 환경을 사용한다.
 
 ## 7. (선택) `redesign/expo-supabase`에 병합되면 자동 배포
 GitHub 저장소 → Settings → Secrets and variables → Actions 에 추가:

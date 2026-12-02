@@ -31,7 +31,7 @@ begin
   update public.friend_pairs set connected_at = public.friend_now() - interval '1 day' where id = p;
   return p;
 end $$;
--- 저장한 사람에게 보이는 안내의 장소. 앱처럼 그린 뒤 본 것으로 남긴다 (p_ack = false면 응답 유실)
+-- 저장한 사람에게 보이는 안내의 장소. 앱처럼 그린 뒤 본 것으로 기록한다 (p_ack = false면 응답 유실)
 create function t.notice(n integer, p_post uuid default null, p_ack boolean default true) returns text[] language plpgsql as $$
 declare v jsonb; v_out text[]; a uuid[]; b uuid[];
 begin

@@ -10,7 +10,7 @@ import type { Session } from '@supabase/supabase-js';
 import { AUTH_REDIRECT_URL, parseAuthCallback } from './authCallback';
 import { supabase } from './supabase';
 
-/** 로그아웃 전에 할 일 (푸시 토큰 해제 등). 세션이 아직 유효할 때 부르고, 늦거나 실패해도 로그아웃은 막지 않는다 */
+/** 로그아웃 전에 할 일 (푸시 토큰 해제 등). 세션이 아직 유효할 때 부르고 늦거나 실패해도 로그아웃은 막지 않는다 */
 const beforeSignOut: Array<() => Promise<unknown>> = [];
 const BEFORE_SIGN_OUT_MS = 3_000;
 

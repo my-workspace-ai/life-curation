@@ -247,7 +247,7 @@ begin
       end loop;
     end loop;
   exception when query_canceled or others then
-    -- statement_timeout이나 계산 오류. 시도한 수를 남기려고 여기서 멈추고 계산을 마친 곳까지 기록한다
+    -- statement_timeout이나 계산 오류. 시도한 수를 기록하려고 여기서 멈추고 계산을 마친 곳까지 기록한다
     if sqlstate <> '57014' then raise warning 'friend_compare_saves: %', sqlstate; end if;
     v_ok := false;
   end;
@@ -301,7 +301,7 @@ end;
 $$;
 
 -- 저장한 사람의 안내. p_post_id가 있으면 그 게시물만, 없으면 아직 보지 않은 것. 응답의 장소는 모두 본인의 저장이다.
--- 비교가 실패하거나 멈춰도 저장에는 영향이 없다. 본 것으로 남기는 것은 friend_ack_notices
+-- 비교가 실패하거나 멈춰도 저장에는 영향이 없다. 본 것은 따로 기록한다: friend_ack_notices
 create function public.friend_saved_overlaps(p_post_id uuid) returns jsonb language plpgsql security definer set search_path = '' set statement_timeout = '7s' as $$
 declare
   v_uid uuid := public.friend_me();
@@ -336,7 +336,7 @@ begin
 end;
 $$;
 
--- 앱이 안내를 그린 뒤 본 것으로 남긴다. 응답을 받지 못하면 다음에 다시 안내한다. 두 배열은 같은 순서의 연결 id와 내 장소 id
+-- 앱이 안내를 그린 뒤 본 것으로 기록한다. 응답을 받지 못하면 다음에 다시 안내한다. 두 배열은 같은 순서의 연결 id와 내 장소 id
 create function public.friend_ack_notices(p_pair_ids uuid[], p_place_ids uuid[]) returns void language plpgsql security definer set search_path = '' as $$
 declare v_uid uuid := public.friend_me();
 begin
@@ -412,7 +412,7 @@ create function public.friend_alert_day() returns date language sql stable set s
 $$;
 
 -- 지금 이 회원에게 알릴 곳. 부를 때마다 연결·숨기기·정지·삭제를 다시 확인한다.
--- 저장한 사람의 방문과 마감은 비교할 때의 값만 쓴다 (바로 본 뒤 가 봤어요로 알림을 막지 못하게). 받는 사람의 방문은 본인 값이라 다시 확인한다
+-- 저장한 사람의 방문과 마감은 비교할 때의 값만 사용한다 (바로 본 뒤 가 봤어요로 알림을 막지 못하게). 받는 사람의 방문은 본인 값이라 다시 확인한다
 create function public.friend_alert_items(p_user uuid, p_day date) returns table (pair_id uuid, place_id uuid) language sql stable security definer set search_path = '' as $$
   select p.id, mine.id
     from public.friend_pairs p
@@ -425,7 +425,7 @@ create function public.friend_alert_items(p_user uuid, p_day date) returns table
 $$;
 
 -- 앱을 열지 않은 회원의 저장(공유 확장)을 비교할 다음 회원. 없으면 null. 비교(friend_alert_compare)와 다른 트랜잭션으로 부른다.
--- 순서는 날마다 다르게 섞고, 다른 실행이 가져가는 중인 회원은 건너뛴다
+-- 순서는 날마다 다르게 섞고 다른 실행이 가져가는 중인 회원은 건너뛴다
 create function public.friend_alert_prepare() returns uuid language plpgsql security definer set search_path = '' as $$
 declare
   v_day date := public.friend_alert_day();
@@ -476,7 +476,7 @@ create function public.friend_alert_finish(p_user uuid, p_ok boolean) returns vo
    where r.user_id = p_user and r.day = public.friend_alert_day() and r.state = 'running'
 $$;
 
--- 보낼 것을 가져간다. 가져간 뒤 결과를 남기지 못하면 다시 보내지 않는다 (두 번 보내는 것보다 빠뜨리는 것을 고른다)
+-- 보낼 것을 가져간다. 가져간 뒤 결과를 기록하지 못하면 다시 보내지 않는다 (두 번 보내는 것보다 빠뜨리는 것을 고른다)
 create function public.friend_alert_claim(p_limit integer) returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
   v_day date := public.friend_alert_day();

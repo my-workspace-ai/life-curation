@@ -1,6 +1,6 @@
-// friend-alerts Edge Function: 저녁에 겹침 알림을 Expo 푸시로 보낸다. 계약: docs/api-contract.md "겹침 알림".
+// friend-alerts Edge Function: 저녁에 겹침 알림을 Expo 푸시로 보낸다. 명세: docs/api-contract.md "겹침 알림".
 // pg_cron이 전용 시크릿(x-friend-alert-secret)으로 부른다. 무엇을 보낼지·시간·중복 방지는 DB(friend_alert_*)가 판단한다.
-// 시크릿이 없거나 다르면 404 (꺼진 것과 구분하지 않는다). 로그에는 수만 남기고 토큰·회원·장소는 남기지 않는다.
+// 시크릿이 없거나 다르면 404 (꺼진 것과 구분하지 않는다). 로그에는 수만 기록하고 토큰·회원·장소는 기록하지 않는다.
 import type { FetchLike } from "../_shared/types.ts";
 import { normalizeSupabaseUrl } from "../_shared/supabase.ts";
 
@@ -22,7 +22,7 @@ const RESULT_TRIES = 3;
 const RESULT_WAIT_MS = 500;
 const RPC_TIMEOUT_MS = 10_000;
 const EXPO_TIMEOUT_MS = 15_000;
-/** 비교에 쓰는 시간. 발송 시간을 남긴다 */
+/** 비교에 사용하는 시간. 발송 시간을 남긴다 */
 const PREPARE_BUDGET_MS = 40_000;
 /** 늦게 도착하지 않게 세 시간 뒤에는 버린다 */
 const TTL_SECONDS = 3 * 3_600;
@@ -141,7 +141,7 @@ export async function handleFriendAlerts(req: Request, deps: FriendAlertDeps): P
   const left = () => RUN_BUDGET_MS - (nowMs() - begun);
   const count: Record<Status, number> = { sent: 0, retry: 0, failed: 0, done: 0, gone: 0 };
   let unsaved: Result[] = [];
-  /** 결과를 남긴다. 같은 결과를 두 번 남겨도 DB가 한 번만 반영하므로 응답을 잃어도 다시 부른다 */
+  /** 결과를 기록한다. 같은 결과를 두 번 기록해도 DB가 한 번만 반영하므로 응답을 잃어도 다시 부른다 */
   const report = async (results: Result[]) => {
     if (results.length === 0) return;
     for (const r of results) count[r.status] += 1;
@@ -159,7 +159,7 @@ export async function handleFriendAlerts(req: Request, deps: FriendAlertDeps): P
 
   let requests = 0;
   let accepted = false;
-  /** 한 묶음을 보내고 바로 결과를 남긴다. 요청 자체가 거절되면(다른 프로젝트의 토큰이 섞임 등) 나눠 보내 나머지를 살린다 */
+  /** 한 묶음을 보내고 바로 결과를 기록한다. 요청 자체가 거절되면(다른 프로젝트의 토큰이 섞임 등) 나눠 보내 나머지를 살린다 */
   const send = async (items: Claimed[]): Promise<void> => {
     const all = (status: Status) => report(items.map((c) => ({ id: c.id, status })));
     // 남은 시간이나 요청 수가 없으면 다음 실행에 맡긴다
@@ -253,7 +253,7 @@ export async function handleFriendAlerts(req: Request, deps: FriendAlertDeps): P
       if (items.length === 0) return;
       // 회원마다 기기가 여럿이라 상한보다 조금 넘을 수 있다
       for (let k = 0; k < items.length; k += BATCH_SIZE) await send(items.slice(k, k + BATCH_SIZE));
-      // 이번 실행에서 다시 시도하지 않는다 (20분 뒤). 결과를 남기지 못하면 더 가져가지 않는다
+      // 이번 실행에서 다시 시도하지 않는다 (20분 뒤). 결과를 기록하지 못하면 더 가져가지 않는다
       if (count.retry > 0 || unsaved.length > 0) return;
     }
   });

@@ -244,7 +244,7 @@ begin
       when 'ended' then update public.places set ends_on = '2026-12-01' where id = x;
     end case;
     perform t.at('2026-12-02 19:00');
-    -- 저장한 사람의 방문과 마감은 비교할 때의 값을 쓴다. 알림을 막는 데 쓸 수 없고 알림의 유무로 방문이 드러나지도 않는다
+    -- 저장한 사람의 방문과 마감은 비교할 때의 값을 사용한다. 알림을 막을 수 없고 알림의 유무로 방문이 드러나지도 않는다
     perform t.eq('발송 직전 ' || k || case when k in ('visit_saver', 'ended') then ' → 그대로 보낸다' else ' → 보내지 않는다' end, t.evening(),
       case when k in ('visit_saver', 'ended') then array[t.token(2) || '=1'] else '{}'::text[] end);
   end loop;
@@ -449,7 +449,7 @@ begin
     for i in 1..3 loop perform t.put(2, '씨집' || i, 38 + i * 0.01); end loop;
     perform t.eq(format('상대가 %s곳을 저장해도 부계정과 겹쳐 보는 수가 같다', n), cardinality(t.notice(2)), 3);
   end loop;
-  -- 받는 쪽: 이미 보이게 된 곳은 세고, 알림에 적는 수는 3곳까지
+  -- 받는 쪽: 이미 보이게 된 곳은 세고 알림에 적는 수는 3곳까지
   perform t.clean();
   for i in 1..9 loop perform t.old(1, '가게' || i, 37 + i * 0.01); end loop;
   perform t.old(2, '나중', 39);
@@ -515,7 +515,7 @@ begin
   perform t.at('2026-12-02 19:40');
   perform t.eq('40분이 지나면 보낸다', jsonb_array_length(public.friend_alert_claim(100)), 1);
 
-  -- 증거가 없으면 시도를 세지 않고, 시도는 하루 100번까지
+  -- 증거가 없으면 시도를 세지 않고 시도는 하루 100번까지
   perform t.clean(); perform t.old(2, '온량', 37.5); p := t.pair(1, 2);
   perform t.put(1, '가짜', 37.5, null, false); perform t.notice(1); perform t.notice(1);
   perform t.eq('분석 증거가 없으면 시도를 세지 않는다', (select count(*) from public.friend_compare_attempts), 0::bigint);

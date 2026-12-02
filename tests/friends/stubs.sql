@@ -1,4 +1,4 @@
--- Supabase가 제공하는 역할·스키마 중 마이그레이션이 쓰는 것만 만든다 (테스트 전용)
+-- Supabase가 제공하는 역할·스키마 중 마이그레이션이 사용하는 것만 만든다 (테스트 전용)
 create role anon nologin;
 create role authenticated nologin;
 create role service_role nologin bypassrls;

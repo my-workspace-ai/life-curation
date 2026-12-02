@@ -1,8 +1,8 @@
 /**
  * 저녁 겹침 알림의 기기 등록 (iOS). 상태와 순서는 friendPushCore.ts, 서버는 friend_register_push.
  * - 알림 권한은 설정 스위치를 켤 때만 묻는다
- * - 푸시 토큰 이벤트(addPushTokenListener)는 듣지 않는다. 토큰을 요청할 때마다 이벤트가 와서 등록이 끝없이 반복되고,
- *   토큰이 바뀌는 드문 경우는 하루 한 번의 새로 고침으로 충분하다
+ * - addPushTokenListener 사용 금지. 토큰을 요청할 때마다 이벤트가 와서 등록이 끝없이 반복된다.
+ *   바뀐 토큰은 하루 한 번의 새로 고침으로 등록한다
  */
 import { useEffect } from 'react';
 import { AppState, Platform } from 'react-native';

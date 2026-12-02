@@ -1,7 +1,7 @@
 -- 친구 연결과 둘 다 찜한 곳 (설계·위협 모델 docs/product/friends-overlap.md, API 명세 docs/api-contract.md "친구")
 -- 1. 원본 posts·places RLS는 그대로 본인만. 친구에게서 온 값은 이름(nickname)뿐이고 겹친 곳은 요청한 회원 자신의 장소 행으로 돌려준다.
 -- 2. 테이블은 앱 역할·service_role 모두 직접 접근할 수 없다. security definer RPC만 사용한다.
--- 3. 떠보기를 줄이는 상한은 friend_limit 한곳에 있다. 첫 연결 뒤에는 저장할 때의 비교(20261202230000)와 주 1회 비교가 주 상한을 함께 쓴다.
+-- 3. 떠보기를 줄이는 상한은 friend_limit 한곳에 있다. 첫 연결 뒤에는 저장할 때의 비교(20261202230000)와 주 1회 비교가 주 상한을 함께 사용한다.
 --    연결을 끊었다 이어도, 장소를 지웠다 다시 저장해도 상한을 다시 주지 않는다 (friend_reveals).
 -- 오류: 없음·권한 없음·만료·차단 = P0002 'NOT_FOUND'(구분하지 않는다), 입력 = 22023 'BAD_REQUEST',
 --       22023 'NICKNAME_REQUIRED'·'LIMIT_EXCEEDED'·'HIDE_LIMIT', 비로그인·정지·탈퇴·익명 = 42501.
@@ -186,7 +186,7 @@ create function public.friend_name_key(p text) returns text language sql immutab
   select regexp_replace(lower(normalize(coalesce(p, ''), NFKC)), '[^0-9a-z+가-힣ㄱ-ㅎㅏ-ㅣぁ-ヿ一-龥]+', '', 'g')
 $$;
 
--- 기호까지 비교하는 이름 ("A&B"와 "AB", "1/2"과 "12"를 구분한다). 띄어쓰기와 양 끝의 문장 부호만 지우고, 숫자 사이의 띄어쓰기는 남긴다
+-- 기호까지 비교하는 이름 ("A&B"와 "AB", "1/2"과 "12"를 구분한다). 띄어쓰기와 양 끝의 문장 부호만 지우고 숫자 사이의 띄어쓰기는 남긴다
 create function public.friend_name_sig(p text) returns text language sql immutable set search_path = '' as $$
   select regexp_replace(regexp_replace(regexp_replace(lower(normalize(coalesce(p, ''), NFKC)), '([0-9])\s+(?=[0-9])', '\1_', 'g'), '\s+', '', 'g'),
     '^[!?~.,''"‘’“”]+|[!?~.,''"‘’“”]+$', '', 'g')
@@ -279,7 +279,7 @@ create function public.friend_limit(p text) returns integer language sql immutab
     when 'first_compare' then 100   -- 첫 연결: 회원마다 비교하는 곳
     when 'first_reveal' then 10     -- 첫 연결: 열리는 곳 (연결한 주의 주 상한이기도 하다)
     when 'week_reveal' then 5       -- 연결마다 한 주에 열리는 곳 (저장할 때 + 주 1회 비교)
-    when 'batch_reveal' then 2      -- 그중 주 1회 비교가 쓸 수 있는 몫
+    when 'batch_reveal' then 2      -- 그중 주 1회 비교의 몫
     when 'day_reveal' then 3        -- 저장할 때 하루에 열리는 곳 (저장한 회원마다). 저녁 알림에 적는 수의 상한이기도 하다
     when 'batch_compare' then 5     -- 주 1회 비교: 회원마다 한 주에 새로 비교하는 곳
     when 'save_compare' then 15     -- 저장할 때: 연결마다 회원이 한 주에 비교하는 곳
@@ -369,7 +369,7 @@ returns table (place_a uuid, place_b uuid, week date) language sql stable securi
      and not public.friend_is_hidden(a) and not public.friend_is_hidden(b)
 $$;
 
--- 이 회원에게 보이는 겹친 곳. 저장할 때 열린 곳은 저녁 시각이 되어야 양쪽에 보이고, 저장한 사람은 instant면 먼저 본다
+-- 이 회원에게 보이는 겹친 곳. 저장할 때 열린 곳은 저녁 시각이 되어야 양쪽에 보이고 저장한 사람은 instant면 먼저 본다
 create function public.friend_shown_matches(p_pair uuid, p_user uuid)
 returns table (place_id uuid, week date, source text, saver uuid, noticed_at timestamptz) language sql stable security definer set search_path = '' as $$
   select case when p.user_a = p_user then m.place_a else m.place_b end, m.week, m.source, m.saver, m.noticed_at
@@ -411,7 +411,7 @@ begin
 end;
 $$;
 
--- 이번 주 비교를 한 번 실행한다. 연결 행을 잠가 양쪽이 동시에 불러도 한 번만 실행하고, 결과는 양쪽에 같다.
+-- 이번 주 비교를 한 번 실행한다. 연결 행을 잠가 양쪽이 동시에 불러도 한 번만 실행하고 결과는 양쪽에 같다.
 create function public.friend_run_batch(p_pair uuid) returns void language plpgsql security definer set search_path = '' as $$
 declare
   p public.friend_pairs;
@@ -616,7 +616,7 @@ begin
 end;
 $$;
 
--- 초대한 사람이 친구에게 들은 숫자로 확정한다. 다섯 번 틀리면 초대가 끝난다 (횟수를 남기려고 오류 대신 결과로 돌려준다)
+-- 초대한 사람이 친구에게 들은 숫자로 확정한다. 다섯 번 틀리면 초대가 끝난다 (횟수를 기록하려고 오류 대신 결과로 돌려준다)
 create function public.friend_confirm_invite(p_id uuid, p_check_code text) returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
   v_uid uuid := public.friend_me();
