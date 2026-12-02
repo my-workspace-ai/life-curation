@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
-import { EMPTY_PUSH_RECORD, friendNotificationRouteOf, hasStalePush, noticeCopy, OVERLAP_CONSENT, parsePushRecord, parseSavedOverlaps, PUSH_REFRESH_MS, shouldRefreshPush, type OverlapNotice } from '../friendAlerts.ts';
+import { ackArgs, friendNotificationRouteOf, noticeCopy, OVERLAP_CONSENT, parseSavedOverlaps, type OverlapNotice } from '../friendAlerts.ts';
 
 const P1 = '11111111-1111-4111-8111-111111111111';
 const P2 = '22222222-2222-4222-8222-222222222222';
@@ -37,28 +37,9 @@ test('알림 링크: 친구 화면만 연다', () => {
   assert.equal(friendNotificationRouteOf(null), null);
 });
 
-test('토큰 새로 고침은 같은 계정으로 등록한 지 하루가 지났을 때만', () => {
-  const r = { userId: 'u', token: 't', at: 1_000, off: false };
-  assert.equal(shouldRefreshPush(r, 'u', 1_000 + PUSH_REFRESH_MS), true);
-  assert.equal(shouldRefreshPush(r, 'u', 1_000 + PUSH_REFRESH_MS - 1), false);
-  assert.equal(shouldRefreshPush(r, 'u', 0), true);
-  assert.equal(shouldRefreshPush({ ...r, off: true }, 'u', 1e12), false);
-  assert.equal(shouldRefreshPush(r, 'other', 1e12), false);
-  assert.equal(shouldRefreshPush(r, null, 1e12), false);
-  assert.equal(shouldRefreshPush(EMPTY_PUSH_RECORD, 'u', 1e12), false);
-});
-
-test('로그아웃·계정 전환이면 남은 등록을 해제한다', () => {
-  const r = { userId: 'u', token: 't', at: 1, off: false };
-  assert.equal(hasStalePush(r, null), true);
-  assert.equal(hasStalePush(r, 'other'), true);
-  assert.equal(hasStalePush(r, 'u'), false);
-  assert.equal(hasStalePush(EMPTY_PUSH_RECORD, null), false);
-});
-
-test('기기 기록이 깨져도 기본값', () => {
-  for (const raw of [null, '', '{', '[]', '"x"']) assert.deepEqual(parsePushRecord(raw), EMPTY_PUSH_RECORD);
-  assert.deepEqual(parsePushRecord('{"userId":"u","token":"t","at":"x","off":true}'), { userId: 'u', token: 't', at: 0, off: true });
+test('본 안내: 연결과 장소를 짝지어 100개까지', () => {
+  assert.deepEqual(ackArgs([one(P1, '민지', 'a', 'b'), one(P2, '지우', 'a')]), { p_pair_ids: [P1, P1, P2], p_place_ids: ['a', 'b', 'a'] });
+  assert.equal(ackArgs([one(P1, '민지', ...Array.from({ length: 120 }, (_, i) => `p${i}`))]).p_place_ids.length, 100);
 });
 
 test('동의 문구는 수락 화면과 초대 확인에 들어간다', () => {
@@ -73,4 +54,12 @@ test('권한을 묻는 호출은 설정 스위치(setFriendPush)에만 있다', 
   const src = readFileSync(new URL('../friendPush.ts', import.meta.url), 'utf8');
   assert.equal(src.match(/enableShareNotifications\(\)/g)?.length, 1);
   assert.equal(/requestPermissionsAsync|ensureNotificationPermission/.test(src), false);
+});
+
+test('푸시 토큰 이벤트를 듣지 않고, 화면을 여는 것만으로 등록하지 않는다', () => {
+  const read = (f: string) => readFileSync(new URL(f, import.meta.url), 'utf8');
+  assert.equal(/Notifications\.addPushTokenListener/.test(read('../friendPush.ts')), false);
+  assert.match(read('../friendPush.ts'), /setAutoServerRegistrationEnabledAsync\(false\)/);
+  assert.equal(/friendPush/.test(read('../../app/friends/join.tsx')), false);
+  assert.match(read('../../components/friends/EveningAlertSetting.tsx'), /finally \{/);
 });

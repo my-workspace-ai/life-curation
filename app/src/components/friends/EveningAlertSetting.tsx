@@ -3,28 +3,27 @@ import { AppState, Platform, Switch } from 'react-native';
 
 import { FriendSection, Muted, Name } from '@/components/friends/FriendUi';
 import { alertFailure } from '@/lib/haptics';
-import { isFriendPushOn, registerFriendPush, setFriendPush } from '@/lib/friendPush';
+import { isFriendPushOn, setFriendPush, verifyFriendPush } from '@/lib/friendPush';
 import { readNotificationPermission } from '@/lib/notifications';
 import { useTheme } from '@/theme/useTheme';
 
-/** 저녁 알림 켜기. 친구가 있고 알림을 이미 허용했으면 화면을 열 때 등록하고, 권한은 스위치를 켤 때만 묻는다 */
+/** 저녁 알림 켜기. 등록과 권한 요청은 스위치를 켤 때만 하고, 화면을 열면 서버에 실제로 등록돼 있는지 확인한다 */
 export function EveningAlertSetting() {
   const { colors } = useTheme();
   const [on, setOn] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
   const alive = useRef(true);
 
-  const refresh = useCallback(async () => {
-    await registerFriendPush();
-    const value = await isFriendPushOn();
+  const refresh = useCallback(async (read: () => Promise<boolean>) => {
+    const value = await read();
     if (alive.current) setOn(value);
   }, []);
 
   useEffect(() => {
     alive.current = true;
-    void refresh();
+    void refresh(verifyFriendPush);
     const sub = AppState.addEventListener('change', (s) => {
-      if (s === 'active') void refresh();
+      if (s === 'active') void refresh(isFriendPushOn);
     });
     return () => {
       alive.current = false;
@@ -36,10 +35,16 @@ export function EveningAlertSetting() {
 
   const change = async (value: boolean) => {
     setBusy(true);
-    const result = await setFriendPush(value);
+    let result = false;
+    try {
+      result = await setFriendPush(value);
+    } finally {
+      if (alive.current) {
+        setOn(result);
+        setBusy(false);
+      }
+    }
     if (!alive.current) return;
-    setOn(result);
-    setBusy(false);
     // 권한을 거부했으면 설정 앱이 열린다. 허용했는데도 등록하지 못했을 때만 알린다
     if (value && !result && (await readNotificationPermission()) === 'granted') {
       alertFailure('지금은 켤 수 없어요', '서버나 앱 업데이트가 끝나면 쓸 수 있어요. 겹친 곳은 이 화면에서 볼 수 있어요.');

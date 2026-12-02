@@ -5,7 +5,7 @@ import {
   CALL_TIMEOUT_MS, classifyFriendError, parseAccepted, parseCandidates, parseConfirm, parseFriendState, parseInvite, parseOverlaps, withTimeout,
   type Candidate, type ConfirmResult, type FriendError, type FriendOverlaps, type FriendState,
 } from './friends';
-import { parseSavedOverlaps, type SavedOverlaps } from './friendAlerts';
+import { ackArgs, parseSavedOverlaps, type OverlapNotice, type SavedOverlaps } from './friendAlerts';
 import { supabase } from './supabase';
 
 export type FriendResult<T> = { ok: true; value: T } | { ok: false; error: FriendError };
@@ -29,6 +29,7 @@ async function call<T>(fn: string, args: Record<string, unknown>, parse: (raw: u
 }
 
 const done = (): true => true;
+const bool = (raw: unknown): boolean | null => (typeof raw === 'boolean' ? raw : null);
 
 export const friendsApi = {
   state: (): Promise<FriendResult<FriendState>> => call('friend_state', {}, parseFriendState),
@@ -51,8 +52,10 @@ export const friendsApi = {
   candidates: (): Promise<FriendResult<Candidate[]>> => call('friend_candidates', {}, parseCandidates),
   savedOverlaps: (postId: string | null): Promise<FriendResult<SavedOverlaps>> => call('friend_saved_overlaps', { p_post_id: postId }, parseSavedOverlaps),
   setAlert: (pairId: string, on: boolean) => call('friend_set_alert', { p_pair_id: pairId, p_on: on }, done),
-  registerPush: (token: string, deviceKey: string | null) =>
-    call('friend_register_push', { p_token: token, p_device_key: deviceKey }, (raw) => (typeof raw === 'string' ? raw : null)),
+  /** 화면에 그린 안내를 본 것으로 남긴다 */
+  ackNotices: (notices: OverlapNotice[]) => call('friend_ack_notices', ackArgs(notices), done),
+  registerPush: (token: string, deviceKey: string) => call('friend_register_push', { p_token: token, p_device_key: deviceKey }, bool),
+  pushRegistered: (deviceKey: string) => call('friend_push_registered', { p_device_key: deviceKey }, bool),
   unregisterPush: (deviceKey: string) => call('friend_unregister_push', { p_device_key: deviceKey }, done),
   setExcluded: (placeId: string, excluded: boolean) => call('friend_set_place_excluded', { p_place_id: placeId, p_excluded: excluded }, done),
 };

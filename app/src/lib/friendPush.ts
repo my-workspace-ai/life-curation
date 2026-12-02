@@ -1,134 +1,101 @@
 /**
- * 저녁 겹침 알림의 푸시 토큰 등록·해제 (iOS). 판단은 friendAlerts.ts, 서버는 friend_register_push.
- * - 권한은 여기서 묻지 않는다. 이미 허용했을 때만 등록하고, 설정에서 켤 때만 기존 권한 흐름(enableShareNotifications)을 쓴다
- * - 기기 키는 서버가 처음 등록할 때 만들어 준 값으로 키체인에 둔다. 토큰만으로는 다른 회원이 옮길 수 없다
- * - 로그아웃 전에 서버에서 지우고, 지우지 못하면 이 기기의 원격 알림 등록을 푼다 (Expo 가 DeviceNotRegistered 로 정리한다)
+ * 저녁 겹침 알림의 기기 등록 (iOS). 상태와 순서는 friendPushCore.ts, 서버는 friend_register_push.
+ * - 알림 권한은 설정 스위치를 켤 때만 묻는다
+ * - 푸시 토큰 이벤트(addPushTokenListener)는 듣지 않는다. 토큰을 요청할 때마다 이벤트가 와서 등록이 끝없이 반복되고,
+ *   토큰이 바뀌는 드문 경우는 하루 한 번의 새로 고침으로 충분하다
  */
 import { useEffect } from 'react';
 import { AppState, Platform } from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { uuid } from 'expo';
 import Constants from 'expo-constants';
 import * as Notifications from 'expo-notifications';
 import * as SecureStore from 'expo-secure-store';
 
 import { onBeforeSignOut } from './auth';
-import { EMPTY_PUSH_RECORD, hasStalePush, parsePushRecord, shouldRefreshPush, type PushRecord } from './friendAlerts';
+import { createFriendPush } from './friendPushCore';
 import { friendsApi } from './friendsApi';
 import { enableShareNotifications, readNotificationPermission } from './notifications';
 import { supabase } from './supabase';
 
-const RECORD_KEY = 'lc.friendPush';
-const DEVICE_KEY = 'lc.friendPushDevice';
+const STATE_KEY = 'lc.friendPush';
 const KEYCHAIN: SecureStore.SecureStoreOptions = { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY };
 
 const enabled = () => Platform.OS === 'ios' && supabase !== null;
+/** getExpoPushTokenAsync가 켜는 자동 등록을 끈다. 켜 두면 로그아웃한 뒤 앱을 다시 열 때 원격 알림이 다시 등록된다 */
+const stopAuto = () => Notifications.setAutoServerRegistrationEnabledAsync(false);
 
-async function read(): Promise<PushRecord> {
-  return parsePushRecord(await AsyncStorage.getItem(RECORD_KEY).catch(() => null));
-}
-
-const write = (r: PushRecord) => AsyncStorage.setItem(RECORD_KEY, JSON.stringify(r)).catch(() => undefined);
-
-async function currentUserId(): Promise<string | null> {
-  const { data } = (await supabase?.auth.getSession()) ?? { data: { session: null } };
-  return data.session?.user.id ?? null;
-}
-
-/** 등록과 해제가 엇갈리지 않게 한 줄로 실행한다 */
-let chain: Promise<unknown> = Promise.resolve();
-function inOrder<T>(work: () => Promise<T>): Promise<T> {
-  const next = chain.then(work, work);
-  chain = next.catch(() => undefined);
-  return next;
-}
-
-/** 이미 알림을 허용했고 끄지 않았으면 이 기기를 등록한다. 서버나 빌드가 준비되지 않았으면 조용히 false */
-export function registerFriendPush(): Promise<boolean> {
-  return inOrder(async () => {
-    if (!enabled()) return false;
+const push = createFriendPush({
+  load: () => SecureStore.getItemAsync(STATE_KEY, KEYCHAIN),
+  save: (raw) => SecureStore.setItemAsync(STATE_KEY, raw, KEYCHAIN),
+  // 무작위 uuid 두 개 (16진수 64자)
+  newKey: () => (uuid.v4() + uuid.v4()).replaceAll('-', '').toLowerCase(),
+  userId: async () => {
+    if (!supabase) return null;
+    const { data, error } = await supabase.auth.getSession();
+    // 오프라인에서 토큰을 갱신하지 못한 것을 로그아웃으로 보지 않는다
+    return data.session?.user.id ?? (error ? undefined : null);
+  },
+  allowed: async () => (await readNotificationPermission()) === 'granted',
+  getToken: async () => {
+    const projectId = (Constants.expoConfig?.extra as { eas?: { projectId?: string } } | undefined)?.eas?.projectId;
     try {
-      const record = await read();
-      const userId = await currentUserId();
-      if (!userId || record.off || (await readNotificationPermission()) !== 'granted') return false;
-      const projectId = (Constants.expoConfig?.extra as { eas?: { projectId?: string } } | undefined)?.eas?.projectId;
-      const token = (await Notifications.getExpoPushTokenAsync(projectId ? { projectId } : {})).data;
-      const r = await friendsApi.registerPush(token, await SecureStore.getItemAsync(DEVICE_KEY, KEYCHAIN));
-      if (!r.ok) return false;
-      // 기다리는 동안 계정이 바뀌었으면 남기지 않는다
-      if ((await currentUserId()) !== userId) return false;
-      await SecureStore.setItemAsync(DEVICE_KEY, r.value, KEYCHAIN);
-      await write({ userId, token, at: Date.now(), off: false });
-      return true;
-    } catch (e) {
-      // 토큰이나 키는 로그에 적지 않는다
-      console.log(`[friend-push] register error=${(e as { code?: string })?.code ?? 'unknown'}`);
-      return false;
+      return (await Notifications.getExpoPushTokenAsync(projectId ? { projectId } : {})).data;
+    } finally {
+      await stopAuto().catch(() => undefined);
     }
-  });
+  },
+  stopRemote: async () => {
+    await stopAuto().catch(() => undefined);
+    await Notifications.unregisterForNotificationsAsync();
+  },
+  register: friendsApi.registerPush,
+  registered: friendsApi.pushRegistered,
+  release: friendsApi.unregisterPush,
+  now: Date.now,
+});
+
+/** 토큰이나 키는 로그에 적지 않는다 */
+async function quiet<T>(work: () => Promise<T>, fallback: T): Promise<T> {
+  if (!enabled()) return fallback;
+  try {
+    return await work();
+  } catch (e) {
+    console.log(`[friend-push] error=${(e as { code?: string })?.code ?? 'unknown'}`);
+    return fallback;
+  }
 }
 
-/** 서버에서 이 기기를 지운다. 지우지 못하면 이 기기의 원격 알림 등록을 푼다 */
-function unregister(off: boolean): Promise<void> {
-  return inOrder(async () => {
-    if (!enabled()) return;
-    const record = await read();
-    if (record.userId !== null) {
-      const key = await SecureStore.getItemAsync(DEVICE_KEY, KEYCHAIN).catch(() => null);
-      const r = key && (await currentUserId()) === record.userId ? await friendsApi.unregisterPush(key) : null;
-      if (!r?.ok) await Notifications.unregisterForNotificationsAsync().catch(() => undefined);
-    }
-    await write({ ...EMPTY_PUSH_RECORD, off });
-  });
-}
-
-export async function isFriendPushOn(): Promise<boolean> {
-  if (!enabled()) return false;
-  const [record, userId, permission] = await Promise.all([read(), currentUserId(), readNotificationPermission()]);
-  return permission === 'granted' && !record.off && record.userId !== null && record.userId === userId;
-}
+export const isFriendPushOn = () => quiet(push.isOn, false);
+export const verifyFriendPush = () => quiet(push.verify, false);
 
 /** 설정에서 켜고 끈다. 켤 때만 알림 권한을 묻거나(아직 묻지 않았을 때) 설정 앱을 연다(거부했을 때) */
 export async function setFriendPush(on: boolean): Promise<boolean> {
   if (!on) {
-    await unregister(true);
-    return false;
+    await quiet(push.turnOff, undefined);
+    return isFriendPushOn();
   }
   if ((await enableShareNotifications()) !== 'granted') return false;
-  await inOrder(async () => write({ ...(await read()), off: false }));
-  return registerFriendPush();
+  return quiet(push.turnOn, false);
 }
 
-async function housekeep(): Promise<void> {
-  const [record, userId] = await Promise.all([read(), currentUserId()]);
-  if (hasStalePush(record, userId)) await unregister(record.off);
-  else if (shouldRefreshPush(record, userId, Date.now())) await registerFriendPush();
-}
-
-/** 앱 시작·복귀 때 등록을 새로 고치고, 로그아웃·계정 전환이면 해제한다 */
+/** 앱 시작·복귀 때 남은 해제와 하루 한 번의 새로 고침, 로그아웃·계정 전환이면 해제 */
 export function useFriendPushHousekeeping() {
   useEffect(() => {
     if (!enabled() || !supabase) return;
-    void housekeep().catch(() => undefined);
+    const housekeep = () => void quiet(push.housekeep, undefined);
+    housekeep();
     const app = AppState.addEventListener('change', (s) => {
-      if (s === 'active') void housekeep().catch(() => undefined);
+      if (s === 'active') housekeep();
     });
     // 콜백 안에서 auth 를 다시 부르면 잠금을 기다리므로 다음 차례로 미룬다
     const { data } = supabase.auth.onAuthStateChange((event) => {
-      if (event === 'SIGNED_OUT' || event === 'SIGNED_IN') setTimeout(() => void housekeep().catch(() => undefined), 0);
-    });
-    const token = Notifications.addPushTokenListener(() => {
-      void read().then((r) => (r.userId && !r.off ? registerFriendPush() : false));
+      if (event === 'SIGNED_OUT' || event === 'SIGNED_IN') setTimeout(housekeep, 0);
     });
     return () => {
       app.remove();
       data.subscription.unsubscribe();
-      token.remove();
     };
   }, []);
 }
 
-// 세션이 유효할 때 서버에서 지운다 (auth.signOut 이 부른다)
-onBeforeSignOut(async () => {
-  const record = await read();
-  if (record.userId) await unregister(record.off);
-});
+onBeforeSignOut(() => quiet(push.beforeSignOut, undefined));

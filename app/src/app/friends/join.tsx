@@ -5,7 +5,6 @@ import { Button } from '@/components/Button';
 import { CheckCode, Field, FriendScreen, FriendSection, Muted, Name, TextLink } from '@/components/friends/FriendUi';
 import { checkNickname, describeFriendError, NICKNAME_MAX, parseInviteCode } from '@/lib/friends';
 import { OVERLAP_CONSENT } from '@/lib/friendAlerts';
-import { registerFriendPush } from '@/lib/friendPush';
 import { friendsApi } from '@/lib/friendsApi';
 import { alertFailure, haptic } from '@/lib/haptics';
 
@@ -72,7 +71,6 @@ function Join({ initialCode }: { initialCode: string | null }) {
       if (r.ok) {
         haptic('success');
         setAccepted(r.value);
-        void registerFriendPush();
       } else {
         const d = describeFriendError(r.error);
         alertFailure(d.title, d.message);

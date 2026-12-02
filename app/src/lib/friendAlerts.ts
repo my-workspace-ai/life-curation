@@ -1,6 +1,6 @@
 /**
  * 겹침 안내와 저녁 알림 — 순수 함수 (Node 테스트용). 계약 docs/api-contract.md "겹침 알림".
- * 푸시 토큰 등록은 friendPush.ts, 화면은 components/friends/FriendNotice.tsx.
+ * 푸시 등록은 friendPushCore.ts, 화면은 components/friends/FriendNotice.tsx.
  */
 export interface OverlapNotice {
   pairId: string;
@@ -24,8 +24,6 @@ export const OVERLAP_CONSENT =
 export const PENDING_RETRY_MS = [1_500, 3_000, 6_000] as const;
 /** 앱을 열 때 보지 않은 안내를 확인하는 최소 간격 */
 export const NOTICE_INTERVAL_MS = 10 * 60_000;
-/** 등록한 토큰을 다시 확인하는 간격 */
-export const PUSH_REFRESH_MS = 24 * 3_600_000;
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() !== '' ? v : null);
@@ -45,6 +43,12 @@ export function parseSavedOverlaps(raw: unknown): SavedOverlaps | null {
     return pairId && nickname && postId && places.length > 0 ? [{ pairId, nickname, postId, places }] : [];
   });
   return { notices, pending: raw.pending === true };
+}
+
+/** friend_ack_notices의 인자. 같은 순서의 연결 id와 내 장소 id (서버 상한 100) */
+export function ackArgs(notices: OverlapNotice[]): { p_pair_ids: string[]; p_place_ids: string[] } {
+  const all = notices.flatMap((n) => n.places.map((p) => [n.pairId, p.placeId] as const)).slice(0, 100);
+  return { p_pair_ids: all.map((x) => x[0]), p_place_ids: all.map((x) => x[1]) };
 }
 
 export interface NoticeCopy {
@@ -79,35 +83,4 @@ export function friendNotificationRouteOf(data: unknown): string | null {
   if (typeof url !== 'string' || !url.startsWith(`${FRIENDS_LINK}/`)) return null;
   const id = url.slice(FRIENDS_LINK.length + 1);
   return UUID_RE.test(id) ? `/friends/${id}` : null;
-}
-
-/** 이 기기에 저장하는 등록 상태 */
-export interface PushRecord {
-  userId: string | null;
-  token: string | null;
-  at: number;
-  /** 사용자가 저녁 알림을 껐다 */
-  off: boolean;
-}
-
-export const EMPTY_PUSH_RECORD: PushRecord = { userId: null, token: null, at: 0, off: false };
-
-export function parsePushRecord(raw: string | null): PushRecord {
-  try {
-    const v: unknown = raw === null ? null : JSON.parse(raw);
-    if (!isObject(v)) return EMPTY_PUSH_RECORD;
-    return { userId: str(v.userId), token: str(v.token), at: typeof v.at === 'number' && Number.isFinite(v.at) ? v.at : 0, off: v.off === true };
-  } catch {
-    return EMPTY_PUSH_RECORD;
-  }
-}
-
-/** 앱을 열 때 토큰을 다시 등록할지: 이 계정으로 이미 등록했고 하루가 지났을 때만. 새 계정에서 저절로 등록하지 않는다 */
-export function shouldRefreshPush(r: PushRecord, userId: string | null, now: number): boolean {
-  return userId !== null && !r.off && r.userId === userId && (now - r.at >= PUSH_REFRESH_MS || now < r.at);
-}
-
-/** 이 기기에 다른 계정의 등록이 남아 있는지 (로그아웃할 때 해제하지 못한 경우) */
-export function hasStalePush(r: PushRecord, userId: string | null): boolean {
-  return r.userId !== null && r.userId !== userId;
 }

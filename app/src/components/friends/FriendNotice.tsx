@@ -26,6 +26,7 @@ export function SavedOverlapCard({ postId }: { postId: string }) {
       const r = await friendsApi.savedOverlaps(postId);
       if (!alive || !r.ok) return;
       setCopy(noticeCopy(r.value.notices, 'post'));
+      if (r.value.notices.length > 0) void friendsApi.ackNotices(r.value.notices);
       if (r.value.pending && turn < PENDING_RETRY_MS.length) timer = setTimeout(() => void load(turn + 1), PENDING_RETRY_MS[turn]);
     };
     void load(0);
@@ -74,16 +75,27 @@ function UnseenNotice() {
   const pathname = usePathname();
   const [copy, setCopy] = useState<NoticeCopy | null>(null);
   const lastAt = useRef(0);
+  const alive = useRef(true);
   const blocked = pathname.startsWith('/handle-share') || pathname.startsWith('/friends') || pathname.startsWith('/onboarding');
   const blockedRef = useRef(blocked);
   blockedRef.current = blocked;
 
   const check = useCallback(async () => {
-    // 읽으면 본 것으로 기록되므로 바로 그릴 수 있을 때만 묻는다
+    // 바로 그릴 수 있을 때만 묻는다
     if (blockedRef.current || AppState.currentState !== 'active' || Date.now() - lastAt.current < NOTICE_INTERVAL_MS) return;
     lastAt.current = Date.now();
     const r = await friendsApi.savedOverlaps(null);
-    if (r.ok) setCopy((now) => noticeCopy(r.value.notices, 'unseen') ?? now);
+    if (!r.ok || !alive.current) return;
+    setCopy((now) => noticeCopy(r.value.notices, 'unseen') ?? now);
+    // 그릴 수 없으면 본 것으로 남기지 않아 다음에 다시 안내한다
+    if (r.value.notices.length > 0 && !blockedRef.current) void friendsApi.ackNotices(r.value.notices);
+  }, []);
+
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
   }, []);
 
   useEffect(() => {

@@ -1,0 +1,234 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { createFriendPush, EMPTY_PUSH_STATE, IN_FLIGHT_MS, parsePushState, PUSH_REFRESH_MS, PUSH_RETRY_MS, registerDue, type PushDeps } from '../friendPushCore.ts';
+
+const A = 'user-a';
+const B = 'user-b';
+
+/** 서버(토큰 하나, 등록한 기기 키와 회원)와 기기를 흉내 낸다 */
+function world(over: Partial<PushDeps> = {}) {
+  const w = {
+    raw: null as string | null, uid: A as string | null | undefined, online: true, allowed: true, remote: false, now: 1_000_000, tokens: 0, registers: 0,
+    row: null as { user: string; key: string } | null, loseRegister: false, keys: 0,
+  };
+  const deps: PushDeps = {
+    load: async () => w.raw,
+    save: async (raw) => { w.raw = raw; },
+    newKey: () => (w.keys += 1).toString(16).padStart(64, '0'),
+    userId: async () => w.uid,
+    allowed: async () => w.allowed,
+    getToken: async () => {
+      w.tokens += 1;
+      if (!w.online) throw new Error('offline');
+      w.remote = true;
+      return 'ExponentPushToken[device]';
+    },
+    stopRemote: async () => { w.remote = false; },
+    register: async (_t, key) => {
+      w.registers += 1;
+      if (!w.online || !w.uid) return { ok: false };
+      if (w.row && w.row.user !== w.uid && w.row.key !== key) return { ok: true, value: false };
+      w.row = { user: w.uid, key };
+      return w.loseRegister ? { ok: false } : { ok: true, value: true };
+    },
+    registered: async (key) => (w.online ? { ok: true, value: w.row?.user === w.uid && w.row?.key === key } : { ok: false }),
+    release: async (key) => {
+      if (!w.online) return { ok: false };
+      if (w.row?.key === key) w.row = null;
+      return { ok: true, value: true };
+    },
+    now: () => w.now,
+    ...over,
+  };
+  return { w, push: createFriendPush(deps), restart: () => createFriendPush(deps), state: () => parsePushState(w.raw) };
+}
+
+test('켜고 끈다. 직접 켜지 않은 회원은 시작·복귀로 등록되지 않는다', async () => {
+  const { w, push } = world();
+  await push.housekeep();
+  assert.equal(await push.verify(), false);
+  assert.equal(w.tokens, 0);
+  assert.equal(await push.turnOn(), true);
+  assert.deepEqual([await push.isOn(), w.row?.user, w.remote], [true, A, true]);
+  await push.turnOff();
+  assert.deepEqual([await push.isOn(), w.row, w.remote], [false, null, false]);
+  await push.housekeep();
+  assert.equal(w.tokens, 1);
+});
+
+test('복귀를 반복해도 하루에 한 번, 실패하면 10분에 한 번만 등록한다', async () => {
+  const { w, push } = world();
+  await push.turnOn();
+  for (let i = 0; i < 20; i++) await push.housekeep();
+  assert.equal(w.tokens, 1);
+  w.now += PUSH_REFRESH_MS;
+  await push.housekeep();
+  await push.housekeep();
+  assert.equal(w.tokens, 2);
+  w.now += PUSH_REFRESH_MS;
+  w.loseRegister = true;
+  for (let i = 0; i < 5; i++) await push.housekeep();
+  assert.deepEqual([w.tokens, await push.isOn()], [3, false]);
+  w.now += PUSH_RETRY_MS;
+  w.loseRegister = false;
+  await push.housekeep();
+  assert.deepEqual([w.tokens, await push.isOn()], [4, true]);
+});
+
+test('재진입: 토큰을 받을 때마다 다시 등록을 부르는 기기에서도 반복하지 않는다', async () => {
+  let again: (() => Promise<unknown>) | null = null;
+  const { w, push } = world({
+    getToken: async () => {
+      w.tokens += 1;
+      // expo-notifications는 토큰을 돌려준 직후 이벤트를 보낸다
+      if (w.tokens < 1_000) setTimeout(() => void again?.(), 0);
+      return 'ExponentPushToken[device]';
+    },
+  });
+  again = () => push.housekeep();
+  await push.turnOn();
+  await Promise.all(Array.from({ length: 10 }, () => push.housekeep()));
+  await new Promise((done) => setTimeout(done, 50));
+  assert.equal(w.tokens, 1);
+});
+
+test('로그아웃: 서버와 기기에서 지우고 다시 로그인하면 이어서 쓴다', async () => {
+  const { w, push } = world();
+  await push.turnOn();
+  await push.beforeSignOut();
+  assert.deepEqual([w.row, w.remote], [null, false]);
+  w.uid = null;
+  await push.housekeep();
+  w.uid = A;
+  await push.housekeep();
+  assert.deepEqual([w.row?.user, await push.isOn()], [A, true]);
+});
+
+test('오프라인 로그아웃: 기기 알림을 끄고 다음 연결 때 세션 없이 해제한다', async () => {
+  const { w, push, restart, state } = world();
+  await push.turnOn();
+  w.online = false;
+  await push.beforeSignOut();
+  w.uid = null;
+  assert.deepEqual([w.row?.user, w.remote], [A, false]);
+  const next = restart();
+  await next.housekeep();
+  assert.equal(w.remote, false);
+  w.online = true;
+  await next.housekeep();
+  assert.equal(w.row, null);
+  w.now += IN_FLIGHT_MS;
+  await next.housekeep();
+  assert.deepEqual(state().stale, []);
+});
+
+test('오프라인 로그아웃 뒤 다른 회원: 앞 회원의 등록을 지우기 전에는 켜지지 않는다', async () => {
+  const { w, push } = world();
+  await push.turnOn();
+  w.online = false;
+  await push.beforeSignOut();
+  w.uid = B;
+  assert.equal(await push.turnOn(), false);
+  assert.deepEqual([await push.isOn(), w.remote], [false, false]);
+  w.online = true;
+  assert.equal(await push.turnOn(), true);
+  assert.equal(w.row?.user, B);
+});
+
+test('등록 응답을 잃은 뒤 로그아웃해도 기기 키로 해제한다', async () => {
+  const { w, push, restart } = world();
+  await push.turnOn();
+  w.now += PUSH_REFRESH_MS;
+  w.loseRegister = true;
+  await push.housekeep();
+  assert.equal(await push.isOn(), false);
+  w.uid = null;
+  await restart().housekeep();
+  assert.equal(w.row, null);
+});
+
+test('처음 켤 때 응답을 잃으면 켜지지 않고 서버에 남은 등록도 지운다', async () => {
+  const { w, push, state } = world();
+  w.loseRegister = true;
+  assert.equal(await push.turnOn(), false);
+  assert.deepEqual([await push.isOn(), w.row, w.remote, state().on], [false, null, false, []]);
+  // 늦게 도착한 요청이 되살려도 1분 뒤 다시 해제한다
+  w.row = { user: A, key: state().stale[0].key };
+  await push.housekeep();
+  assert.notEqual(w.row, null);
+  w.now += IN_FLIGHT_MS;
+  await push.housekeep();
+  assert.deepEqual([w.row, state().stale], [null, []]);
+});
+
+test('등록 중 앱이 꺼지면 다음 실행에서 앞 회원의 등록을 해제한다', async () => {
+  const { w, push, restart } = world({ register: async (_t, key) => { w.row = { user: A, key }; return new Promise(() => undefined); } });
+  void push.turnOn();
+  await new Promise((done) => setTimeout(done, 5));
+  assert.equal(w.row?.user, A);
+  w.uid = B;
+  await restart().housekeep();
+  assert.equal(w.row, null);
+});
+
+test('등록 중 로그아웃하거나 계정이 바뀌면 해제한다', async () => {
+  for (const next of [null, B]) {
+    for (const at of ['token', 'register'] as const) {
+      const { w, push } = world(
+        at === 'token'
+          ? { getToken: async () => { w.uid = next; w.remote = true; return 't'; } }
+          : { register: async (_t, key) => { w.row = { user: A, key }; w.uid = next; return { ok: true, value: true }; } },
+      );
+      assert.equal(await push.turnOn(), false);
+      assert.deepEqual([w.row, w.remote, await push.isOn()], [null, false, false]);
+    }
+  }
+});
+
+test('토큰을 다른 사람이 먼저 등록했으면 켜진 것으로 보이지 않는다', async () => {
+  const { w, push } = world();
+  w.row = { user: 'attacker', key: 'f'.repeat(64) };
+  assert.equal(await push.turnOn(), false);
+  assert.equal(await push.isOn(), false);
+  assert.equal(w.row?.user, 'attacker');
+});
+
+test('서버에서 사라진 등록은 화면을 열 때 알아차린다', async () => {
+  const { w, push } = world();
+  await push.turnOn();
+  w.row = null;
+  assert.equal(await push.verify(), true);
+  assert.equal(w.row!.user, A);
+  w.row = { user: 'attacker', key: 'f'.repeat(64) };
+  assert.equal(await push.verify(), false);
+  assert.equal(await push.isOn(), false);
+  w.online = false;
+  assert.equal(await push.verify(), false);
+});
+
+test('끄기는 회원 단위다', async () => {
+  const { w, push } = world();
+  await push.turnOn();
+  await push.beforeSignOut();
+  w.uid = B;
+  await push.turnOff();
+  w.uid = A;
+  await push.housekeep();
+  assert.equal(w.row?.user, A);
+});
+
+test('세션을 확인하지 못하면 해제하지 않는다', async () => {
+  const { w, push } = world();
+  await push.turnOn();
+  w.uid = undefined;
+  await push.housekeep();
+  assert.deepEqual([w.row?.user, w.remote], [A, true]);
+});
+
+test('저장한 상태가 깨져도 기본값', () => {
+  for (const raw of [null, '', '{', '[]', '"x"', '{"key":"짧음","owner":"u","confirmed":true}']) assert.deepEqual({ ...parsePushState(raw), at: 0 }, EMPTY_PUSH_STATE);
+  const s = parsePushState(JSON.stringify({ key: 'a'.repeat(64), owner: A, confirmed: true, at: 'x', on: [A, 3, ''], stale: [{ key: 'z' }, { key: 'b'.repeat(64), until: 5 }] }));
+  assert.deepEqual(s, { key: 'a'.repeat(64), owner: A, confirmed: true, at: 0, on: [A], stale: [{ key: 'b'.repeat(64), until: 5, released: false }] });
+  assert.equal(registerDue(s, B, 1), false);
+});
