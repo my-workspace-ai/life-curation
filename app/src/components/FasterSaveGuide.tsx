@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, StyleSheet, Text, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 
+import { PressableScale } from '@/components/PressableScale';
 import { ANALYZE_DEEP_LINK_PREFIX } from '@/lib/analyzeDeepLink';
+import { haptic } from '@/lib/haptics';
 import {
   feedbackTiming,
   fontSize,
@@ -120,6 +122,7 @@ function PrefixCopy() {
     } catch {
       return;
     }
+    haptic('success');
     setCopied(true);
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => setCopied(false), feedbackTiming.copiedMs);
@@ -130,16 +133,17 @@ function PrefixCopy() {
       <Text style={styles.prefixText} selectable accessibilityLabel={`단축어에 넣을 주소 ${ANALYZE_DEEP_LINK_PREFIX}`}>
         {ANALYZE_DEEP_LINK_PREFIX}
       </Text>
-      <Pressable
+      <PressableScale
+        feedback="button"
         accessibilityRole="button"
         accessibilityLabel="단축어 주소 복사"
         accessibilityHint="URL 열기 동작에 붙여 넣을 주소를 복사해요"
         accessibilityLiveRegion="polite"
         onPress={() => void onCopy()}
-        style={({ pressed }) => [styles.copyButton, pressed && styles.pressed]}
+        style={styles.copyButton}
       >
         <Text style={styles.copyLabel}>{copied ? '복사했어요' : '복사'}</Text>
-      </Pressable>
+      </PressableScale>
     </View>
   );
 }
@@ -180,5 +184,4 @@ const makeStyles = (c: Colors) =>
       backgroundColor: c.accentMuted,
     },
     copyLabel: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.accentOnMuted },
-    pressed: { opacity: 0.6 },
   });

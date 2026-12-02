@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { ActivityIndicator, Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { Message } from '@/components/Message';
+import { PressableScale } from '@/components/PressableScale';
 import { useSession } from '@/lib/auth';
+import { alertFailure } from '@/lib/haptics';
 import {
   USAGE_DAYS,
   USERS_PAGE,
@@ -122,7 +124,8 @@ function Dashboard({ myUserId }: { myUserId: string | null }) {
         {TABS.map((t) => {
           const on = t.id === tab;
           return (
-            <Pressable
+            <PressableScale
+              feedback="chip"
               key={t.id}
               accessibilityRole="tab"
               accessibilityState={{ selected: on }}
@@ -130,7 +133,7 @@ function Dashboard({ myUserId }: { myUserId: string | null }) {
               style={[styles.segmentItem, on && styles.segmentItemOn]}
             >
               <Text style={[styles.segmentText, on && styles.segmentTextOn]}>{t.label}</Text>
-            </Pressable>
+            </PressableScale>
           );
         })}
       </View>
@@ -224,7 +227,7 @@ function UsersTab({ data, myUserId, onChanged }: { data: AdminDashboard; myUserI
           setBusyId(u.userId);
           const r = await setUserRole(u.userId, to);
           if (r.ok) await onChanged();
-          else Alert.alert('역할을 바꾸지 못했어요', r.message);
+          else alertFailure('역할을 바꾸지 못했어요', r.message);
           setBusyId(null);
         },
       },
@@ -256,13 +259,14 @@ function UserRow({ user, editable, busy, onPress }: { user: AdminUser; editable:
   const joined = formatMonthDay(user.createdAt);
   const seen = formatMonthDay(user.lastSignInAt);
   return (
-    <Pressable
+    <PressableScale
+      feedback="row"
       accessibilityRole={editable ? 'button' : undefined}
       accessibilityLabel={`${user.nickname ?? '이름 없음'}, ${ROLE_LABEL[user.role]}`}
       accessibilityHint={editable ? (user.role === 'vip' ? 'VIP를 해제합니다' : 'VIP로 지정합니다') : undefined}
       disabled={!editable || busy}
       onPress={onPress}
-      style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+      style={styles.row}
     >
       <View style={styles.rowMain}>
         <View style={styles.inline}>
@@ -282,7 +286,7 @@ function UserRow({ user, editable, busy, onPress }: { user: AdminUser; editable:
           저장 {formatInt(user.postCount)} · 분석 {formatInt(user.analyses30d)}
         </Text>
       )}
-    </Pressable>
+    </PressableScale>
   );
 }
 
@@ -319,7 +323,7 @@ function ReportsTab({ reports, error, onChanged }: { reports: CourseReport[] | n
             setBusyId(r.courseId);
             const result = await setCourseHidden(r.courseId, hide);
             if (result.ok) await onChanged();
-            else Alert.alert('처리하지 못했어요', result.message);
+            else alertFailure('처리하지 못했어요', result.message);
             setBusyId(null);
           },
         },
@@ -334,14 +338,15 @@ function ReportsTab({ reports, error, onChanged }: { reports: CourseReport[] | n
           <Text style={styles.note}>신고 받은 코스가 없어요.</Text>
         ) : (
           reports.map((r) => (
-            <Pressable
+            <PressableScale
+              feedback="row"
               key={r.courseId}
               accessibilityRole="button"
               accessibilityLabel={`${r.title}, 신고 ${r.reportCount}건, ${r.hiddenAt ? '숨김' : '보임'}`}
               accessibilityHint={r.hiddenAt ? '코스를 다시 보이게 합니다' : '코스를 숨깁니다'}
               disabled={busyId !== null}
               onPress={() => onPress(r)}
-              style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+              style={styles.row}
             >
               <View style={styles.rowMain}>
                 <View style={styles.inline}>
@@ -361,7 +366,7 @@ function ReportsTab({ reports, error, onChanged }: { reports: CourseReport[] | n
               ) : (
                 <Text style={styles.rowValue}>{`신고 ${formatInt(r.reportCount)}${r.openReportCount !== r.reportCount ? ` (새 ${formatInt(r.openReportCount)})` : ''}`}</Text>
               )}
-            </Pressable>
+            </PressableScale>
           ))
         )}
       </Card>
@@ -552,7 +557,6 @@ const makeStyles = (c: Colors) =>
       borderBottomWidth: StyleSheet.hairlineWidth,
       borderBottomColor: c.border,
     },
-    pressed: { opacity: 0.6 },
     rowMain: { flex: 1, gap: 2 },
     inline: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, flexShrink: 1 },
     rowTitle: { fontSize: fontSize.body, color: c.textPrimary, flexShrink: 1 },

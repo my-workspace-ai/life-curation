@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, AppState, Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, AppState, Linking, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
-import * as Haptics from 'expo-haptics';
-import Animated, { FadeIn } from 'react-native-reanimated';
+import Animated, { FadeIn, ReduceMotion } from 'react-native-reanimated';
 import { useIncomingShare } from 'expo-sharing';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
@@ -15,12 +14,14 @@ import { Caption } from '@/components/Caption';
 import { Message } from '@/components/Message';
 import { PlaceGroup } from '@/components/PlaceGroup';
 import { PlatformBadge } from '@/components/PlatformBadge';
+import { PressableScale } from '@/components/PressableScale';
 import { Thumbnail } from '@/components/Thumbnail';
 import { analyze, describeFailure, PLATFORM_LABEL, TIMEOUT_MS, type AnalyzeOutcome, type AnalyzeSuccess } from '@/lib/analyzeClient';
 import { authDeps } from '@/lib/auth';
 import { rememberAnalyzedLink } from '@/lib/clipboardLink';
 import { analyzeWithAuth } from '@/lib/analyzeWithAuth';
 import { LINK_SOURCE, shortLinkLabel } from '@/lib/analyzeDeepLink';
+import { haptic } from '@/lib/haptics';
 import { OPEN_ALL_MAX } from '@/lib/placeList';
 import { extractUrlFromPayloads } from '@/lib/extractUrl';
 import { loadForgottenReminder, type ForgottenReminder } from '@/lib/forgottenReminder';
@@ -340,9 +341,9 @@ function SaveNoticeRow({ notice }: { notice: SaveNotice }) {
         </View>
         <Text style={styles.noticeText}>{notice.text}</Text>
         {ok ? (
-          <Pressable accessibilityRole="link" onPress={() => router.dismissTo('/my')} style={styles.noticeLink}>
+          <PressableScale feedback="link" accessibilityRole="link" onPress={() => router.dismissTo('/my')} style={styles.noticeLink}>
             <Text style={styles.link}>내 장소 보기</Text>
-          </Pressable>
+          </PressableScale>
         ) : null}
       </View>
       {notice.kind === 'login' ? (
@@ -386,9 +387,9 @@ function AddPlaceAction({ postId, empty, canLogin }: { postId: string | null; em
     return empty ? (
       <Button label="장소 직접 추가하기" onPress={open} accessibilityHint="가게 이름으로 검색하거나 직접 입력해서 추가해요" />
     ) : (
-      <Pressable accessibilityRole="button" onPress={open} hitSlop={spacing.sm} style={styles.noticeLink}>
+      <PressableScale feedback="link" accessibilityRole="button" onPress={open} hitSlop={spacing.sm} style={styles.noticeLink}>
         <Text style={styles.link}>빠진 장소 추가하기</Text>
-      </Pressable>
+      </PressableScale>
     );
   }
   if (empty && canLogin) {
@@ -407,9 +408,9 @@ function SummaryCard({ data, notice }: { data: AnalyzeSuccess; notice: SaveNotic
   // 화면에 결과가 처음 뜰 때 한 번만 (결과마다 SummaryCard 가 새로 그려진다)
   useEffect(() => {
     if (moment === 'strong') {
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
+      haptic('success');
     } else if (moment === 'weak') {
-      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
+      haptic('soft');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -430,7 +431,7 @@ function SummaryCard({ data, notice }: { data: AnalyzeSuccess; notice: SaveNotic
           </Text>
           {moment === 'strong' ? (
             <Animated.Text
-              entering={FadeIn.duration(momentMotion.fadeMs).delay(momentMotion.phraseDelayMs)}
+              entering={FadeIn.duration(momentMotion.fadeMs).delay(momentMotion.phraseDelayMs).reduceMotion(ReduceMotion.Never)}
               style={styles.momentText}
               accessibilityLiveRegion="polite"
             >
@@ -438,14 +439,15 @@ function SummaryCard({ data, notice }: { data: AnalyzeSuccess; notice: SaveNotic
             </Animated.Text>
           ) : null}
           {sourceUrl ? (
-            <Pressable
+            <PressableScale
+              feedback="link"
               accessibilityRole="link"
               accessibilityLabel={`${platformLabel} 원본 영상 열기`}
               onPress={openSource}
               style={styles.sourceLink}
             >
               <Text style={styles.link}>원본 영상 열기</Text>
-            </Pressable>
+            </PressableScale>
           ) : null}
         </View>
       </View>

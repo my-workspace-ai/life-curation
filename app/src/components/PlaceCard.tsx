@@ -1,10 +1,11 @@
 import { useEffect, type ReactNode } from 'react';
-import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
-import Animated, { FadeIn, FadeOut, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
+import { Linking, StyleSheet, Text, View } from 'react-native';
+import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 
 import { Button } from '@/components/Button';
 import { DeadlineBadge } from '@/components/DeadlineBadge';
-import { cardLayout } from '@/components/Motion';
+import { cardLayout, fadeEntering, fadeExiting } from '@/components/Motion';
+import { PressableScale } from '@/components/PressableScale';
 import type { Place } from '@/lib/analyzeClient';
 import type { FadeStage } from '@/lib/fading';
 import { deadlineBadge, type PlaceDeadline } from '@/lib/placeDeadline';
@@ -90,13 +91,14 @@ export function PlaceRow({
           style={[styles.fadeStripe, { opacity: stripeOpacity }]}
         />
       ) : null}
-      <Pressable
+      <PressableScale
+        feedback="row"
         accessibilityRole="button"
         accessibilityLabel={a11yLabel}
         accessibilityState={{ expanded }}
         accessibilityHint={expanded ? '상세를 접어요' : '주소·메뉴·지도 링크를 펼쳐요'}
         onPress={onToggle}
-        style={({ pressed }) => [card ? styles.headerCard : styles.header, pressed && styles.pressed]}
+        style={[card ? styles.headerCard : styles.header]}
       >
         {index !== null ? (
           <View style={styles.indexBadge} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
@@ -126,12 +128,12 @@ export function PlaceRow({
           ) : null}
         </View>
         <Chevron expanded={expanded} />
-      </Pressable>
+      </PressableScale>
 
       {expanded ? (
         <Animated.View
-          entering={FadeIn.duration(motion.enterMs)}
-          exiting={FadeOut.duration(motion.exitMs)}
+          entering={fadeEntering}
+          exiting={fadeExiting}
           style={card ? styles.detailCard : styles.detail}
         >
           <PlaceDetail place={place} onMuted={!card} />
@@ -253,7 +255,6 @@ const makeStyles = (c: Colors) =>
       paddingVertical: spacing.lg,
       paddingHorizontal: spacing.lg,
     },
-    pressed: { opacity: 0.6 },
     headerText: { flex: 1, gap: spacing.xs },
     name: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.textPrimary },
     nameCard: { fontSize: fontSize.bodyLarge, fontWeight: fontWeight.bold, color: c.textPrimary },

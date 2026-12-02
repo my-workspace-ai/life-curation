@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { Button } from '@/components/Button';
+import { PressableScale } from '@/components/PressableScale';
 import { checkReview, REVIEW_BODY_MAX, type StopReview } from '@/lib/course';
 import { fontSize, fontWeight, radius, size, spacing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
@@ -49,7 +50,8 @@ export function ReviewEditor({
         {[1, 2, 3, 4, 5].map((n) => {
           const on = rating !== null && n <= rating;
           return (
-            <Pressable
+            <PressableScale
+              feedback="chip"
               key={n}
               accessibilityRole="radio"
               accessibilityState={{ selected: rating === n }}
@@ -58,7 +60,7 @@ export function ReviewEditor({
               style={styles.star}
             >
               <Text style={[styles.starText, on && styles.starOn]}>{on ? '★' : '☆'}</Text>
-            </Pressable>
+            </PressableScale>
           );
         })}
       </View>

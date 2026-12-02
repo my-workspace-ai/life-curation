@@ -4,7 +4,6 @@ import {
   KeyboardAvoidingView,
   Modal,
   Platform,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -15,6 +14,7 @@ import {
 
 import { Button } from '@/components/Button';
 import { Message } from '@/components/Message';
+import { PressableScale } from '@/components/PressableScale';
 import type { SavedPlace } from '@/lib/myPosts';
 import {
   applySearchResult,
@@ -162,9 +162,9 @@ export function PlaceEditorSheet({
           <Text style={styles.headerTitle} accessibilityRole="header">
             {title}
           </Text>
-          <Pressable accessibilityRole="button" accessibilityLabel={`${title} 닫기`} onPress={onClose} hitSlop={spacing.sm} style={styles.headerButton}>
+          <PressableScale feedback="link" accessibilityRole="button" accessibilityLabel={`${title} 닫기`} onPress={onClose} hitSlop={spacing.sm} style={styles.headerButton}>
             <Text style={styles.link}>닫기</Text>
-          </Pressable>
+          </PressableScale>
         </View>
 
         <ScrollView style={styles.flex} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
@@ -198,7 +198,8 @@ export function PlaceEditorSheet({
                 results.length > 0 ? (
                   <View style={styles.results}>
                     {results.map((r, i) => (
-                      <Pressable
+                      <PressableScale
+                        feedback="row"
                         key={`${i}-${r.place_name}-${r.address ?? ''}`}
                         accessibilityRole="button"
                         accessibilityLabel={`${r.place_name}, ${r.address ?? '주소 없음'}${r.category ? `, ${r.category}` : ''}`}
@@ -206,14 +207,14 @@ export function PlaceEditorSheet({
                         accessibilityState={{ disabled: saving }}
                         disabled={saving}
                         onPress={() => onPickResult(r)}
-                        style={({ pressed }) => [styles.resultRow, pressed && styles.pressed]}
+                        style={styles.resultRow}
                       >
                         <View style={styles.resultTitleRow}>
                           <Text style={styles.resultName}>{r.place_name}</Text>
                           {r.category ? <Text style={styles.resultCategory}>{r.category}</Text> : null}
                         </View>
                         <Text style={styles.resultAddress}>{r.address ?? '주소 없음'}</Text>
-                      </Pressable>
+                      </PressableScale>
                     ))}
                   </View>
                 ) : (
@@ -334,7 +335,6 @@ const makeStyles = (c: Colors) =>
       borderBottomWidth: StyleSheet.hairlineWidth,
       borderBottomColor: c.border,
     },
-    pressed: { opacity: 0.6 },
     resultTitleRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
     resultName: { flexShrink: 1, fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.textPrimary },
     resultCategory: { fontSize: fontSize.caption, color: c.textTertiary },

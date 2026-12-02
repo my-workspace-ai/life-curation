@@ -2,13 +2,12 @@ import { useEffect, useRef } from 'react';
 import { StyleSheet, View, type ViewStyle } from 'react-native';
 import Animated, {
   Easing,
+  ReduceMotion,
   useAnimatedStyle,
+  useReducedMotion,
   useSharedValue,
-  withDelay,
   withSequence,
-  withSpring,
   withTiming,
-  type EntryExitAnimationFunction,
 } from 'react-native-reanimated';
 
 import { bookmark, momentMotion, motion, spacing } from '@/theme/tokens';
@@ -56,12 +55,18 @@ const notchBase: ViewStyle = {
  */
 export function VisitBookmark({ visited }: { visited: boolean }) {
   const { colors } = useTheme();
+  const reduced = useReducedMotion();
   const progress = useSharedValue(visited ? 1 : 0);
   const mounted = useRef(false);
 
   useEffect(() => {
     if (!mounted.current) {
       mounted.current = true;
+      return;
+    }
+    if (reduced) {
+      // 동작 줄이기: 접힘 없이 제자리에서 옅게 나타나고 사라진다
+      progress.value = withTiming(visited ? 1 : 0, { duration: momentMotion.fadeMs, reduceMotion: ReduceMotion.Never });
       return;
     }
     const half = momentMotion.foldMs / 2;
@@ -71,11 +76,11 @@ export function VisitBookmark({ visited }: { visited: boolean }) {
           withTiming(1, { duration: half, easing: Easing.inOut(Easing.quad) }),
         )
       : withTiming(0, { duration: motion.exitMs, easing: Easing.in(Easing.cubic) });
-  }, [visited, progress]);
+  }, [visited, progress, reduced]);
 
   const style = useAnimatedStyle(() => ({
-    opacity: Math.min(1, progress.value * 2),
-    transform: [{ scaleY: progress.value }],
+    opacity: reduced ? progress.value : Math.min(1, progress.value * 2),
+    transform: [{ scaleY: reduced ? 1 : progress.value }],
   }));
 
   return (
@@ -92,7 +97,7 @@ export function VisitBookmark({ visited }: { visited: boolean }) {
 
 /**
  * 분석 결과 요약 카드의 저장 책갈피 (카드 오른쪽 위).
- * - strong(새로 저장): 위에서 내려와 꽂힌다
+ * - strong(새로 저장): 위에서 내려와 꽂힌다 (동작 줄이기면 내려오지 않고 옅게 나타난다)
  * - weak(이미 저장한 게시물): 연한 색으로 제자리에서 나타난다
  */
 export function SaveBookmark({ strength }: { strength: 'strong' | 'weak' }) {
@@ -104,9 +109,9 @@ export function SaveBookmark({ strength }: { strength: 'strong' | 'weak' }) {
   useEffect(() => {
     if (strong) {
       drop.value = withTiming(0, { duration: momentMotion.dropMs, easing: Easing.out(Easing.back(1.4)) });
-      opacity.value = withTiming(1, { duration: momentMotion.dropMs / 2 });
+      opacity.value = withTiming(1, { duration: momentMotion.dropMs / 2, reduceMotion: ReduceMotion.Never });
     } else {
-      opacity.value = withTiming(1, { duration: momentMotion.fadeMs });
+      opacity.value = withTiming(1, { duration: momentMotion.fadeMs, reduceMotion: ReduceMotion.Never });
     }
   }, [strong, drop, opacity]);
 
@@ -124,20 +129,8 @@ export function SaveBookmark({ strength }: { strength: 'strong' | 'weak' }) {
   );
 }
 
-/** 결과 장소 카드: 순서대로 짧은 간격을 두고 아래에서 떠오른다 (cardEntering 과 같은 움직임 + 지연) */
-export function staggeredEntering(index: number): EntryExitAnimationFunction {
-  const delay = Math.min(index, momentMotion.staggerMax) * momentMotion.staggerMs;
-  return () => {
-    'worklet';
-    return {
-      initialValues: { opacity: 0, transform: [{ translateY: motion.enterOffset }] },
-      animations: {
-        opacity: withDelay(delay, withTiming(1, { duration: motion.enterMs })),
-        transform: [{ translateY: withDelay(delay, withSpring(0, motion.spring)) }],
-      },
-    };
-  };
-}
+/** 결과 장소 카드의 차례 등장 (components/Motion.tsx 로 옮겼다. 기존 import 호환) */
+export { staggeredEntering } from '@/components/Motion';
 
 const styles = StyleSheet.create({
   visitAnchor: { position: 'absolute', top: 0, right: spacing.sm, transformOrigin: 'top' },

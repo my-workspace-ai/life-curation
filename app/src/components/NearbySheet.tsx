@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Modal, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { Button } from '@/components/Button';
 import { Message } from '@/components/Message';
 import type { SubmitError } from '@/components/PlaceEditorSheet';
+import { PressableScale } from '@/components/PressableScale';
 import { canAddMore, describeNearbyFailure, formatDistance, spokenDistance, suggestionKey } from '@/lib/nearby';
 import { LIMITS, type NearbyOutcome, type NearbyResult, type NearbySaved, type NearbySuggestion } from '@/lib/placesClient';
 import { fontSize, fontWeight, lineHeight, radius, size, spacing, type Colors } from '@/theme/tokens';
@@ -108,9 +109,9 @@ export function NearbySheet({
               {placeName} 근처
             </Text>
           </View>
-          <Pressable accessibilityRole="button" accessibilityLabel={`${title} 닫기`} onPress={onClose} hitSlop={spacing.sm} style={styles.headerButton}>
+          <PressableScale feedback="link" accessibilityRole="button" accessibilityLabel={`${title} 닫기`} onPress={onClose} hitSlop={spacing.sm} style={styles.headerButton}>
             <Text style={styles.link}>닫기</Text>
-          </Pressable>
+          </PressableScale>
         </View>
 
         <ScrollView style={styles.flex} contentContainerStyle={styles.content}>
@@ -200,12 +201,13 @@ function SavedRow({ item, onPress }: { item: NearbySaved; onPress: () => void })
   const styles = useThemedStyles(makeStyles);
   const meta = details(item);
   return (
-    <Pressable
+    <PressableScale
+      feedback="row"
       accessibilityRole="button"
       accessibilityLabel={spokenDetails(item)}
       accessibilityHint="이 장소를 저장한 게시물로 이동해요"
       onPress={onPress}
-      style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+      style={styles.row}
     >
       <View style={styles.rowText}>
         <Text style={styles.rowName}>{item.place_name}</Text>
@@ -215,7 +217,7 @@ function SavedRow({ item, onPress }: { item: NearbySaved; onPress: () => void })
       <Text style={styles.chevron} accessibilityElementsHidden importantForAccessibility="no">
         보기
       </Text>
-    </Pressable>
+    </PressableScale>
   );
 }
 
@@ -246,7 +248,8 @@ function SuggestionRow({
         {meta ? <Text style={styles.rowMeta}>{meta}</Text> : null}
         <Text style={styles.rowAddress}>{item.address ?? '주소 없음'}</Text>
       </View>
-      <Pressable
+      <PressableScale
+        feedback="button"
         accessibilityRole="button"
         accessibilityLabel={done ? `${item.place_name} 담았어요` : `${item.place_name} 담기`}
         accessibilityHint={done ? undefined : '이 게시물에 장소로 추가해요'}
@@ -254,10 +257,9 @@ function SuggestionRow({
         disabled={blocked}
         onPress={onAdd}
         hitSlop={spacing.xs}
-        style={({ pressed }) => [
+        style={[
           styles.addButton,
           done ? styles.addButtonDone : full ? styles.addButtonDisabled : styles.addButtonIdle,
-          pressed && !blocked && styles.pressed,
         ]}
       >
         {status === 'adding' ? (
@@ -267,7 +269,7 @@ function SuggestionRow({
             {done ? '담았어요' : '담기'}
           </Text>
         )}
-      </Pressable>
+      </PressableScale>
     </View>
   );
 }
@@ -314,7 +316,6 @@ const makeStyles = (c: Colors) =>
       borderBottomWidth: StyleSheet.hairlineWidth,
       borderBottomColor: c.border,
     },
-    pressed: { opacity: 0.6 },
     rowText: { flex: 1, gap: spacing.xs },
     rowName: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.textPrimary },
     rowMeta: { fontSize: fontSize.caption, color: c.textTertiary },

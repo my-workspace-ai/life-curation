@@ -1,7 +1,8 @@
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 
 import { cardEntering } from '@/components/Motion';
+import { PressableScale } from '@/components/PressableScale';
 import type { CollectionCard } from '@/lib/collections';
 import { collectionCard, fontSize, fontWeight, radius, spacing, type Colors } from '@/theme/tokens';
 import { useThemedStyles } from '@/theme/useTheme';
@@ -25,12 +26,14 @@ export function CollectionRow({ cards, onSelect }: { cards: CollectionCard[]; on
         keyboardShouldPersistTaps="handled"
       >
         {cards.map((card) => (
-          <Pressable
+          <PressableScale
+            feedback="card"
+            haptic="selection"
             key={card.key}
             accessibilityRole="button"
             accessibilityLabel={card.a11yLabel}
             onPress={() => onSelect(card)}
-            style={({ pressed }) => [styles.card, pressed && styles.pressed]}
+            style={styles.card}
           >
             <Text style={styles.cardTitle} numberOfLines={2}>
               {card.title}
@@ -39,7 +42,7 @@ export function CollectionRow({ cards, onSelect }: { cards: CollectionCard[]; on
             <Text style={card.kind === 'repeat' ? styles.subtitleStrong : styles.subtitle} numberOfLines={1}>
               {card.subtitle}
             </Text>
-          </Pressable>
+          </PressableScale>
         ))}
       </ScrollView>
     </Animated.View>
@@ -58,7 +61,6 @@ const makeStyles = (c: Colors) =>
       borderRadius: radius.md,
       padding: spacing.md,
     },
-    pressed: { opacity: 0.6 },
     cardTitle: { fontSize: fontSize.body, fontWeight: fontWeight.bold, color: c.textPrimary },
     spacer: { flex: 1, minHeight: spacing.xs },
     subtitle: { fontSize: fontSize.caption, color: c.textSecondary },

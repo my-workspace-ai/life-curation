@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { router } from 'expo-router';
 import {
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -23,6 +22,7 @@ import Animated, {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Button } from '@/components/Button';
+import { PressableScale } from '@/components/PressableScale';
 import { ONBOARDING_PAGE_COUNT, pageIndexFromOffset, sampleAnalyzePath } from '@/lib/onboarding';
 import { markOnboardingDone } from '@/lib/onboardingStorage';
 import { fontSize, fontWeight, lineHeight, onboarding, radius, size, spacing, type Colors } from '@/theme/tokens';
@@ -72,16 +72,17 @@ export default function OnboardingScreen() {
   return (
     <View style={[styles.container, { paddingTop: insets.top, paddingBottom: insets.bottom + spacing.lg }]}>
       <View style={styles.topBar}>
-        <Pressable
+        <PressableScale
+          feedback="link"
           accessibilityRole="button"
           accessibilityLabel="안내 건너뛰기"
           accessibilityHint="안내를 닫고 홈으로 가요"
           hitSlop={spacing.sm}
           onPress={() => finish()}
-          style={({ pressed }) => [styles.skip, pressed && styles.pressed]}
+          style={styles.skip}
         >
           <Text style={styles.skipText}>건너뛰기</Text>
-        </Pressable>
+        </PressableScale>
       </View>
 
       <ScrollView
@@ -380,7 +381,6 @@ const makeStyles = (c: Colors) =>
     topBar: { flexDirection: 'row', justifyContent: 'flex-end', paddingHorizontal: spacing.lg },
     skip: { minHeight: size.minTouch, justifyContent: 'center', paddingHorizontal: spacing.sm },
     skipText: { fontSize: fontSize.body, fontWeight: fontWeight.medium, color: c.textSecondary },
-    pressed: { opacity: 0.6 },
     page: { flexGrow: 1, justifyContent: 'center', padding: spacing.xl, gap: spacing.xxl },
     illustration: {
       minHeight: onboarding.illustrationHeight,

@@ -1,7 +1,8 @@
-import { Pressable, StyleSheet, Text } from 'react-native';
+import { StyleSheet, Text } from 'react-native';
 
 import { fontSize, fontWeight, radius, size, spacing, type Colors } from '@/theme/tokens';
 import { useThemedStyles } from '@/theme/useTheme';
+import { PressableScale } from './PressableScale';
 
 type Props = {
   label: string;
@@ -17,23 +18,23 @@ export function Button({ label, onPress, variant = 'primary', disabled, accessib
   const styles = useThemedStyles(makeStyles);
   const primary = variant === 'primary';
   return (
-    <Pressable
+    <PressableScale
+      feedback="button"
       accessibilityRole="button"
       accessibilityState={{ disabled: !!disabled }}
       accessibilityLabel={accessibilityLabel}
       accessibilityHint={accessibilityHint}
       onPress={onPress}
       disabled={disabled}
-      style={({ pressed }) => [
+      style={[
         styles.base,
         disabled ? styles.disabled : primary ? styles.primary : styles.secondary,
-        pressed && !disabled && styles.dimmed,
       ]}
     >
       <Text style={[styles.label, disabled ? styles.labelDisabled : primary ? styles.labelPrimary : styles.labelSecondary]}>
         {label}
       </Text>
-    </Pressable>
+    </PressableScale>
   );
 }
 
@@ -56,7 +57,6 @@ const makeStyles = (c: Colors) =>
     },
     // 비활성 버튼은 회색으로 칠해 누를 수 없음을 드러낸다
     disabled: { backgroundColor: c.surfaceMuted },
-    dimmed: { opacity: 0.6 },
     label: { fontSize: fontSize.body, fontWeight: fontWeight.semibold },
     labelPrimary: { color: c.textOnAccent },
     labelSecondary: { color: c.textPrimary },

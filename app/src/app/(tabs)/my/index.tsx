@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { router, useFocusEffect } from 'expo-router';
-import { ActivityIndicator, Alert, Pressable, RefreshControl, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, RefreshControl, StyleSheet, Text, TextInput, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 
 import { Button } from '@/components/Button';
@@ -10,6 +10,7 @@ import { KakaoLoginButton } from '@/components/KakaoLoginButton';
 import { Message } from '@/components/Message';
 import { AnimatedCard, cardEntering, cardLayout } from '@/components/Motion';
 import { PostCard } from '@/components/PostCard';
+import { PressableScale } from '@/components/PressableScale';
 import { signInWithKakao, useSession } from '@/lib/auth';
 import {
   buildCollectionCards,
@@ -21,6 +22,7 @@ import {
   type CollectionCard,
 } from '@/lib/collections';
 import { placeFadeStage, SOON_FORGOTTEN_LABEL } from '@/lib/fading';
+import { alertFailure } from '@/lib/haptics';
 import { selectPostsWithFallback, THUMBNAIL_BUCKET, toSavedPosts, type SavedPost } from '@/lib/myPosts';
 import {
   categoryOptions,
@@ -283,7 +285,7 @@ function SavedList({ userId }: { userId: string }) {
       // 카드를 제자리로 돌리고 서버 상태로 다시 읽는다
       deletingRef.current.delete(post.id);
       setRemoving(post.id, false);
-      Alert.alert('삭제하지 못했어요', '잠시 뒤 다시 시도해 주세요.');
+      alertFailure('삭제하지 못했어요', '잠시 뒤 다시 시도해 주세요.');
       await load();
       return;
     }
@@ -332,18 +334,20 @@ function SavedList({ userId }: { userId: string }) {
             style={styles.searchInput}
           />
           {timings.length + visits.length + categories.length + regions.length > 0 ? (
-            <Pressable
+            <PressableScale
+              feedback="chip"
+              haptic={null}
               accessibilityRole="button"
               accessibilityState={{ expanded: showChips }}
               accessibilityLabel={chipCount > 0 ? `필터, ${chipCount}개 적용 중` : '필터'}
               accessibilityHint={showChips ? '시기·방문·카테고리·지역 칩을 접어요' : '시기·방문·카테고리·지역 칩을 펼쳐요'}
               onPress={() => setFiltersOpen((v) => !v)}
-              style={({ pressed }) => [styles.filterButton, chipCount > 0 && styles.filterButtonActive, pressed && styles.pressed]}
+              style={[styles.filterButton, chipCount > 0 && styles.filterButtonActive]}
             >
               <Text style={chipCount > 0 ? styles.filterButtonTextActive : styles.filterButtonText}>
                 {chipCount > 0 ? `필터 ${chipCount}` : '필터'}
               </Text>
-            </Pressable>
+            </PressableScale>
           ) : null}
         </View>
         {/* 검색·필터 중에는 숨긴다 (묶음은 처음 열었을 때 한눈에 보는 용도) */}
@@ -353,15 +357,16 @@ function SavedList({ userId }: { userId: string }) {
             <Text style={styles.repeatFilterText} numberOfLines={2}>
               {activeRepeat.name} · {repeatBadgeLabel(activeRepeat.count)}
             </Text>
-            <Pressable
+            <PressableScale
+              feedback="link"
               accessibilityRole="button"
               accessibilityLabel={`${activeRepeat.name} 묶음 보기 해제, 전체 게시물 보기`}
               onPress={() => setRepeatKey(null)}
               hitSlop={spacing.sm}
-              style={({ pressed }) => [styles.repeatFilterClear, pressed && styles.pressed]}
+              style={styles.repeatFilterClear}
             >
               <Text style={styles.repeatFilterClearText}>전체 보기</Text>
-            </Pressable>
+            </PressableScale>
           </View>
         ) : null}
         {showChips ? (
@@ -390,15 +395,16 @@ function SavedList({ userId }: { userId: string }) {
           </Text>
           <Text style={styles.sectionMeta}>장소 {placeCount}곳</Text>
           {filtering ? (
-            <Pressable
+            <PressableScale
+              feedback="link"
               accessibilityRole="button"
               accessibilityLabel="검색어와 필터 모두 지우기"
               onPress={clearFilter}
               hitSlop={spacing.sm}
-              style={({ pressed }) => [styles.sectionAction, pressed && styles.pressed]}
+              style={styles.sectionAction}
             >
               <Text style={styles.repeatFilterClearText}>모두 지우기</Text>
-            </Pressable>
+            </PressableScale>
           ) : null}
         </View>
       </View>
@@ -477,7 +483,6 @@ const makeStyles = (c: Colors) =>
     },
     title: { fontSize: fontSize.title, lineHeight: lineHeight.title, fontWeight: fontWeight.bold, color: c.textPrimary },
     muted: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textSecondary },
-    pressed: { opacity: 0.6 },
     filters: { gap: spacing.md },
     searchRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
     filterButton: {

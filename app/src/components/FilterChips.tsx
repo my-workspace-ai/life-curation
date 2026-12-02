@@ -1,5 +1,6 @@
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 
+import { PressableScale } from '@/components/PressableScale';
 import type { FilterOption } from '@/lib/postFilter';
 import { fontSize, fontWeight, radius, size, spacing, type Colors } from '@/theme/tokens';
 import { useThemedStyles } from '@/theme/useTheme';
@@ -32,7 +33,8 @@ export function FilterChips({
         {items.map((item) => {
           const active = item.value === selected;
           return (
-            <Pressable
+            <PressableScale
+              feedback="chip"
               key={item.value ?? '__all__'}
               accessibilityRole="button"
               accessibilityState={{ selected: active }}
@@ -40,13 +42,13 @@ export function FilterChips({
                 item.value === null ? `${title} 전체` : `${title} ${item.label}, 게시물 ${item.count ?? 0}개`
               }
               onPress={() => onSelect(active || item.value === null ? null : item.value)}
-              style={({ pressed }) => [styles.chip, active ? styles.chipActive : styles.chipIdle, pressed && styles.pressed]}
+              style={[styles.chip, active ? styles.chipActive : styles.chipIdle]}
             >
               <Text style={[styles.chipText, active ? styles.chipTextActive : styles.chipTextIdle]}>
                 {item.label}
                 {item.count !== undefined ? ` ${item.count}` : ''}
               </Text>
-            </Pressable>
+            </PressableScale>
           );
         })}
       </ScrollView>
@@ -67,7 +69,6 @@ const makeStyles = (c: Colors) =>
     },
     chipIdle: { backgroundColor: c.surfaceMuted },
     chipActive: { backgroundColor: c.accentMuted },
-    pressed: { opacity: 0.6 },
     chipText: { fontSize: fontSize.body },
     chipTextIdle: { color: c.textSecondary },
     chipTextActive: { color: c.accentOnMuted, fontWeight: fontWeight.semibold },
