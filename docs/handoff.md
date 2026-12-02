@@ -10,7 +10,8 @@
 - TestFlight: Apple Developer Program 개인 가입(팀 U3B77VTX3M), App Store Connect 앱 ID `6841542832`, EAS 프로젝트 `@seonghun127s-team/life-curation`. 빌드 2 업로드 완료, 빌드 3(`3ae9bba`) 빌드·자동 제출 진행. 외부 그룹 "베타 테스터" 생성, 테스트 정보·처리방침(`docs/privacy.md`) 입력 완료. **베타 심사 제출 버튼은 사용자가 누른다**(자동 모드에서 외부 제출이 막힘).
 - TestFlight 빌드는 커밋 상태를 `~/flex/worktrees/life-curation-testflight`에 꺼내 `eas build -p ios --profile production --auto-submit --non-interactive`로 한다. EAS 무료 제출 대기열이 1시간 넘게 걸릴 수 있다.
 - 공유 백그라운드 저장(iOS): 로그인 + 알림 허용이면 공유 확장이 앱을 열지 않고 `analyze`를 호출하고 로컬 알림으로 결과를 알린다. 세션은 App Group 공유 키체인(`expo-secure-store`), 확장 코드는 `app/plugins/share-extension/`(config plugin). 설계·한계·실기기 시나리오는 `docs/product/background-share.md`. 실기기 미검증.
-- 남은 사용자 결정: 앱 안 지도·코스, 위치 기반 알림, 유료 기능 구분, 공개 링크 전 전체 하루 분석 한도(150) 상향, 첫 빌드의 실기기 확인.
+- 코스 자동 추천·후기(브랜치 `claude/course-review-0c2bb9`): 설계 `docs/product/course-and-review.md`. 1차(규칙 기반 코스 생성 `places` course 액션, `courses`·`course_stops`·`reviews` + RPC, 코스 탭·만들기·상세, 장소별 후기) 구현 완료, 운영 미반영. 사용자 결정 5건은 2026-12-02 모두 A로 확정(다른 사람 코스 무료 3개 미리보기·프리미엄 전체, Always 위치 권한은 코스 활성화 때만, 코스 공개는 선택·익명, Haiku 취향 문장 사용자당 하루 10회 + 전체 상한, 후기는 별점만 공개). 2차(지오펜싱 방문 알림·취향 문장), 3차(공개 코스·요금제 잠금) 진행.
+- 남은 사용자 결정: 앱 안 지도, 유료 기능 구분, 공개 링크 전 전체 하루 분석 한도(150) 상향, 첫 빌드의 실기기 확인.
 
 ## 이 세션에서 한 일 (요약)
 - 오케스트레이터로 하위 세션 3개를 지휘하고 QA(qa-maker) 후 `redesign/expo-supabase`에 병합했다.
