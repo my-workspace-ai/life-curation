@@ -1,0 +1,699 @@
+-- 친구 연결과 둘 다 찜한 곳 (설계·위협 모델 docs/product/friends-overlap.md, API 명세 docs/api-contract.md "친구")
+-- 1. 원본 posts·places RLS는 그대로 본인만. 친구에게서 온 값은 이름(nickname)뿐이고 겹친 곳은 요청한 회원 자신의 장소 행으로 돌려준다.
+-- 2. 테이블은 앱 역할·service_role 모두 직접 접근할 수 없다. security definer RPC만 사용한다.
+-- 3. 떠보기를 줄이는 상한: 첫 비교 100곳·첫 공개 10곳, 그 뒤 매주 새 비교 20곳·새 공개 5곳. 연결을 끊었다 이어도 다시 주지 않는다.
+-- 오류: 없음·권한 없음·만료·차단 = P0002 'NOT_FOUND'(구분하지 않는다), 입력 = 22023 'BAD_REQUEST',
+--       22023 'NICKNAME_REQUIRED'·'LIMIT_EXCEEDED'·'HIDE_LIMIT', 비로그인·정지·탈퇴·익명 = 42501.
+
+-- 1. 테이블 ------------------------------------------------------------------------
+create table public.friend_profiles (
+  user_id uuid primary key references auth.users (id) on delete cascade,
+  nickname text not null,                          -- 친구에게 보이는 이름. 카카오 이름을 사용하지 않는다
+  paused boolean not null default false,           -- true면 겹친 곳을 양쪽 모두 숨기고 비교하지 않는다
+  hidden_until timestamptz,                        -- 다시 켜도 다음 월요일까지는 숨긴다 (켜서 본인만 보고 다시 끄는 반복을 막는다)
+  updated_at timestamptz not null default now()
+);
+
+create table public.friend_invites (
+  id uuid primary key default gen_random_uuid(),
+  inviter_id uuid not null references auth.users (id) on delete cascade,
+  code_hash bytea not null unique,                 -- 코드 원문은 저장하지 않는다
+  status text not null default 'open' check (status in ('open', 'accepted', 'closed')),
+  acceptor_id uuid references auth.users (id) on delete cascade,
+  check_code text check (check_code ~ '^[0-9]{4}$'), -- 수락한 사람에게만 보인다. 초대한 사람이 받아 적어 확정한다
+  attempts smallint not null default 0,
+  created_at timestamptz not null default now(),
+  expires_at timestamptz not null,
+  check ((status = 'accepted') <= (acceptor_id is not null and check_code is not null))
+);
+create index friend_invites_inviter_idx on public.friend_invites (inviter_id, created_at);
+create index friend_invites_acceptor_idx on public.friend_invites (acceptor_id) where acceptor_id is not null;
+
+-- 회원 두 명에 한 행. 해제해도 행을 남겨 다시 연결할 때 첫 비교를 또 주지 않는다 (180일 뒤 지운다)
+create table public.friend_pairs (
+  id uuid primary key default gen_random_uuid(),
+  user_a uuid not null references auth.users (id) on delete cascade,
+  user_b uuid not null references auth.users (id) on delete cascade,
+  active boolean not null default true,
+  requested_at timestamptz not null,               -- 초대를 만든 시각. 첫 비교는 이보다 먼저 저장한 곳만
+  accepted_at timestamptz not null,
+  connected_at timestamptz not null default now(),
+  ended_at timestamptz,
+  name_a text,                                     -- 끊긴 때의 이름. 그 뒤에 바꾼 이름을 상대에게 보이지 않는다
+  name_b text,
+  last_batch_week date,                            -- 마지막으로 비교한 주의 월요일 (한국 시간)
+  unique (user_a, user_b),
+  check (user_a < user_b)
+);
+create index friend_pairs_b_idx on public.friend_pairs (user_b);
+
+create table public.friend_blocks (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users (id) on delete cascade,
+  blocked_user_id uuid not null references auth.users (id) on delete cascade,
+  nickname text not null,
+  created_at timestamptz not null default now(),
+  unique (user_id, blocked_user_id),
+  check (user_id <> blocked_user_id)
+);
+
+-- 비교에서 뺀 가게. 같은 가게를 다시 저장해도 빠지도록 장소 id가 아니라 이름 키·좌표를 저장한다 (가게마다 키 1~3행)
+create table public.friend_hidden_places (
+  user_id uuid not null references auth.users (id) on delete cascade,
+  key text not null,
+  lat double precision not null,
+  lng double precision not null,
+  until timestamptz,                               -- null = 계속 숨김. 다시 넣으면 다음 월요일까지만 숨긴다
+  primary key (user_id, key, lat, lng)
+);
+
+-- 이 연결에서 비교에 넣은 장소
+create table public.friend_compared (
+  pair_id uuid not null references public.friend_pairs (id) on delete cascade,
+  place_id uuid not null references public.places (id) on delete cascade,
+  user_id uuid not null references auth.users (id) on delete cascade,
+  primary key (pair_id, place_id)
+);
+create index friend_compared_place_idx on public.friend_compared (place_id);
+
+-- 드러난 겹친 곳. 어느 한쪽이 장소를 지우면 함께 지워진다
+create table public.friend_matches (
+  pair_id uuid not null references public.friend_pairs (id) on delete cascade,
+  place_a uuid not null references public.places (id) on delete cascade,
+  place_b uuid not null references public.places (id) on delete cascade,
+  primary key (pair_id, place_a, place_b)
+);
+create index friend_matches_a_idx on public.friend_matches (place_a);
+create index friend_matches_b_idx on public.friend_matches (place_b);
+
+-- 서버 분석 결과에 있던 장소인지 확인하는 해시 (게시물 키·이름·주소·좌표). 회원·원문이 없다
+create table public.friend_place_evidence (hash bytea primary key);
+
+do $$
+declare t text;
+begin
+  foreach t in array array['friend_profiles', 'friend_invites', 'friend_pairs', 'friend_blocks', 'friend_hidden_places', 'friend_compared', 'friend_matches', 'friend_place_evidence'] loop
+    execute format('alter table public.%I enable row level security', t);
+    execute format('revoke all on table public.%I from public, anon, authenticated, service_role', t);
+  end loop;
+end $$;
+
+-- 2. 서버 분석 증거 --------------------------------------------------------------------
+-- analyze_cache는 service_role만 저장한다. 저장할 때마다 장소의 해시를 남겨 캐시가 만료된 뒤에도 확인한다.
+create function public.friend_evidence_hash(p_key text, p_name text, p_address text, p_lat double precision, p_lng double precision)
+returns bytea language sql immutable set search_path = '' as $$
+  select sha256(convert_to(p_key || E'\x1f' || p_name || E'\x1f' || coalesce(p_address, '') || E'\x1f' || p_lat::text || E'\x1f' || p_lng::text, 'UTF8'))
+$$;
+
+-- 장소 하나의 형식이 이상해도 나머지를 기록하고 호출한 쪽을 막지 않는다
+create function public.friend_add_evidence(p_key text, p_payload jsonb) returns void language plpgsql security definer set search_path = '' as $$
+declare v jsonb;
+begin
+  if jsonb_typeof(p_payload -> 'places') is distinct from 'array' then return; end if;
+  for v in select * from jsonb_array_elements(p_payload -> 'places') loop
+    begin
+      if jsonb_typeof(v) = 'object' and jsonb_typeof(v -> 'place_name') = 'string'
+         and jsonb_typeof(v -> 'lat') = 'number' and jsonb_typeof(v -> 'lng') = 'number' then
+        insert into public.friend_place_evidence (hash)
+        values (public.friend_evidence_hash(p_key, v ->> 'place_name', v ->> 'address', (v ->> 'lat')::double precision, (v ->> 'lng')::double precision))
+        on conflict do nothing;
+      end if;
+    exception when others then
+      raise warning 'friend_evidence: %', sqlstate;
+    end;
+  end loop;
+end;
+$$;
+
+create function public.friend_evidence_from_cache()
+returns trigger language plpgsql security definer set search_path = '' as $$
+begin
+  perform public.friend_add_evidence(new.key, new.payload);
+  return null;
+end;
+$$;
+create trigger friend_evidence_from_cache
+  after insert or update of payload on public.analyze_cache
+  for each row execute function public.friend_evidence_from_cache();
+
+do $$ begin perform public.friend_add_evidence(c.key, c.payload) from public.analyze_cache c; end $$;
+
+-- 3. 같은 가게 판정 ---------------------------------------------------------------------
+create function public.friend_name_key(p text) returns text language sql immutable set search_path = '' as $$
+  select regexp_replace(lower(normalize(coalesce(p, ''), NFKC)), '[^0-9a-z+가-힣ㄱ-ㅎㅏ-ㅣぁ-ヿ一-龥]+', '', 'g')
+$$;
+
+-- 이름 끝의 지점 표기를 뗀 이름. 확실한 표기(본점, 2호점, ○○역점, 아는 동네 + 점)만 뗀다. "정육점" 같은 업종을 떼지 않는다
+create function public.friend_base_name(p text) returns text language sql immutable set search_path = '' as $$
+  select regexp_replace(btrim(normalize(coalesce(p, ''), NFKC)),
+    '\s+(본점|직영점|[0-9]{1,2}호점|[가-힣]{2,6}역점|(서울|성수|서울숲|뚝섬|건대|강남|역삼|선릉|삼성|코엑스|압구정|신사|가로수길|청담|도산|논현|서초|방배|잠실|송파|송리단길|문정|홍대|연남|합정|상수|망원|신촌|이대|을지로|명동|종로|광화문|서촌|북촌|안국|익선|삼청|혜화|대학로|동대문|이태원|한남|용산|용리단길|해방촌|여의도|영등포|문래|마포|공덕|구로|가산|목동|마곡|노원|수유|왕십리|성신여대|판교|분당|정자|수원|행궁동|광교|동탄|일산|하남|인천|송도|부천|안양|부산|서면|전포|해운대|광안리|남포|기장|대구|동성로|대전|광주|전주|울산|강릉|속초|양양|춘천|제주|애월|경주|여수)점)$', '')
+$$;
+
+-- 숨기기에 사용하는 이름 키. 판정에 사용하는 키를 모두 포함하고 "○○점"은 종류와 관계없이 뗀 키도 넣는다
+create function public.friend_hide_keys(p text) returns text[] language sql immutable set search_path = '' as $$
+  select array[public.friend_name_key(p), public.friend_name_key(public.friend_base_name(p)),
+               public.friend_name_key(regexp_replace(btrim(normalize(coalesce(p, ''), NFKC)), '\s+\S+점$', ''))]
+$$;
+
+-- 주소의 도로명 + 건물 번호 ("왕십리로 83", "강남대로102길 30"). 확실하지 않으면 null
+create function public.friend_road_no(p text) returns text language sql immutable set search_path = '' as $$
+  select regexp_replace(m[1], '\s', '', 'g') || ' ' || m[2]
+    from regexp_match(normalize(coalesce(p, ''), NFKC), '([가-힣0-9]+(?:로|길)(?:\s*[0-9]+(?:번|[가-힣])?길)?)\s+(?:지하\s*)?([0-9]+(?:-[0-9]+)?)(?![0-9가-힣-])') m
+$$;
+
+create function public.friend_distance_m(lat1 double precision, lng1 double precision, lat2 double precision, lng2 double precision)
+returns double precision language sql immutable set search_path = '' as $$
+  select 111320 * sqrt(power(lat1 - lat2, 2) + power((lng1 - lng2) * cos(radians((lat1 + lat2) / 2)), 2))
+$$;
+
+-- 확실할 때만 true. 이름이 같고(지점 표기 포함) 도로명 번호도 같으면 80m 안, 번호를 모르면 50m 안, 한쪽만 지점 표기가 있으면 40m 안.
+-- 도로명 번호가 둘 다 있는데 다르면 다른 곳. 지점을 적지 않은 체인은 도로명 번호가 같아야 한다.
+create function public.friend_same_place(
+  p_name1 text, p_addr1 text, p_lat1 double precision, p_lng1 double precision,
+  p_name2 text, p_addr2 text, p_lat2 double precision, p_lng2 double precision
+) returns boolean language plpgsql immutable cost 1000 set search_path = '' as $$
+declare
+  v_bad constant text := U&'[\0001-\001F\007F-\009F\00AD\034F\061C\115F\1160\17B4\17B5\180B-\180F\200B-\200F\202A-\202E\2060-\206F\3164\FE00-\FE0F\FEFF\FFA0]';
+  v_unknown constant text := '[^ -~가-힣ㄱ-ㅎㅏ-ㅣぁ-ヿ一-龥·‘’“”…–—]';
+  v_generic constant text[] := array['카페', '식당', '맛집', '술집', '포토존', '팝업', '팝업스토어', '전시', '전시회', '공원', '주차장', '편집샵', '빵집', '베이커리', '레스토랑', '갤러리', '시장'];
+  v_chains constant text[] := array['스타벅스', 'starbucks', '투썸플레이스', '이디야', '이디야커피', '메가커피', '메가mgc커피', '컴포즈커피', '빽다방', '할리스', '할리스커피', '파스쿠찌', '폴바셋', '블루보틀', '블루보틀커피', '맥도날드', '버거킹', '롯데리아', '맘스터치', 'kfc', '서브웨이', '쉐이크쉑', '파리바게뜨', '뚜레쥬르', '던킨', '배스킨라빈스', '올리브영', '다이소', 'gs25', 'cu', '세븐일레븐', '교촌치킨', 'bhc', 'bbq', '노브랜드버거', '본죽', '역전할머니맥주', '성심당', '런던베이글뮤지엄', '노티드', '카페노티드', '젠틀몬스터', '무신사스탠다드', '아더에러', '공차', '매머드', '더벤티', '커피빈', '엔제리너스', '탐앤탐스', '이마트24', '미니스톱', '설빙', '감성커피', '하삼동커피', '명륜진사갈비', '새마을식당', '홍콩반점', '한신포차', '본도시락', '한솥', '김밥천국', '이삭토스트', '에그드랍', '노브랜드', '탐앤'];
+  k1 text; k2 text; b1 text; b2 text; r1 text; r2 text; d double precision;
+begin
+  if p_lat1 is null or p_lng1 is null or p_lat2 is null or p_lng2 is null then return false; end if;
+  if abs(p_lat1 - p_lat2) > 0.0008 or abs(p_lng1 - p_lng2) > 0.0012 then return false; end if;
+  if p_name1 ~ v_bad or p_name2 ~ v_bad then return false; end if;
+  -- 이름 키에서 지워지는 문자(키릴, 강세 문자, 그림 문자 등)가 있으면 비교하지 않는다
+  if normalize(p_name1, NFKC) ~ v_unknown or normalize(p_name2, NFKC) ~ v_unknown then return false; end if;
+  d := public.friend_distance_m(p_lat1, p_lng1, p_lat2, p_lng2);
+  if d > 80 then return false; end if;
+  k1 := public.friend_name_key(p_name1);
+  k2 := public.friend_name_key(p_name2);
+  b1 := public.friend_name_key(public.friend_base_name(p_name1));
+  b2 := public.friend_name_key(public.friend_base_name(p_name2));
+  if b1 <> b2 and k1 <> k2 then return false; end if;
+  if char_length(b1) < 2 or b1 = any (v_generic) or k1 = any (v_generic) then return false; end if;
+  -- 둘 다 지점 표기가 있는데 다르면 다른 지점
+  if k1 <> k2 and k1 <> b1 and k2 <> b2 then return false; end if;
+  if k1 <> k2 and d > 40 then return false; end if;
+  r1 := public.friend_road_no(p_addr1);
+  r2 := public.friend_road_no(p_addr2);
+  if r1 is not null and r2 is not null and r1 <> r2 then return false; end if;
+  if (r1 is null or r2 is null) and d > 50 then return false; end if;
+  if exists (select 1 from unnest(v_chains) c where starts_with(k1, c)) and (k1 <> k2 or k1 = b1) and (r1 is null or r2 is null) then return false; end if;
+  return true;
+end;
+$$;
+
+-- 4. 내부 함수 -------------------------------------------------------------------------
+create function public.friend_is_active(p_user uuid) returns boolean language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from auth.users u where u.id = p_user and u.deleted_at is null and not coalesce(u.is_anonymous, false)
+                    and (u.banned_until is null or u.banned_until <= now()))
+$$;
+
+-- 로그인한 회원 id. 비로그인·정지·탈퇴·익명은 42501 (토큰이 남아 있어도 거절한다)
+create function public.friend_me() returns uuid language plpgsql stable security definer set search_path = '' as $$
+declare v uuid := auth.uid();
+begin
+  if v is null or not public.friend_is_active(v) then
+    raise exception 'friend: 로그인 필요' using errcode = '42501';
+  end if;
+  return v;
+end;
+$$;
+
+create function public.friend_blocked_between(a uuid, b uuid) returns boolean language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.friend_blocks f where (f.user_id = a and f.blocked_user_id = b) or (f.user_id = b and f.blocked_user_id = a))
+$$;
+
+create function public.friend_week() returns date language sql stable set search_path = '' as $$
+  select date_trunc('week', now() at time zone 'Asia/Seoul')::date
+$$;
+
+create function public.friend_next_week_at() returns timestamptz language sql stable set search_path = '' as $$
+  select (public.friend_week() + 7)::timestamp at time zone 'Asia/Seoul'
+$$;
+
+-- 서버 분석 결과 그대로인 장소인지 (직접 추가·수정한 곳 제외)
+create function public.friend_is_analyzed(p public.places) returns boolean language sql stable security definer set search_path = '' as $$
+  select p.origin = 'ai' and p.lat is not null and exists (
+    select 1 from public.posts po
+      join public.friend_place_evidence e on e.hash = public.friend_evidence_hash(po.post_key, p.place_name, p.address, p.lat, p.lng)
+     where po.id = p.post_id and po.user_id = p.user_id)
+$$;
+
+-- 본인이 숨긴 가게인지. 이름 키가 하나라도 같고 300m 안이면 숨긴 것으로 판정한다 (판정보다 넓다)
+create function public.friend_is_hidden(p public.places) returns boolean language sql stable security definer set search_path = '' as $$
+  select exists (
+    select 1 from unnest(public.friend_hide_keys(p.place_name)) k
+      join public.friend_hidden_places h on h.user_id = p.user_id and h.key = k
+     where (h.until is null or h.until > now())
+       and public.friend_distance_m(h.lat, h.lng, p.lat, p.lng) <= 300)
+$$;
+
+-- 비교 대상: 최근에 저장한 1,000곳. 화면(friend_candidates)과 같은 목록이라 비교하는 곳은 모두 미리 뺄 수 있다
+create function public.friend_pool(p_user uuid) returns setof public.places language sql stable security definer set search_path = '' as $$
+  select pl.* from public.places pl
+   where pl.user_id = p_user and public.friend_is_analyzed(pl)
+   order by pl.created_at desc, pl.id
+   limit 1000
+$$;
+
+create function public.friend_is_paused(p_user uuid) returns boolean language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.friend_profiles f where f.user_id = p_user and (f.paused or f.hidden_until > now()))
+$$;
+
+create function public.friend_visible_matches(p_pair uuid)
+returns table (place_a uuid, place_b uuid) language sql stable security definer set search_path = '' as $$
+  select m.place_a, m.place_b
+    from public.friend_pairs p
+    join public.friend_matches m on m.pair_id = p.id
+    join public.places a on a.id = m.place_a and a.user_id = p.user_a
+    join public.places b on b.id = m.place_b and b.user_id = p.user_b
+   where p.id = p_pair and p.active
+     and public.friend_is_active(p.user_a) and public.friend_is_active(p.user_b)
+     and not public.friend_is_paused(p.user_a) and not public.friend_is_paused(p.user_b)
+     and public.friend_is_analyzed(a) and public.friend_is_analyzed(b)
+     and not public.friend_is_hidden(a) and not public.friend_is_hidden(b)
+$$;
+
+-- 계정 삭제와 교착하지 않도록 다른 행보다 먼저 회원 행을 id 순서로 잠근다
+create function public.friend_lock_users(a uuid, b uuid) returns void language plpgsql security definer set search_path = '' as $$
+begin
+  perform 1 from auth.users u where u.id in (a, b) order by u.id for key share;
+end;
+$$;
+
+-- 이번 주 비교를 한 번 실행한다. 연결 행을 잠가 양쪽이 동시에 불러도 한 번만 실행하고, 결과는 양쪽에 같다.
+create function public.friend_run_batch(p_pair uuid) returns void language plpgsql security definer set search_path = '' as $$
+declare
+  p public.friend_pairs;
+  v_first boolean;
+  v_cutoff timestamptz;
+  v_user uuid;
+  v_room integer;
+  r record;
+begin
+  -- 이미 실행한 주라면 잠그지 않는다
+  select * into p from public.friend_pairs f where f.id = p_pair and f.active and (f.last_batch_week is null or f.last_batch_week < public.friend_week());
+  if not found then return; end if;
+  perform public.friend_lock_users(p.user_a, p.user_b);
+  select * into p from public.friend_pairs f where f.id = p_pair for update;
+  if not found or not p.active or p.last_batch_week >= public.friend_week() then return; end if;
+  if not public.friend_is_active(p.user_a) or not public.friend_is_active(p.user_b)
+     or public.friend_is_paused(p.user_a) or public.friend_is_paused(p.user_b) then
+    return;
+  end if;
+  v_first := p.last_batch_week is null;
+  v_cutoff := case when v_first then p.requested_at else public.friend_week()::timestamp at time zone 'Asia/Seoul' end;
+
+  foreach v_user in array array[p.user_a, p.user_b] loop
+    v_room := case when v_first then 100 else 20 end;
+    for r in
+      select e.* from public.friend_pool(v_user) e
+       where e.created_at < v_cutoff and e.visited_at is null and not public.friend_is_hidden(e)
+         and (e.ends_on is null or e.ends_on >= (now() at time zone 'Asia/Seoul')::date)
+         and not exists (select 1 from public.friend_compared c where c.pair_id = p.id and c.place_id = e.id)
+       order by e.created_at, e.id
+    loop
+      exit when v_room = 0;
+      -- 같은 가게를 또 저장한 행은 세지 않는다
+      continue when exists (
+        select 1 from public.friend_compared c join public.places x on x.id = c.place_id
+         where c.pair_id = p.id and c.user_id = v_user and x.origin = 'ai'
+           and abs(x.lat - r.lat) < 0.0008 and abs(x.lng - r.lng) < 0.0012
+           and public.friend_same_place(x.place_name, x.address, x.lat, x.lng, r.place_name, r.address, r.lat, r.lng));
+      -- 지우는 중이거나 이미 지운 장소는 건너뛴다
+      perform 1 from public.places x where x.id = r.id for key share skip locked;
+      continue when not found;
+      insert into public.friend_compared (pair_id, place_id, user_id) values (p.id, r.id, v_user);
+      v_room := v_room - 1;
+    end loop;
+  end loop;
+
+  v_room := case when v_first then 10 else 5 end;
+  for r in
+    with a as materialized (select e.* from public.friend_compared c join public.places e on e.id = c.place_id and e.user_id = p.user_a
+               where c.pair_id = p.id and public.friend_is_analyzed(e) and not public.friend_is_hidden(e)),
+         b as materialized (select e.* from public.friend_compared c join public.places e on e.id = c.place_id and e.user_id = p.user_b
+               where c.pair_id = p.id and public.friend_is_analyzed(e) and not public.friend_is_hidden(e)),
+         m as materialized (
+           select a.id as a_id, b.id as b_id, greatest(a.created_at, b.created_at) as saved
+             from a join b on abs(a.lat - b.lat) < 0.0008 and abs(a.lng - b.lng) < 0.0012
+              and public.friend_same_place(a.place_name, a.address, a.lat, a.lng, b.place_name, b.address, b.lat, b.lng))
+    select m.a_id, m.b_id from m
+     where (select count(*) from m x where x.a_id = m.a_id) = 1   -- 상대의 여러 곳과 맞으면 애매하다
+       and (select count(*) from m x where x.b_id = m.b_id) = 1
+       and not exists (select 1 from public.friend_matches f where f.pair_id = p.id and (f.place_a = m.a_id or f.place_b = m.b_id))
+     order by m.saved, m.a_id
+  loop
+    exit when v_room = 0;
+    continue when (select count(*) from (select 1 from public.places x where x.id in (r.a_id, r.b_id) for key share skip locked) y) < 2;
+    v_room := v_room - 1;
+    insert into public.friend_matches (pair_id, place_a, place_b) values (p.id, r.a_id, r.b_id);
+  end loop;
+  update public.friend_pairs f set last_batch_week = public.friend_week() where f.id = p.id;
+end;
+$$;
+
+-- 연결을 끝내고 겹친 곳과 비교 기록을 지운다. 알리지 않는다
+create function public.friend_end_pair(p_pair uuid) returns void language plpgsql security definer set search_path = '' as $$
+begin
+  update public.friend_pairs f set active = false, ended_at = now(),
+         name_a = (select n.nickname from public.friend_profiles n where n.user_id = f.user_a),
+         name_b = (select n.nickname from public.friend_profiles n where n.user_id = f.user_b)
+   where f.id = p_pair and f.active;
+  delete from public.friend_matches f where f.pair_id = p_pair;
+  delete from public.friend_compared f where f.pair_id = p_pair;
+end;
+$$;
+
+-- 확정과 차단이 엇갈리지 않게 두 회원의 프로필 행을 id 순서로 잠근다
+create function public.friend_lock_two(a uuid, b uuid) returns void language plpgsql security definer set search_path = '' as $$
+begin
+  perform public.friend_lock_users(a, b);
+  perform 1 from public.friend_profiles f where f.user_id in (a, b) order by f.user_id for update;
+end;
+$$;
+
+create function public.friend_count(p_user uuid) returns integer language sql stable security definer set search_path = '' as $$
+  select count(*)::integer from public.friend_pairs f where f.active and p_user in (f.user_a, f.user_b)
+     and public.friend_is_active(case when f.user_a = p_user then f.user_b else f.user_a end)
+$$;
+
+create function public.friend_code_hash(p_code text) returns bytea language sql immutable set search_path = '' as $$
+  select sha256(convert_to(upper(regexp_replace(coalesce(p_code, ''), '[^0-9A-Za-z]', '', 'g')), 'UTF8'))
+$$;
+
+-- 5. 이름과 잠시 멈추기 -------------------------------------------------------------------
+create function public.friend_set_profile(p_nickname text, p_paused boolean) returns void language plpgsql security definer set search_path = '' as $$
+declare
+  v_uid uuid := public.friend_me();
+  v_name text := normalize(btrim(coalesce(p_nickname, '')), NFC);
+begin
+  if v_name !~ '^[가-힣a-zA-Z0-9]([가-힣a-zA-Z0-9 ]{0,10}[가-힣a-zA-Z0-9])?$' or p_paused is null then
+    raise exception 'BAD_REQUEST' using errcode = '22023';
+  end if;
+  insert into public.friend_profiles as f (user_id, nickname, paused) values (v_uid, v_name, p_paused)
+  on conflict (user_id) do update set nickname = excluded.nickname, paused = excluded.paused, updated_at = now(),
+    hidden_until = case when excluded.paused then null when f.paused then public.friend_next_week_at() else f.hidden_until end;
+end;
+$$;
+
+-- 6. 초대 ------------------------------------------------------------------------------
+create function public.friend_create_invite() returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  v_uid uuid := public.friend_me();
+  v_bytes bytea;
+  v_code text := '';
+  v_id uuid;
+  v_exp timestamptz := now() + interval '48 hours';
+  i integer;
+begin
+  perform public.friend_lock_users(v_uid, v_uid);
+  perform 1 from public.friend_profiles f where f.user_id = v_uid for update;
+  if not found then
+    raise exception 'NICKNAME_REQUIRED' using errcode = '22023';
+  end if;
+  delete from public.friend_invites f where f.created_at < now() - interval '30 days';
+  delete from public.friend_pairs f where not f.active and f.ended_at < now() - interval '180 days';
+  if public.friend_count(v_uid) >= 10
+     or (select count(*) from public.friend_invites f where f.inviter_id = v_uid and f.status <> 'closed' and f.expires_at > now()) >= 3
+     or (select count(*) from public.friend_invites f where f.inviter_id = v_uid and f.created_at > now() - interval '24 hours') >= 10 then
+    raise exception 'LIMIT_EXCEEDED' using errcode = '22023';
+  end if;
+  -- 무작위 uuid 두 개(244비트)를 해시해 32진수 16자(80비트)로 만든다
+  v_bytes := sha256(convert_to(gen_random_uuid()::text || gen_random_uuid()::text, 'UTF8'));
+  for i in 0..15 loop
+    v_code := v_code || substr('0123456789ABCDEFGHJKMNPQRSTVWXYZ', 1 + get_byte(v_bytes, i) % 32, 1);
+  end loop;
+  insert into public.friend_invites (inviter_id, code_hash, expires_at) values (v_uid, public.friend_code_hash(v_code), v_exp) returning id into v_id;
+  return jsonb_build_object('id', v_id, 'code', v_code, 'expires_at', v_exp);
+end;
+$$;
+
+-- 초대한 사람의 취소·거절, 수락한 사람의 취소
+create function public.friend_cancel_invite(p_id uuid) returns void language plpgsql security definer set search_path = '' as $$
+declare v_uid uuid := public.friend_me();
+begin
+  update public.friend_invites f set status = 'closed', check_code = null
+   where f.id = p_id and f.status <> 'closed' and (f.inviter_id = v_uid or f.acceptor_id = v_uid)
+     and (f.acceptor_id is null or (public.friend_is_active(f.inviter_id) and public.friend_is_active(f.acceptor_id)));
+  if not found then raise exception 'NOT_FOUND' using errcode = 'P0002'; end if;
+end;
+$$;
+
+create function public.friend_peek_invite(p_code text) returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  v_uid uuid := public.friend_me();
+  v jsonb;
+begin
+  select jsonb_build_object('nickname', pr.nickname, 'expires_at', f.expires_at) into v
+    from public.friend_invites f join public.friend_profiles pr on pr.user_id = f.inviter_id
+   where f.code_hash = public.friend_code_hash(p_code) and f.status = 'open' and f.expires_at > now()
+     and f.inviter_id <> v_uid and public.friend_is_active(f.inviter_id) and not public.friend_blocked_between(f.inviter_id, v_uid);
+  if v is null then raise exception 'NOT_FOUND' using errcode = 'P0002'; end if;
+  return v;
+end;
+$$;
+
+-- 코드는 한 번만 쓴다. 연결은 초대한 사람이 확인 숫자를 입력해야 된다
+create function public.friend_accept_invite(p_code text, p_nickname text) returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  v_uid uuid := public.friend_me();
+  f public.friend_invites;
+  v_check text;
+  v_nick text;
+begin
+  perform public.friend_lock_users(v_uid, v_uid);
+  perform public.friend_set_profile(p_nickname, coalesce((select pr.paused from public.friend_profiles pr where pr.user_id = v_uid), false));
+  select * into f from public.friend_invites x where x.code_hash = public.friend_code_hash(p_code) for update;
+  if not found or f.status <> 'open' or f.expires_at <= now() or f.inviter_id = v_uid
+     or not public.friend_is_active(f.inviter_id) or public.friend_blocked_between(f.inviter_id, v_uid)
+     or exists (select 1 from public.friend_pairs p where p.active and p.user_a = least(f.inviter_id, v_uid) and p.user_b = greatest(f.inviter_id, v_uid)) then
+    raise exception 'NOT_FOUND' using errcode = 'P0002';
+  end if;
+  if public.friend_count(v_uid) >= 10 then raise exception 'LIMIT_EXCEEDED' using errcode = '22023'; end if;
+  v_check := lpad(((('x' || substr(md5(gen_random_uuid()::text), 1, 7))::bit(28)::integer) % 10000)::text, 4, '0');
+  update public.friend_invites x set status = 'accepted', acceptor_id = v_uid, check_code = v_check, expires_at = now() + interval '48 hours' where x.id = f.id;
+  select pr.nickname into v_nick from public.friend_profiles pr where pr.user_id = f.inviter_id;
+  return jsonb_build_object('id', f.id, 'nickname', v_nick, 'check_code', v_check);
+end;
+$$;
+
+-- 초대한 사람이 친구에게 들은 숫자로 확정한다. 다섯 번 틀리면 초대가 끝난다 (횟수를 남기려고 오류 대신 결과로 돌려준다)
+create function public.friend_confirm_invite(p_id uuid, p_check_code text) returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  v_uid uuid := public.friend_me();
+  f public.friend_invites;
+  v_other uuid;
+  v_pair uuid;
+begin
+  select x.acceptor_id into v_other from public.friend_invites x where x.id = p_id and x.inviter_id = v_uid and x.status = 'accepted';
+  if v_other is null then raise exception 'NOT_FOUND' using errcode = 'P0002'; end if;
+  perform public.friend_lock_two(v_uid, v_other);
+  select * into f from public.friend_invites x where x.id = p_id for update;
+  if not found or f.status <> 'accepted' or f.expires_at <= now() or f.acceptor_id <> v_other
+     or not public.friend_is_active(v_other) or public.friend_blocked_between(v_uid, v_other) then
+    raise exception 'NOT_FOUND' using errcode = 'P0002';
+  end if;
+  if f.check_code <> coalesce(p_check_code, '') then
+    update public.friend_invites x
+       set attempts = x.attempts + 1, status = case when x.attempts + 1 >= 5 then 'closed' else x.status end
+     where x.id = f.id;
+    return jsonb_build_object('result', 'mismatch', 'attempts_left', greatest(0, 4 - f.attempts));
+  end if;
+  if public.friend_count(v_uid) >= 10 then raise exception 'LIMIT_EXCEEDED' using errcode = '22023'; end if;
+  if public.friend_count(v_other) >= 10 then raise exception 'NOT_FOUND' using errcode = 'P0002'; end if;
+  insert into public.friend_pairs as p (user_a, user_b, requested_at, accepted_at)
+  values (least(v_uid, v_other), greatest(v_uid, v_other), f.created_at, f.expires_at - interval '48 hours')
+  on conflict (user_a, user_b) do update
+     set active = true, ended_at = null, name_a = null, name_b = null, requested_at = excluded.requested_at, accepted_at = excluded.accepted_at, connected_at = now()
+   where not p.active
+  returning p.id into v_pair;
+  if v_pair is null then
+    select p.id into v_pair from public.friend_pairs p where p.user_a = least(v_uid, v_other) and p.user_b = greatest(v_uid, v_other);
+  end if;
+  -- 두 사람 사이에 남은 다른 초대도 끝낸다
+  update public.friend_invites x set status = 'closed', check_code = null
+   where x.id = f.id or (x.status = 'accepted' and (x.inviter_id, x.acceptor_id) in ((v_uid, v_other), (v_other, v_uid)));
+  perform public.friend_run_batch(v_pair);
+  return jsonb_build_object('result', 'connected', 'pair_id', v_pair);
+end;
+$$;
+
+-- 7. 해제와 차단 ------------------------------------------------------------------------
+create function public.friend_disconnect(p_pair_id uuid) returns void language plpgsql security definer set search_path = '' as $$
+declare v_uid uuid := public.friend_me();
+begin
+  perform 1 from public.friend_pairs p where p.id = p_pair_id and p.active and v_uid in (p.user_a, p.user_b)
+     and public.friend_is_active(p.user_a) and public.friend_is_active(p.user_b) for update;
+  if not found then raise exception 'NOT_FOUND' using errcode = 'P0002'; end if;
+  perform public.friend_end_pair(p_pair_id);
+end;
+$$;
+
+-- 지금·지난 연결(p_pair_id) 또는 받은·보낸 요청(p_invite_id)의 상대를 차단한다
+create function public.friend_block(p_pair_id uuid, p_invite_id uuid) returns void language plpgsql security definer set search_path = '' as $$
+declare
+  v_uid uuid := public.friend_me();
+  v_other uuid;
+  v_pair uuid;
+begin
+  if (p_pair_id is null) = (p_invite_id is null) then raise exception 'BAD_REQUEST' using errcode = '22023'; end if;
+  if p_pair_id is not null then
+    select case when p.user_a = v_uid then p.user_b else p.user_a end into v_other
+      from public.friend_pairs p where p.id = p_pair_id and v_uid in (p.user_a, p.user_b);
+  else
+    select case when x.inviter_id = v_uid then x.acceptor_id else x.inviter_id end into v_other
+      from public.friend_invites x where x.id = p_invite_id and x.status = 'accepted' and x.expires_at > now() and v_uid in (x.inviter_id, x.acceptor_id)
+       and public.friend_is_active(x.inviter_id) and public.friend_is_active(x.acceptor_id);
+  end if;
+  if v_other is null then raise exception 'NOT_FOUND' using errcode = 'P0002'; end if;
+  perform public.friend_lock_two(v_uid, v_other);
+  insert into public.friend_blocks (user_id, blocked_user_id, nickname)
+  select v_uid, v_other, coalesce((select case when p.user_a = v_uid then p.name_b else p.name_a end from public.friend_pairs p where p.id = p_pair_id and not p.active),
+                                      (select pr.nickname from public.friend_profiles pr where pr.user_id = v_other), '친구')
+  on conflict do nothing;
+  update public.friend_invites x set status = 'closed', check_code = null
+   where x.status = 'accepted' and (x.inviter_id, x.acceptor_id) in ((v_uid, v_other), (v_other, v_uid));
+  select p.id into v_pair from public.friend_pairs p where p.user_a = least(v_uid, v_other) and p.user_b = greatest(v_uid, v_other) for update;
+  if v_pair is not null then perform public.friend_end_pair(v_pair); end if;
+end;
+$$;
+
+create function public.friend_unblock(p_id uuid) returns void language plpgsql security definer set search_path = '' as $$
+declare v_uid uuid := public.friend_me();
+begin
+  delete from public.friend_blocks f where f.id = p_id and f.user_id = v_uid;
+  if not found then raise exception 'NOT_FOUND' using errcode = 'P0002'; end if;
+end;
+$$;
+
+-- 8. 비교에 사용하는 내 장소 --------------------------------------------------------------------
+create function public.friend_candidates() returns jsonb language plpgsql stable security definer set search_path = '' as $$
+declare v_uid uuid := public.friend_me();
+begin
+  return (
+    select coalesce(jsonb_agg(jsonb_build_object('place_id', c.id, 'place_name', c.place_name, 'address', c.address, 'category', c.category, 'excluded', c.hidden,
+             'returns_at', case when c.hidden then c.returns_at end) order by c.created_at desc, c.id), '[]')
+      from (
+        select pl.*, h.n > 0 as hidden, h.returns_at
+          from public.friend_pool(v_uid) pl
+          -- 다시 넣어 다음 월요일에 돌아오는 곳이면 returns_at. 계속 숨기는 행이 하나라도 있으면 null
+         cross join lateral (
+           select count(*) as n, case when bool_and(x.until is not null) then max(x.until) end as returns_at
+             from unnest(public.friend_hide_keys(pl.place_name)) k
+             join public.friend_hidden_places x on x.user_id = v_uid and x.key = k
+            where (x.until is null or x.until > now()) and public.friend_distance_m(x.lat, x.lng, pl.lat, pl.lng) <= 300) h) c
+     where c.visited_at is null or c.hidden);
+end;
+$$;
+
+-- 숨기기는 바로, 다시 넣기는 다음 월요일부터 반영한다
+create function public.friend_set_place_excluded(p_place_id uuid, p_excluded boolean) returns void language plpgsql security definer set search_path = '' as $$
+declare
+  v_uid uuid := public.friend_me();
+  r public.places;
+begin
+  if p_excluded is null then raise exception 'BAD_REQUEST' using errcode = '22023'; end if;
+  select * into r from public.places pl where pl.id = p_place_id and pl.user_id = v_uid and pl.lat is not null;
+  if not found then raise exception 'NOT_FOUND' using errcode = 'P0002'; end if;
+  delete from public.friend_hidden_places h where h.user_id = v_uid and h.until <= now();
+  if not p_excluded then
+    update public.friend_hidden_places h set until = public.friend_next_week_at()
+     where h.user_id = v_uid and h.until is null and h.key = any (public.friend_hide_keys(r.place_name))
+       and public.friend_distance_m(h.lat, h.lng, r.lat, r.lng) <= 300;
+    return;
+  end if;
+  if (select count(*) from public.friend_hidden_places h where h.user_id = v_uid) >= 6000 then
+    raise exception 'HIDE_LIMIT' using errcode = '22023';
+  end if;
+  -- 함께 숨는 저장도 각자 행을 만들어, 하나를 다시 넣어도 나머지가 풀리지 않게 한다
+  insert into public.friend_hidden_places as h (user_id, key, lat, lng)
+  select distinct v_uid, k, pl.lat, pl.lng
+    from public.places pl cross join lateral unnest(public.friend_hide_keys(pl.place_name)) k
+   where pl.user_id = v_uid and pl.lat is not null
+     and (pl.id = r.id or (abs(pl.lat - r.lat) < 0.004 and public.friend_distance_m(pl.lat, pl.lng, r.lat, r.lng) <= 300
+                           and public.friend_hide_keys(pl.place_name) && public.friend_hide_keys(r.place_name)))
+   order by k, pl.lat, pl.lng
+   limit 300
+  on conflict (user_id, key, lat, lng) do update set until = null;
+end;
+$$;
+
+-- 9. 조회 -----------------------------------------------------------------------------
+create function public.friend_overlaps(p_pair_id uuid) returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  v_uid uuid := public.friend_me();
+  p public.friend_pairs;
+  v_other uuid;
+begin
+  select * into p from public.friend_pairs f where f.id = p_pair_id and f.active and v_uid in (f.user_a, f.user_b);
+  v_other := case when p.user_a = v_uid then p.user_b else p.user_a end;
+  if v_other is null or not public.friend_is_active(v_other) then raise exception 'NOT_FOUND' using errcode = 'P0002'; end if;
+  perform public.friend_run_batch(p.id);
+  return jsonb_build_object(
+    'nickname', (select f.nickname from public.friend_profiles f where f.user_id = v_other),
+    'next_batch_at', public.friend_next_week_at(),
+    'places', (
+      select coalesce(jsonb_agg(jsonb_build_object(
+               'place_id', pl.id, 'post_id', pl.post_id, 'place_name', pl.place_name, 'address', pl.address, 'category', pl.category,
+               'lat', pl.lat, 'lng', pl.lng, 'naver_map_url', pl.naver_map_url, 'kakao_map_url', pl.kakao_map_url,
+               'visited', pl.visited_at is not null) order by pl.place_name, pl.id), '[]')
+        from public.friend_visible_matches(p.id) m
+        join public.places pl on pl.id = case when p.user_a = v_uid then m.place_a else m.place_b end and pl.user_id = v_uid));
+end;
+$$;
+
+-- 비교를 실행하지 않는다. 비교가 오래 걸려도 목록을 열어 끊거나 차단할 수 있게 한다
+create function public.friend_state() returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  v_uid uuid := public.friend_me();
+begin
+  return jsonb_build_object(
+    'profile', (select jsonb_build_object('nickname', f.nickname, 'paused', f.paused, 'hidden_until', case when f.hidden_until > now() then f.hidden_until end) from public.friend_profiles f where f.user_id = v_uid),
+    'next_batch_at', public.friend_next_week_at(),
+    'friends', (
+      select coalesce(jsonb_agg(jsonb_build_object('id', p.id, 'nickname', f.nickname, 'overlap_count', (select count(*) from public.friend_visible_matches(p.id))) order by p.connected_at, p.id), '[]')
+        from public.friend_pairs p
+        join public.friend_profiles f on f.user_id = case when p.user_a = v_uid then p.user_b else p.user_a end
+       where p.active and v_uid in (p.user_a, p.user_b) and public.friend_is_active(f.user_id)),
+    -- 끊긴 연결(이유 구분 없음). 차단만 할 수 있다
+    'past', (
+      select coalesce(jsonb_agg(jsonb_build_object('id', p.id, 'nickname', coalesce(case when p.user_a = v_uid then p.name_b else p.name_a end, f.nickname)) order by p.id), '[]')
+        from public.friend_pairs p
+        join public.friend_profiles f on f.user_id = case when p.user_a = v_uid then p.user_b else p.user_a end
+       where v_uid in (p.user_a, p.user_b) and (not p.active or not public.friend_is_active(f.user_id))
+         and not exists (select 1 from public.friend_blocks b where b.user_id = v_uid and b.blocked_user_id = f.user_id)),
+    -- 내 초대를 수락한 사람 (확인 숫자는 주지 않는다)
+    'requests', (
+      select coalesce(jsonb_agg(jsonb_build_object('id', x.id, 'nickname', f.nickname) order by x.created_at, x.id), '[]')
+        from public.friend_invites x join public.friend_profiles f on f.user_id = x.acceptor_id
+       where x.inviter_id = v_uid and x.status = 'accepted' and x.expires_at > now() and public.friend_is_active(x.acceptor_id)),
+    -- 내가 수락하고 확정을 기다리는 것
+    'waiting', (
+      select coalesce(jsonb_agg(jsonb_build_object('id', x.id, 'nickname', f.nickname, 'check_code', x.check_code) order by x.created_at, x.id), '[]')
+        from public.friend_invites x join public.friend_profiles f on f.user_id = x.inviter_id
+       where x.acceptor_id = v_uid and x.status = 'accepted' and x.expires_at > now() and public.friend_is_active(x.inviter_id)),
+    'invites', (
+      select coalesce(jsonb_agg(jsonb_build_object('id', x.id, 'expires_at', x.expires_at) order by x.created_at, x.id), '[]')
+        from public.friend_invites x where x.inviter_id = v_uid and x.status = 'open' and x.expires_at > now()),
+    'blocks', (
+      select coalesce(jsonb_agg(jsonb_build_object('id', b.id, 'nickname', b.nickname) order by b.created_at, b.id), '[]')
+        from public.friend_blocks b where b.user_id = v_uid));
+end;
+$$;
+
+-- 10. 권한 ----------------------------------------------------------------------------
+do $$
+declare r record;
+begin
+  for r in select p.oid::regprocedure as sig, p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+            where n.nspname = 'public' and p.proname like 'friend\_%' loop
+    execute format('revoke all on function %s from public, anon, authenticated, service_role', r.sig);
+    if r.proname = any (array['friend_set_profile', 'friend_create_invite', 'friend_cancel_invite', 'friend_peek_invite', 'friend_accept_invite',
+      'friend_confirm_invite', 'friend_disconnect', 'friend_block', 'friend_unblock', 'friend_candidates', 'friend_set_place_excluded', 'friend_state', 'friend_overlaps']) then
+      execute format('grant execute on function %s to authenticated', r.sig);
+    end if;
+  end loop;
+end $$;

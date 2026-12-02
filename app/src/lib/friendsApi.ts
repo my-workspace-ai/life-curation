@@ -1,0 +1,51 @@
+/**
+ * 친구 RPC 호출 (supabase-js). 파싱·문구는 friends.ts. 모든 함수는 서버가 auth.uid() 로 본인을 확인한다.
+ */
+import {
+  classifyFriendError, parseAccepted, parseCandidates, parseConfirm, parseFriendState, parseInvite, parseOverlaps,
+  type Candidate, type ConfirmResult, type FriendError, type FriendOverlaps, type FriendState,
+} from './friends';
+import { supabase } from './supabase';
+
+export type FriendResult<T> = { ok: true; value: T } | { ok: false; error: FriendError };
+
+async function call<T>(fn: string, args: Record<string, unknown>, parse: (raw: unknown) => T | null): Promise<FriendResult<T>> {
+  if (!supabase) return { ok: false, error: 'network' };
+  try {
+    const { data, error } = await supabase.rpc(fn, args);
+    if (error) {
+      // 코드·이름이 로그에 남지 않게 인자는 적지 않는다
+      console.log(`[friends] ${fn} error=${error.code}`);
+      return { ok: false, error: classifyFriendError(error) };
+    }
+    const value = parse(data);
+    return value === null ? { ok: false, error: 'network' } : { ok: true, value };
+  } catch {
+    console.log(`[friends] ${fn} failed`);
+    return { ok: false, error: 'network' };
+  }
+}
+
+const done = (): true => true;
+
+export const friendsApi = {
+  state: (): Promise<FriendResult<FriendState>> => call('friend_state', {}, parseFriendState),
+  overlaps: (pairId: string): Promise<FriendResult<FriendOverlaps>> => call('friend_overlaps', { p_pair_id: pairId }, parseOverlaps),
+  setProfile: (nickname: string, paused: boolean) => call('friend_set_profile', { p_nickname: nickname, p_paused: paused }, done),
+  createInvite: () => call('friend_create_invite', {}, parseInvite),
+  cancelInvite: (id: string) => call('friend_cancel_invite', { p_id: id }, done),
+  peekInvite: (code: string) =>
+    call('friend_peek_invite', { p_code: code }, (raw) => {
+      const nickname = (raw as { nickname?: unknown } | null)?.nickname;
+      return typeof nickname === 'string' ? nickname : null;
+    }),
+  acceptInvite: (code: string, nickname: string) => call('friend_accept_invite', { p_code: code, p_nickname: nickname }, parseAccepted),
+  confirmInvite: (id: string, checkCode: string): Promise<FriendResult<ConfirmResult>> =>
+    call('friend_confirm_invite', { p_id: id, p_check_code: checkCode }, parseConfirm),
+  disconnect: (pairId: string) => call('friend_disconnect', { p_pair_id: pairId }, done),
+  block: (target: { pairId: string } | { inviteId: string }) =>
+    call('friend_block', { p_pair_id: 'pairId' in target ? target.pairId : null, p_invite_id: 'inviteId' in target ? target.inviteId : null }, done),
+  unblock: (id: string) => call('friend_unblock', { p_id: id }, done),
+  candidates: (): Promise<FriendResult<Candidate[]>> => call('friend_candidates', {}, parseCandidates),
+  setExcluded: (placeId: string, excluded: boolean) => call('friend_set_place_excluded', { p_place_id: placeId, p_excluded: excluded }, done),
+};

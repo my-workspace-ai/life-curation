@@ -72,6 +72,7 @@ supabase secrets set KAKAO_REST_API_KEY=<REST API 키>
 | `20261202100000_admin_vip_role.sql` | VIP 역할 |
 | `20261202110000_place_editing.sql` | 장소 추가·수정 RPC, `origin`·`updated_at` |
 | `20261202120000_place_visits.sql` | 가 봤어요(`visited_at`·`visit_note`), `set_place_visit` |
+| `20261202220000_friends_overlap.sql` | 친구 연결, 둘 다 찜한 곳 |
 Project ref와 publishable 키 위치는 스크립트가 안내한다. **secret / service_role 키는 앱에 넣지 않는다.**
 
 ## 5. 내 폰에서 앱 실행

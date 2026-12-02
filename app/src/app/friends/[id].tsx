@@ -1,0 +1,132 @@
+import { useCallback, useRef, useState } from 'react';
+import { router, useLocalSearchParams } from 'expo-router';
+import { ActivityIndicator, Alert, Linking, Share } from 'react-native';
+
+import { Button } from '@/components/Button';
+import { FriendScreen, FriendSection, LinkRow, Muted, Name, TextLink } from '@/components/friends/FriendUi';
+import { Message } from '@/components/Message';
+import { describeFriendError, mutualLabel, nextRevealLabel, planMessage, type FriendError, type FriendOverlaps, type OverlapPlace } from '@/lib/friends';
+import { friendsApi, type FriendResult } from '@/lib/friendsApi';
+import { alertFailure, haptic } from '@/lib/haptics';
+import { useForegroundFocus } from '@/lib/useForegroundFocus';
+import { useTheme } from '@/theme/useTheme';
+
+/**
+ * 둘 다 찜한 곳 (/friends/[id]). 화면의 장소는 모두 내가 저장한 행이다.
+ * 확인하지 못하면 앞서 본 목록을 남기지 않는다 (해제·숨기기가 바로 반영되게).
+ */
+export default function OverlapScreen() {
+  const { id } = useLocalSearchParams<{ id: string }>();
+  return (
+    <FriendScreen title="둘 다 찜한 곳">
+      <Overlaps key={id} pairId={id} />
+    </FriendScreen>
+  );
+}
+
+function Overlaps({ pairId }: { pairId: string }) {
+  const { colors } = useTheme();
+  const [data, setData] = useState<FriendOverlaps | null>(null);
+  const [error, setError] = useState<FriendError | null>(null);
+  const turn = useRef(0);
+  const running = useRef(false);
+
+  const load = useCallback(async () => {
+    const mine = ++turn.current;
+    const r = await friendsApi.overlaps(pairId);
+    if (mine !== turn.current) return;
+    setData(r.ok ? r.value : null);
+    setError(r.ok ? null : r.error);
+  }, [pairId]);
+
+  const leaveScreen = useCallback(() => {
+    turn.current += 1;
+  }, []);
+  useForegroundFocus(load, leaveScreen);
+
+  const act = async (action: () => Promise<FriendResult<unknown>>, onOk: () => void) => {
+    if (running.current) return;
+    running.current = true;
+    const r = await action();
+    running.current = false;
+    if (r.ok) {
+      haptic('destructive');
+      onOk();
+      return;
+    }
+    const d = describeFriendError(r.error);
+    alertFailure(d.title, d.message);
+    void load();
+  };
+
+  const leave = () => (router.canGoBack() ? router.back() : router.replace('/friends'));
+
+  const hide = (p: OverlapPlace) =>
+    Alert.alert(`비교에서 뺄까요? ${p.placeName}`, '모든 친구와의 비교에서 빠지고 서로의 화면에서 바로 사라져요. 내 장소에는 그대로 있고, 다시 넣으면 다음 월요일부터 보여요. 이미 본 친구는 기억할 수 있어요.', [
+      { text: '취소', style: 'cancel' },
+      { text: '빼기', style: 'destructive', onPress: () => void act(() => friendsApi.setExcluded(p.placeId, true), () => void load()) },
+    ]);
+
+  const disconnect = (nickname: string) =>
+    Alert.alert(`${nickname}님과 연결을 끊을까요?`, '겹친 곳이 양쪽에서 바로 사라져요. 알림은 보내지 않지만 친구 목록에서 보이지 않게 돼요.', [
+      { text: '취소', style: 'cancel' },
+      { text: '연결 끊기', style: 'destructive', onPress: () => void act(() => friendsApi.disconnect(pairId), leave) },
+    ]);
+
+  const block = (nickname: string) =>
+    Alert.alert(`${nickname}님을 차단할까요?`, '연결을 끊고 서로 초대를 쓸 수 없게 해요. 상대에게는 연결을 끊은 것과 똑같이 보여요.', [
+      { text: '취소', style: 'cancel' },
+      { text: '차단', style: 'destructive', onPress: () => void act(() => friendsApi.block({ pairId }), leave) },
+    ]);
+
+  if (error) {
+    const d = describeFriendError(error);
+    return (
+      <Message tone="error" title={d.title} body={d.message}>
+        <Button label="다시 시도" variant="secondary" onPress={() => void load()} />
+        {/* 목록을 불러오지 못해도 끊을 수 있게 한다 */}
+        {error === 'not_found' ? null : (
+          <LinkRow>
+            <TextLink label="연결 끊기" danger onPress={() => disconnect('친구')} />
+            <TextLink label="차단" danger accessibilityLabel="친구 차단" onPress={() => block('친구')} />
+          </LinkRow>
+        )}
+      </Message>
+    );
+  }
+  if (!data) return <ActivityIndicator color={colors.accent} accessibilityLabel="둘 다 찜한 곳 불러오는 중" />;
+
+  const next = nextRevealLabel(data.nextBatchAt);
+  return (
+    <>
+      <Name>{`${data.nickname}님과 ${mutualLabel(data.places.length)}`}</Name>
+      {data.places.length === 0 ? <Muted>같은 가게인지 확실한 곳만 보여요. 영상에서 찾은 곳을 더 저장하면 겹치는 곳이 생길 수 있어요.</Muted> : null}
+      {data.places.map((p) => {
+        const map = p.kakaoMapUrl ?? p.naverMapUrl;
+        return (
+          <FriendSection key={p.placeId} title={[p.category, p.visited ? '나는 가 봤어요' : null].filter(Boolean).join(' · ') || '장소'}>
+            <Name>{p.placeName}</Name>
+            {p.address ? <Muted>{p.address}</Muted> : null}
+            <Button
+              label="같이 가자고 보내기"
+              accessibilityLabel={`${p.placeName} 같이 가자고 보내기`}
+              onPress={() => {
+                Share.share({ message: planMessage(p) }).catch(() => undefined);
+              }}
+            />
+            <LinkRow>
+              {map ? <TextLink label="지도 보기" accessibilityLabel={`${p.placeName} 지도 보기`} onPress={() => void Linking.openURL(map).catch(() => alertFailure('지도를 열지 못했어요'))} /> : null}
+              {p.postId ? <TextLink label="게시물 보기" accessibilityLabel={`${p.placeName} 저장한 게시물 보기`} onPress={() => router.push(`/post/${p.postId}`)} /> : null}
+              <TextLink label="비교에서 빼기" accessibilityLabel={`${p.placeName} 비교에서 빼기`} onPress={() => hide(p)} />
+            </LinkRow>
+          </FriendSection>
+        );
+      })}
+      {next ? <Muted>{`새로 겹친 곳은 매주 월요일에 최대 5곳씩 보여요. ${next}.`}</Muted> : null}
+      <FriendSection title="연결 관리">
+        <TextLink label="연결 끊기" danger onPress={() => disconnect(data.nickname)} />
+        <TextLink label="차단" danger accessibilityLabel={`${data.nickname} 차단`} onPress={() => block(data.nickname)} />
+      </FriendSection>
+    </>
+  );
+}

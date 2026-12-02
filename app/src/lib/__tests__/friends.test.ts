@@ -1,0 +1,108 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import {
+  checkNickname, classifyFriendError, describeFriendError, formatInviteCode, inviteMessage, mutualLabel, nextRevealLabel, parseCandidates, parseConfirm,
+  parseFriendState, parseInvite, parseInviteCode, parseOverlaps, planMessage,
+} from '../friends.ts';
+
+const CODE = '0A1B2C3D4E5F6G7H';
+
+test('초대 코드: 붙여 넣은 메시지 전체, 딥링크, 손으로 적은 값에서 찾는다', () => {
+  assert.equal(parseInviteCode(CODE), CODE);
+  assert.equal(parseInviteCode('0a1b-2c3d-4e5f-6g7h'), CODE);
+  assert.equal(parseInviteCode(' 0A1B 2C3D 4E5F 6G7H '), CODE);
+  assert.equal(parseInviteCode(inviteMessage(CODE)), CODE);
+  assert.equal(parseInviteCode(`lifecuration://friends/join?code=${CODE}`), CODE);
+  // 헷갈리는 글자는 바꿔 읽는다 (O → 0, I·L → 1)
+  assert.equal(parseInviteCode('OAIB-2C3D-4E5F-6G7H'), CODE);
+});
+
+test('초대 코드: 길이가 다르거나 쓰지 않는 글자면 null', () => {
+  for (const v of ['', '0A1B', `${CODE}X`, '0A1B-2C3D-4E5F-6G7U', 'https://youtu.be/abcdefghijk', null as unknown as string]) assert.equal(parseInviteCode(v), null);
+});
+
+test('초대 코드 표시와 공유 문구', () => {
+  assert.equal(formatInviteCode(CODE), '0A1B-2C3D-4E5F-6G7H');
+  const m = inviteMessage(CODE);
+  assert.match(m, /lifecuration:\/\/friends\/join\?code=0A1B2C3D4E5F6G7H/);
+  assert.match(m, /설치/);
+  assert.match(m, /48시간/);
+});
+
+test('이름: 1~12자 한글·영문·숫자·가운데 공백', () => {
+  assert.equal(checkNickname(' 성수 탐험가 '), '성수 탐험가');
+  for (const v of ['', '   ', '가'.repeat(13), '<b>', 'a​b', 'http://x', '가\n나']) assert.equal(checkNickname(v), null);
+});
+
+test('오류: DB 오류를 화면 문구로 바꾸고 없음·차단·만료를 구분하지 않는다', () => {
+  assert.equal(classifyFriendError({ code: 'P0002', message: 'NOT_FOUND' }), 'not_found');
+  assert.equal(classifyFriendError({ code: '22023', message: 'LIMIT_EXCEEDED' }), 'limit');
+  assert.equal(classifyFriendError({ code: '22023', message: 'HIDE_LIMIT' }), 'hide_limit');
+  assert.equal(classifyFriendError({ code: '22023', message: 'NICKNAME_REQUIRED' }), 'nickname');
+  assert.equal(classifyFriendError({ code: '22023', message: 'BAD_REQUEST' }), 'bad_request');
+  assert.equal(classifyFriendError({ code: '42501', message: 'x' }), 'auth');
+  assert.equal(classifyFriendError({ code: 'PGRST202', message: 'x' }), 'not_ready');
+  assert.equal(classifyFriendError({ message: 'Network request failed' }), 'network');
+  for (const k of ['not_found', 'limit', 'hide_limit', 'nickname', 'bad_request', 'auth', 'not_ready', 'network'] as const) {
+    const d = describeFriendError(k);
+    assert.ok(d.title && d.message);
+    assert.doesNotMatch(d.message, /차단|해제/);
+  }
+});
+
+test('상태: 모양이 다르면 null, 이상한 항목은 뺀다', () => {
+  assert.equal(parseFriendState(null), null);
+  assert.equal(parseFriendState({ friends: 1 }), null);
+  const s = parseFriendState({
+    profile: { nickname: '가', paused: false, hidden_until: '2026-12-06T15:00:00Z' }, past: [{ id: 'x', nickname: '사' }],
+    next_batch_at: '2026-12-06T15:00:00Z',
+    friends: [{ id: 'p', nickname: '나', connected_at: 'x', overlap_count: 3 }, { id: 1 }],
+    requests: [{ id: 'i', nickname: '다', expires_at: 'x' }],
+    waiting: [{ id: 'w', nickname: '라', check_code: '0123', expires_at: 'x' }, { id: 'w2', nickname: '마', check_code: null }],
+    invites: [{ id: 'o', expires_at: 'x' }],
+    blocks: [{ id: 'b', nickname: '바' }],
+  });
+  assert.equal(s?.friends.length, 1);
+  assert.equal(s?.friends[0].overlapCount, 3);
+  assert.equal(s?.waiting.length, 1);
+  assert.equal(s?.waiting[0].checkCode, '0123');
+  assert.equal(s?.profile?.hiddenUntil, '2026-12-06T15:00:00Z');
+  assert.equal(s?.past[0].nickname, '사');
+  assert.equal(parseFriendState({ profile: null, friends: [], requests: [], waiting: [], invites: [], blocks: [], past: [] })?.profile, null);
+});
+
+test('겹친 곳: 지도 주소가 다른 도메인이면 링크를 뺀다', () => {
+  const r = parseOverlaps({
+    nickname: '나', next_batch_at: 'x',
+    places: [
+      { place_id: 'a', post_id: 'p', place_name: '어니언', address: null, category: '카페', kakao_map_url: 'https://map.kakao.com/link/search/x', naver_map_url: 'https://evil.test/', visited: true, revealed_at: 'x' },
+      { place_id: 1 },
+    ],
+  });
+  assert.equal(r?.places.length, 1);
+  assert.equal(r?.places[0].naverMapUrl, null);
+  assert.equal(r?.places[0].kakaoMapUrl, 'https://map.kakao.com/link/search/x');
+  assert.equal(r?.places[0].visited, true);
+  assert.equal(parseOverlaps([]), null);
+});
+
+test('초대·확정·비교 장소 응답', () => {
+  assert.deepEqual(parseInvite({ id: 'i', code: CODE, expires_at: 'x' }), { id: 'i', code: CODE, expiresAt: 'x' });
+  assert.equal(parseInvite({ id: 'i', code: 'short' }), null);
+  assert.deepEqual(parseConfirm({ result: 'connected', pair_id: 'p' }), { kind: 'connected', pairId: 'p' });
+  assert.deepEqual(parseConfirm({ result: 'mismatch', attempts_left: 2 }), { kind: 'mismatch', attemptsLeft: 2 });
+  assert.equal(parseConfirm({}), null);
+  assert.equal(parseCandidates([{ place_id: 'a', place_name: '어니언', address: null, category: null, excluded: true, returns_at: 'x' }, {}])?.length, 1);
+  assert.equal(parseCandidates({}), null);
+});
+
+test('문구: 겹친 곳 수, 다음 공개, 약속 메시지', () => {
+  assert.equal(mutualLabel(0), '아직 둘 다 찜한 곳이 없어요');
+  assert.equal(mutualLabel(2), '둘 다 찜한 곳 2곳');
+  // 2026-12-07(월) 00:00 KST
+  assert.equal(nextRevealLabel('2026-12-06T15:00:00Z'), '다음 확인은 12월 7일 월요일이에요');
+  assert.equal(nextRevealLabel('x'), null);
+  assert.equal(planMessage({ placeName: '어니언', kakaoMapUrl: 'https://map.kakao.com/a', naverMapUrl: null }), '어니언, 시들기 전에 같이 가요.\nhttps://map.kakao.com/a');
+  assert.equal(planMessage({ placeName: '어니언', kakaoMapUrl: null, naverMapUrl: null }), '어니언, 시들기 전에 같이 가요.');
+});

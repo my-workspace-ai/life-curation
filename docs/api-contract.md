@@ -319,6 +319,20 @@
 - 실패 `{ "ok": false, "error": { "code", "message" } }`: `BAD_REQUEST` 400, `AUTH_REQUIRED` 401(토큰 없음·잘못됨), `FORBIDDEN` 403(최고 관리자 아님), `CONFIG_MISSING` 500(`HIKERAPI_KEY` 없음), `UPSTREAM_FAILED` 502.
 - 함수는 사용자 토큰으로 `rpc/is_super_admin`을 불러 권한을 확인한다. HikerAPI 키는 응답·로그에 남기지 않는다. 게이트웨이 JWT 검증은 끈다(`verify_jwt = false`).
 
+## 친구 (2026-12-02 추가, 마이그레이션 `20261202220000_friends_overlap.sql`, 설계 `docs/product/friends-overlap.md`)
+앱이 supabase-js로 직접 부른다. 모두 security definer이며 `authenticated`만 실행한다. 다른 회원의 `places`·`posts` 원본은 계속 읽을 수 없다.
+- 오류: 비로그인·정지·탈퇴·익명 42501, 없음·만료·이미 씀·차단·당사자 아님은 구분 없이 `NOT_FOUND`(P0002), 입력 `BAD_REQUEST`(22023), 이름 없음 `NICKNAME_REQUIRED`(22023), 상한 `LIMIT_EXCEEDED`(22023), 숨긴 가게 상한 `HIDE_LIMIT`(22023).
+- `rpc/friend_set_profile(p_nickname text, p_paused boolean) → void`: 친구에게 보이는 이름(한글·영문·숫자·가운데 공백 1~12자)과 잠시 숨기기. 숨기기를 끄면 다음 월요일부터 다시 보인다.
+- `rpc/friend_create_invite() → jsonb { id, code, expires_at }`: 코드 16자(80비트), 48시간, 한 번. 열린 초대 3개, 24시간에 10개, 친구 10명까지. 코드 원문은 이 응답에만 있다.
+- `rpc/friend_cancel_invite(p_id uuid) → void`: 초대한 사람의 취소·거절 또는 수락한 사람의 취소.
+- `rpc/friend_peek_invite(p_code text) → jsonb { nickname, expires_at }`, `rpc/friend_accept_invite(p_code text, p_nickname text) → jsonb { id, nickname, check_code }`: 수락만으로는 연결되지 않는다.
+- `rpc/friend_confirm_invite(p_id uuid, p_check_code text) → jsonb { result: 'connected', pair_id } | { result: 'mismatch', attempts_left }`: 초대한 사람만, 수락 뒤 48시간 안에. 다섯 번 틀리면 초대가 끝난다.
+- `rpc/friend_disconnect(p_pair_id uuid)`, `rpc/friend_block(p_pair_id uuid, p_invite_id uuid)`(둘 중 하나), `rpc/friend_unblock(p_id uuid)`: 알림 없음. 상대의 응답은 해제와 차단이 같다.
+- `rpc/friend_candidates() → jsonb [{ place_id, place_name, address, category, excluded, returns_at }]`: 비교에 쓰는 최근 내 장소(최대 1,000). `returns_at`은 다시 넣은 곳이 돌아오는 시각이며 계속 숨긴 곳은 null. `rpc/friend_set_place_excluded(p_place_id uuid, p_excluded boolean)`: 이름 키가 같고 300m 안인 내 저장까지 함께 뺀다. 빼기는 바로, 다시 넣기는 다음 월요일부터 반영한다.
+- `rpc/friend_state() → jsonb { profile: { nickname, paused, hidden_until } | null, next_batch_at, friends: [{ id, nickname, overlap_count }], requests: [{ id, nickname }], waiting: [{ id, nickname, check_code }], invites: [{ id, expires_at }], blocks: [{ id, nickname }], past: [{ id, nickname }] }`: `friends[].id`와 `past[].id`는 연결 id이며 회원 id는 없다. 비교를 실행하지 않는다. `past`는 끊긴 연결로 차단에만 쓴다.
+- `rpc/friend_overlaps(p_pair_id uuid) → jsonb { nickname, next_batch_at, places: [{ place_id, post_id, place_name, address, category, lat, lng, naver_map_url, kakao_map_url, visited }] }`: 장소 값은 모두 요청한 회원 자신의 행이다.
+- 비교: 한국 시간 월요일 0시 기준 주 1회, 그 주에 처음 `friend_overlaps`를 부를 때 한 번. 연결 시 회원마다 100곳을 비교해 10곳까지, 그 뒤 주마다 20곳을 더 비교해 5곳까지 드러난다. `origin = 'ai'`이고 서버 분석 캐시에 같은 이름·주소·좌표가 있었던 곳만 쓴다. `friend_place_evidence`(해시만)는 `analyze_cache` 트리거가 채운다.
+
 ## 알려진 한계 (2026-12-01)
 - 사용자 토큰처럼 보이는 위조 JWT 중 서명 키로 판단할 수 없는 것(HS256, 모르는 `kid`)을 보내면 요청마다 `GET /auth/v1/user`를 한 번 부른다. 그 경로의 한도가 차도 ES256 토큰을 가진 회원은 영향이 없다. 이 호출 자체에는 호출 제한이 없다 (IP 한도는 분석 단계에서만 쓴다).
 - 계정을 삭제해도(`auth.users` cascade) Storage `thumbnails/{user_id}/` 파일은 남는다. 계정 삭제 기능을 만들 때 함께 지운다.
