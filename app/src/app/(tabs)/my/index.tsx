@@ -352,6 +352,8 @@ function SavedList({ userId }: { userId: string }) {
             selectionColor={colors.accent}
             keyboardAppearance={scheme}
             autoCorrect={false}
+            // true(기본값)면 입력칸에서 시작한 옆 밀기가 탭 이동 대신 키보드를 올리므로 TabSwipe 에 넘긴다
+            rejectResponderTermination={false}
             clearButtonMode="while-editing"
             returnKeyType="search"
             accessibilityLabel="저장한 장소 검색, 장소 이름·주소·캡션"

@@ -18,6 +18,8 @@ export function PromptInput({ value, onChange, onSubmit }: { value: string; onCh
         selectionColor={colors.accent}
         keyboardAppearance={scheme}
         maxLength={PROMPT_MAX}
+        // true(기본값)면 입력칸에서 시작한 옆 밀기가 탭 이동 대신 키보드를 올리므로 TabSwipe 에 넘긴다
+        rejectResponderTermination={false}
         multiline
         submitBehavior="blurAndSubmit"
         returnKeyType="search"

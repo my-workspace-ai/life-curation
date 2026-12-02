@@ -140,6 +140,13 @@ function NewPoll() {
     if (merged.region !== null) void recommend(merged, 'parse');
   }, [recommend]);
 
+  // 추천과 보내기의 실패 안내는 내용의 끝에 있어 끝으로 스크롤해 보여 준다
+  useEffect(() => {
+    if (error === null || error.at === 'parse') return;
+    const frame = requestAnimationFrame(() => scroll.current?.scrollToEnd({ animated: !reduced }));
+    return () => cancelAnimationFrame(frame);
+  }, [error, reduced]);
+
   const started = useRef(false);
   useEffect(() => {
     if (started.current || initial === '') return;

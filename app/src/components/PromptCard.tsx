@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react';
 import { router, useFocusEffect } from 'expo-router';
-import { StyleSheet, Text, View } from 'react-native';
+import { Keyboard, StyleSheet, Text, View } from 'react-native';
 
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
@@ -32,6 +32,7 @@ export function PromptCard({ signedIn }: { signedIn: boolean }) {
   );
   const go = () => {
     if (text.trim() === '') return;
+    Keyboard.dismiss();
     putHandoffPrompt(text);
     router.push('/poll/new');
   };

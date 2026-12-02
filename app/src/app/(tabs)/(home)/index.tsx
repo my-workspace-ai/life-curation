@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { StyleSheet, Text, TextInput, View } from 'react-native';
+import { Keyboard, StyleSheet, Text, TextInput, View } from 'react-native';
 import { router } from 'expo-router';
 
 import { Button } from '@/components/Button';
@@ -33,6 +33,8 @@ export default function Home() {
       return;
     }
     setInputError(null);
+    // 초점이 남아 있으면 돌아올 때 iOS 가 키보드를 다시 올려 탭 바를 가리므로 미리 내린다
+    Keyboard.dismiss();
     console.log(`[home] manual url=${url}`);
     router.push({ pathname: '/handle-share', params: { url } });
   };
@@ -71,6 +73,8 @@ export default function Home() {
             onSubmitEditing={onAnalyze}
             accessibilityLabel="영상 링크"
             accessibilityHint="YouTube, Instagram, TikTok 영상 링크를 붙여 넣어요"
+            // true(기본값)면 입력칸에서 시작한 옆 밀기가 탭 이동 대신 키보드를 올리므로 TabSwipe 에 넘긴다
+            rejectResponderTermination={false}
             multiline
             submitBehavior="blurAndSubmit"
             style={[styles.input, inputError ? styles.inputError : null]}
