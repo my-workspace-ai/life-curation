@@ -17,6 +17,7 @@ import { PlaceGroup } from '@/components/PlaceGroup';
 import { PlatformBadge } from '@/components/PlatformBadge';
 import { PressableScale } from '@/components/PressableScale';
 import { Thumbnail } from '@/components/Thumbnail';
+import { devLog } from '@/lib/devLog';
 import { analyze, describeFailure, PLATFORM_LABEL, TIMEOUT_MS, type AnalyzeOutcome, type AnalyzeSuccess } from '@/lib/analyzeClient';
 import { authDeps } from '@/lib/auth';
 import { rememberAnalyzedLink } from '@/lib/clipboardLink';
@@ -71,10 +72,10 @@ export default function HandleShare() {
   /** 새 URL 이면 분석 대상으로, 지금 분석 중이거나 방금 분석한 URL 이면 무시 */
   const acceptUrl = (url: string, source: string) => {
     if (url === currentUrl.current) {
-      console.log(`[handle-share] skip duplicate url=${url} (${source})`);
+      console.log(`[handle-share] skip duplicate (${source})`);
       return;
     }
-    console.log(`[handle-share] url=${url} (${source})`);
+    devLog(`[handle-share] url=${url} (${source})`);
     currentUrl.current = url;
     setConfirmUrl(null);
     // 홈의 "복사한 링크" 카드가 이미 찾아본 링크인지 알 수 있게 기억해 둔다
@@ -88,7 +89,7 @@ export default function HandleShare() {
     if (typeof params.url !== 'string' || !params.url) return;
     if (params.source === LINK_SOURCE) {
       if (params.url === currentUrl.current) return; // 이미 이 링크 결과를 보고 있다
-      console.log(`[handle-share] confirm url=${params.url} (link)`);
+      devLog(`[handle-share] confirm url=${params.url} (link)`);
       setConfirmUrl(params.url);
       return;
     }
@@ -102,7 +103,8 @@ export default function HandleShare() {
     const key = JSON.stringify(sharedPayloads);
     if (key === lastPayloadKey.current) return; // 같은 payload 를 두 번 처리하지 않음
     lastPayloadKey.current = key;
-    console.log('[handle-share] payloads=' + key);
+    console.log(`[handle-share] payloads=${sharedPayloads.length}`);
+    devLog('[handle-share] payloads=' + key);
     const url = extractUrlFromPayloads(sharedPayloads);
     if (url) {
       acceptUrl(url, 'share');
@@ -146,12 +148,11 @@ export default function HandleShare() {
       if (cancelled) return;
       console.log(`[analyze] user=${authed ? 'authed' : 'anon'}${signedOut ? ' (signed out after AUTH_INVALID)' : ''}`);
       if (res.ok) {
-        console.log(`[analyze] platform=${res.platform} url=${res.sourceUrl}`);
-        console.log('[analyze] places=' + JSON.stringify(res.places));
-        console.log('[analyze] saved=' + JSON.stringify(res.saved));
+        console.log(`[analyze] platform=${res.platform} places=${res.places.length} saved=${res.saved ? (res.saved.existing ? 'existing' : 'new') : 'none'}`);
+        devLog('[analyze] result=' + JSON.stringify({ url: res.sourceUrl, places: res.places, saved: res.saved }));
         setNotice(saveNoticeOf(res.saved, { authed, signedOut, authAvailable }));
       } else {
-        console.log(`[analyze] error=${res.error.code} message=${res.error.message}`);
+        console.log(`[analyze] error=${res.error.code}`);
       }
       setOutcome(res);
       setLoading(false);
@@ -173,7 +174,7 @@ export default function HandleShare() {
       if (cancelled) return;
       setReminder(next);
       if (next) {
-        console.log(`[reminder] show place=${next.pick.candidate.placeId} reason=${next.pick.reason}`);
+        console.log(`[reminder] show reason=${next.pick.reason}`);
         await markReminderShown(next.pick.candidate.placeId);
       }
       // 방금 보여 준 곳은 재노출 간격으로 빠진 채, 다음 공유 완료 알림 후보를 새로 쓴다
@@ -201,7 +202,7 @@ export default function HandleShare() {
   const failure = outcome && !outcome.ok ? describeFailure(outcome) : null;
   const httpStatus =
     outcome && !outcome.ok && 'httpStatus' in outcome.error ? outcome.error.httpStatus : undefined;
-  if (failure) console.log(`[handle-share] failure detail=${failure.message}`);
+  if (failure) devLog(`[handle-share] failure detail=${failure.message}`);
 
   return (
     <ScrollView style={styles.flex} contentContainerStyle={styles.container}>
@@ -435,7 +436,7 @@ function SummaryCard({ data, notice }: { data: AnalyzeSuccess; notice: SaveNotic
   }, []);
 
   const openSource = () => {
-    Linking.openURL(sourceUrl).catch((e) => console.log(`[handle-share] source open failed: ${String(e)}`));
+    Linking.openURL(sourceUrl).catch(() => console.log('[handle-share] source open failed'));
   };
 
   return (

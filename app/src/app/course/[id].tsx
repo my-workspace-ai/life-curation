@@ -568,7 +568,7 @@ function RouteFooter({ course, routes, hasMap }: { course: SavedCourse; routes: 
           label="카카오맵에서 전체 길찾기"
           variant="secondary"
           onPress={() => {
-            Linking.openURL(url).catch((e) => console.log(`[course] route open failed: ${String(e)}`));
+            Linking.openURL(url).catch(() => console.log('[course] route open failed'));
           }}
         />
       ) : null}

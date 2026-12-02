@@ -118,7 +118,7 @@ function ItemList({ title, empty, items }: { title: string; empty: string; items
               {it.url ? (
                 <PressableScale feedback="link"
                   accessibilityRole="link"
-                  onPress={() => Linking.openURL(it.url!).catch((e) => console.log(`[admin] open failed: ${String(e)}`))}
+                  onPress={() => Linking.openURL(it.url!).catch(() => console.log('[admin] open failed'))}
                   hitSlop={8}
                 >
                   <Text style={styles.linkText}>원본 열기</Text>

@@ -41,7 +41,7 @@ export function ForgottenReminderCard({ reminder, onOpenPlace, recordShown = tru
 
   const platform = c.platform ? PLATFORM_LABEL[c.platform] : null;
   const openVideo = () => {
-    if (c.sourceUrl) Linking.openURL(c.sourceUrl).catch((e) => console.log(`[reminder] open failed: ${String(e)}`));
+    if (c.sourceUrl) Linking.openURL(c.sourceUrl).catch(() => console.log('[reminder] open failed'));
   };
   const deadline = c.endsOn ? { endsOn: c.endsOn, endsReason: c.endsReason } : null;
   // 행이 accessible 이라 안쪽 배지 라벨은 읽히지 않는다 → 행 라벨에 배지 내용을 붙인다

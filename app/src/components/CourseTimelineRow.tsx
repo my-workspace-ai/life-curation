@@ -12,7 +12,7 @@ import { courseMap, fontSize, fontWeight, lineHeight, radius, size, spacing, typ
 import { useThemedStyles } from '@/theme/useTheme';
 
 function openMap(url: string) {
-  Linking.openURL(url).catch((e) => console.log(`[course] map open failed: ${String(e)}`));
+  Linking.openURL(url).catch(() => console.log('[course] map open failed'));
 }
 
 /**

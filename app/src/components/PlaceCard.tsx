@@ -200,7 +200,7 @@ export function MapButtons({ place }: { place: Place }) {
   if (links.length === 0) return null;
 
   const open = (url: string) => {
-    Linking.openURL(url).catch((e) => console.log(`[place] map open failed: ${String(e)}`));
+    Linking.openURL(url).catch(() => console.log('[place] map open failed'));
   };
 
   return (

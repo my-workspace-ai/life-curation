@@ -8,6 +8,7 @@ import { ClipboardSuggestion } from '@/components/ClipboardSuggestion';
 import { KeyboardFormScroll } from '@/components/KeyboardForm';
 import { PromptCard } from '@/components/PromptCard';
 import { FriendRow } from '@/components/friends/FriendUi';
+import { devLog } from '@/lib/devLog';
 import { displayNameOf, useSession } from '@/lib/auth';
 import { extractFirstUrl } from '@/lib/extractUrl';
 import { authAvailable } from '@/lib/supabase';
@@ -36,7 +37,7 @@ export default function Home() {
     setInputError(null);
     // 초점이 남아 있으면 돌아올 때 iOS 가 키보드를 다시 올려 탭 바를 가리므로 미리 내린다
     Keyboard.dismiss();
-    console.log(`[home] manual url=${url}`);
+    devLog(`[home] manual url=${url}`);
     router.push({ pathname: '/handle-share', params: { url } });
   };
 

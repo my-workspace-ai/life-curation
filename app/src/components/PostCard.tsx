@@ -52,7 +52,7 @@ export function PostCard({
 
   const openSource = () => {
     if (!post.sourceUrl) return;
-    Linking.openURL(post.sourceUrl).catch((e) => console.log(`[my] source open failed: ${String(e)}`));
+    Linking.openURL(post.sourceUrl).catch(() => console.log('[my] source open failed'));
   };
 
   return (

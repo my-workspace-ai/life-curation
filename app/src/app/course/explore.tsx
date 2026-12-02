@@ -10,7 +10,7 @@ import { Message } from '@/components/Message';
 import { PressableScale } from '@/components/PressableScale';
 import { useSession } from '@/lib/auth';
 import { classifyCourseError, describeCourseError, ratingStars, TRANSPORT_LABEL } from '@/lib/course';
-import { alertFailure, haptic } from '@/lib/haptics';
+import { alertFailure, alertInfo, haptic } from '@/lib/haptics';
 import { courseMapVisible, previewNotice } from '@/lib/courseMap';
 import { formatDistance } from '@/lib/nearby';
 import {
@@ -94,7 +94,7 @@ export default function ExploreCoursesScreen() {
     if (e) {
       if (isPlanRequired(e)) {
         haptic('warning');
-        Alert.alert('프리미엄에서 쓸 수 있어요', '다른 사람 코스를 내 코스로 가져오는 기능은 프리미엄에서 열려요. 프리미엄은 준비 중이에요.');
+        alertInfo('프리미엄에서 쓸 수 있어요', '다른 사람 코스를 내 코스로 가져오는 기능은 프리미엄에서 열려요. 프리미엄은 준비 중이에요.');
         return;
       }
       const d = describeCourseError(classifyCourseError(e));
@@ -119,7 +119,7 @@ export default function ExploreCoursesScreen() {
             alertFailure(d.title, d.message);
             return;
           }
-          Alert.alert('신고했어요', '관리자가 확인한 뒤 필요하면 숨겨요. 이 작성자의 코스를 바로 안 보려면 "이 작성자 숨기기"를 누르세요.');
+          alertInfo('신고했어요', '관리자가 확인한 뒤 필요하면 숨겨요. 이 작성자의 코스를 바로 안 보려면 "이 작성자 숨기기"를 누르세요.');
         },
       })),
       { text: '취소', style: 'cancel' as const },

@@ -18,6 +18,7 @@ import {
   type AdminSetting,
   type SettingHistoryItem,
 } from '@/lib/adminSettings';
+import { alertFailure } from '@/lib/haptics';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
 export function LimitsTab({ refreshKey, hikerCallsAllTime, onChanged }: { refreshKey: number; hikerCallsAllTime: number | null; onChanged: () => void }) {
@@ -73,7 +74,7 @@ function SettingRow({ s, onSaved }: { s: AdminSetting; onSaved: () => Promise<vo
     const r = await saveSetting(s.key, value);
     setBusy(false);
     if (!r.ok) {
-      Alert.alert('한도를 바꾸지 못했어요', r.message);
+      alertFailure('한도를 바꾸지 못했어요', r.message);
       return;
     }
     setError(null);

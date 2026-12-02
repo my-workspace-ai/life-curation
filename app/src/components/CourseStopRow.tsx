@@ -28,7 +28,7 @@ export function CourseStopRow({
   const leg = legLabel(stop.leg_distance_m, transport);
   const spokenLeg = legAccessibilityLabel(stop.leg_distance_m, transport) ?? undefined;
   const open = (url: string) => {
-    Linking.openURL(url).catch((e) => console.log(`[course] map open failed: ${String(e)}`));
+    Linking.openURL(url).catch(() => console.log('[course] map open failed'));
   };
 
   return (

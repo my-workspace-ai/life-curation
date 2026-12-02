@@ -8,6 +8,7 @@ import Animated from 'react-native-reanimated';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
 import { cardEntering, cardExiting } from '@/components/Motion';
+import { devLog } from '@/lib/devLog';
 import {
   classifyClipboardText,
   EMPTY_MEMORY,
@@ -128,7 +129,7 @@ export function ClipboardSuggestion() {
       if (read.kind === 'supported') {
         const seen = hasRecentLink(await loadRecentLinks(AsyncStorage), read.url);
         // 이미 찾아본 링크면 저장해 둔 결과가 바로 열린다 (외부 호출 없음)
-        console.log(`[home] clipboard url=${read.url} seen=${seen}`);
+        devLog(`[home] clipboard url=${read.url} seen=${seen}`);
         router.push({ pathname: '/handle-share', params: { url: read.url } });
       } else if (read.kind === 'unsupported') {
         setNotice('YouTube, Instagram, TikTok 링크만 찾을 수 있어요.');

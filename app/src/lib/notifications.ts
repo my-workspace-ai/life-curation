@@ -122,7 +122,8 @@ export function useNotificationRouting(ready: boolean) {
       // 공유 결과 알림, 아니면 코스 도착 알림 (courseVisit)
       // "잊은 곳 보기" 버튼이면 리마인드 장소의 게시물로 (backgroundShare.notificationRouteOf)
       const route = notificationRouteOf(data, response.actionIdentifier) ?? courseNotificationRouteOf(data) ?? friendNotificationRouteOf(data);
-      console.log(`[notification] open route=${route ?? 'none'}`);
+      // 주소 뒤의 id는 남기지 않는다
+      console.log(`[notification] open route=${route?.split(/[/?]/)[1] ?? 'none'}`);
       // 코스 도착 알림을 열었으면 관리자 코스 퍼널용으로 서버에 남긴다 (실패해도 이동은 그대로)
       const arrivalStop = courseArrivalStopOf(data);
       if (arrivalStop) void logCourseArrivalOpened(arrivalStop);

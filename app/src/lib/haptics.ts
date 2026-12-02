@@ -32,8 +32,13 @@ export function haptic(intent: HapticIntent): void {
   void run.catch(() => undefined);
 }
 
+/** 버튼 하나짜리 안내 창. 버튼을 주지 않으면 시스템이 기기 언어와 관계없이 OK로 적는다 */
+export function alertInfo(title: string, message?: string): void {
+  Alert.alert(title, message, [{ text: '확인' }]);
+}
+
 /** 사용자가 한 일이 실패했음을 알린다: 오류 햅틱 + 확인 창. 실패 안내는 이 함수로 통일한다 */
 export function alertFailure(title: string, message?: string): void {
   haptic('error');
-  Alert.alert(title, message);
+  alertInfo(title, message);
 }
