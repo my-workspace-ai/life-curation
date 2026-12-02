@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
-import { AccessibilityInfo, ActivityIndicator, Alert, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { AccessibilityInfo, ActivityIndicator, Alert, RefreshControl, StyleSheet, Text, View } from 'react-native';
 import { LayoutAnimationConfig } from 'react-native-reanimated';
 
 import { VisitBookmark } from '@/components/Bookmark';
 import { Button } from '@/components/Button';
 import { KeepSection } from '@/components/KeepSection';
+import { KeyboardFormScroll } from '@/components/KeyboardForm';
 import { Message } from '@/components/Message';
 import { AnimatedCard, AnimatedLayout, HighlightFrame } from '@/components/Motion';
 import { NearbySheet } from '@/components/NearbySheet';
@@ -402,11 +403,9 @@ export default function PostScreen() {
   return (
     <>
       <Stack.Screen options={{ title: `${platformLabel} 게시물` }} />
-      <ScrollView
+      <KeyboardFormScroll
         style={styles.flex}
         contentContainerStyle={styles.content}
-        keyboardShouldPersistTaps="handled"
-        automaticallyAdjustKeyboardInsets
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.accent} colors={[colors.accent]} />}
       >
         {error ? <Message tone="error" title="최신 내용을 불러오지 못했어요" body={error} /> : null}
@@ -549,7 +548,7 @@ export default function PostScreen() {
           />
           {full ? <Text style={styles.meta}>게시물 하나에는 장소를 {LIMITS.placesPerPost}곳까지 저장할 수 있어요.</Text> : null}
         </AnimatedLayout>
-      </ScrollView>
+      </KeyboardFormScroll>
 
       {editor ? (
         <PlaceEditorSheet
@@ -599,8 +598,8 @@ const makeStyles = (c: Colors) =>
     meta: { fontSize: fontSize.caption, color: c.textTertiary },
     caption: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textSecondary },
     placeBlock: { gap: spacing.sm },
-    placeActions: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.sm },
-    actionButtons: { flexDirection: 'row', gap: spacing.lg },
+    placeActions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', columnGap: spacing.sm, rowGap: spacing.xs, paddingHorizontal: spacing.sm },
+    actionButtons: { flexDirection: 'row', flexWrap: 'wrap', columnGap: spacing.lg, rowGap: spacing.xs },
     textButton: { paddingVertical: spacing.sm, paddingHorizontal: spacing.sm },
     link: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.accentText },
     deleteText: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.danger },

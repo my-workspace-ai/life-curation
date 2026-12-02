@@ -3,6 +3,7 @@ import Animated from 'react-native-reanimated';
 
 import { cardEntering } from '@/components/Motion';
 import { PressableScale } from '@/components/PressableScale';
+import { useTabSwipeBlock } from '@/components/TabSwipe';
 import type { CollectionCard } from '@/lib/collections';
 import { collectionCard, fontSize, fontWeight, radius, spacing, type Colors } from '@/theme/tokens';
 import { useThemedStyles } from '@/theme/useTheme';
@@ -13,6 +14,7 @@ import { useThemedStyles } from '@/theme/useTheme';
  */
 export function CollectionRow({ cards, onSelect }: { cards: CollectionCard[]; onSelect: (card: CollectionCard) => void }) {
   const styles = useThemedStyles(makeStyles);
+  const swipeBlock = useTabSwipeBlock();
   if (cards.length === 0) return null;
   return (
     <Animated.View entering={cardEntering} style={styles.group}>
@@ -20,6 +22,7 @@ export function CollectionRow({ cards, onSelect }: { cards: CollectionCard[]; on
         모아 둔 곳
       </Text>
       <ScrollView
+        {...swipeBlock}
         horizontal
         showsHorizontalScrollIndicator={false}
         contentContainerStyle={styles.row}

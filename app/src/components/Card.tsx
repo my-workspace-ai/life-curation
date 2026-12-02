@@ -1,10 +1,11 @@
 import type { ReactNode } from 'react';
-import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
+import { StyleSheet, type StyleProp, type ViewStyle } from 'react-native';
 
+import { KeyboardBlock } from '@/components/KeyboardForm';
 import { radius, spacing, type Colors } from '@/theme/tokens';
 import { useThemedStyles } from '@/theme/useTheme';
 
-/** 화면 공용 카드 (홈·결과·안내). 여백·모서리·테두리를 한 곳에서 맞춘다 */
+/** 화면 공용 카드 (홈·결과·안내). 여백·모서리·테두리를 한 곳에서 맞춘다. 카드 안 입력칸은 아래 버튼과 함께 키보드 위로 올라온다 (KeyboardBlock) */
 export function Card({
   children,
   style,
@@ -16,9 +17,9 @@ export function Card({
 }) {
   const styles = useThemedStyles(makeStyles);
   return (
-    <View style={[styles.card, style]} accessibilityRole={accessibilityRole}>
+    <KeyboardBlock style={[styles.card, style]} accessibilityRole={accessibilityRole}>
       {children}
-    </View>
+    </KeyboardBlock>
   );
 }
 

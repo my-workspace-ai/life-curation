@@ -1,6 +1,7 @@
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { PressableScale } from '@/components/PressableScale';
+import { useTabSwipeBlock } from '@/components/TabSwipe';
 import type { FilterOption } from '@/lib/postFilter';
 import { fontSize, fontWeight, radius, size, spacing, type Colors } from '@/theme/tokens';
 import { useThemedStyles } from '@/theme/useTheme';
@@ -21,6 +22,7 @@ export function FilterChips({
   onSelect: (value: string | null) => void;
 }) {
   const styles = useThemedStyles(makeStyles);
+  const swipeBlock = useTabSwipeBlock();
   if (options.length === 0) return null;
   const items: Array<{ value: string | null; label: string; count?: number }> = [
     { value: null, label: '전체' },
@@ -29,7 +31,7 @@ export function FilterChips({
   return (
     <View style={styles.group}>
       <Text style={styles.title}>{title}</Text>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.row} keyboardShouldPersistTaps="handled">
+      <ScrollView {...swipeBlock} horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.row} keyboardShouldPersistTaps="handled">
         {items.map((item) => {
           const active = item.value === selected;
           return (

@@ -398,3 +398,39 @@ export const drawerMotion = {
 
 /** 서랍 그림: 바깥 크기와 앞판 높이 */
 export const drawerIcon = { width: 36, height: 30, front: 14, handleWidth: 12, handleHeight: 3 } as const;
+
+/**
+ * 옆으로 밀어 하단 탭 이동 (components/TabSwipe.tsx, 규칙은 lib/tabSwipe.ts, docs/product/motion.md 2-6절).
+ * 거리는 pt, 속도는 pt/ms, 비율은 화면 너비 대비.
+ */
+export const tabSwipe = {
+  /** 이만큼 움직인 뒤에 방향을 판단한다 (가로 목록의 시스템 인식 거리 10pt 보다 길게) */
+  slop: 16,
+  /** 가로 이동이 세로 이동의 이 배수를 넘어야 탭 밀기로 본다 */
+  axisRatio: 1.8,
+  /** 양쪽 끝 시스템 제스처 영역. 여기서 시작하면 탭 밀기를 쓰지 않는다 */
+  edgeGuard: 20,
+  /** 손가락을 댄 채 이보다 오래 머물다 움직이면 밀기가 아니다 (길게 누르기·글자 선택, ms) */
+  maxHoldMs: 350,
+  /** 손가락 이동 중 화면이 따라가는 비율 */
+  follow: 0.4,
+  /** 첫·마지막 탭 끝에서 따라가는 비율 (저항) */
+  resist: 0.12,
+  /** 따라가는 최대 거리 (화면 너비 비율) */
+  maxShift: 0.25,
+  /** 이 거리를 넘기면 다음 탭으로 (화면 너비 비율) */
+  distance: 0.28,
+  /** 이 속도를 넘기면 짧아도 다음 탭으로. 반대 방향으로 이 속도를 넘기면 취소 */
+  velocity: 0.4,
+  /** 마지막으로 움직인 뒤 이보다 오래 멈췄다 떼면 속도를 0으로 본다 (ms) */
+  restMs: 80,
+  /** 빠르게 밀 때의 최소 거리 */
+  minFlick: 32,
+  /** 새 탭 화면이 들어오는 시작 거리 */
+  enterOffset: 56,
+} as const;
+
+/** 키보드가 올라왔을 때 입력칸 묶음과 키보드 사이 여백 (components/KeyboardForm.tsx) */
+export const keyboardReveal = {
+  margin: spacing.md,
+} as const;
