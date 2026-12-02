@@ -4,10 +4,20 @@
  * - 동네 묶음: 주소의 시·도 + 시·군·구 (postFilter.regionOf 와 같은 규칙), 장소 2곳 이상
  * - 카테고리 묶음: 장소 2곳 이상
  * - 상태 묶음: 아직 안 간 곳·가 본 곳 (각 1곳 이상)
+ * - 시기 묶음: 곧 끝나요(마감 7일 이내)·곧 잊힐 곳(저장 후 31일 이상), 안 간 곳만 (각 1곳 이상). 목록 맨 앞에 둔다
  * 장소 수는 "서로 다른 장소" 기준이다 (여러 영상에서 저장한 같은 장소는 1곳으로 센다).
  */
 import type { SavedPlace, SavedPost } from './myPosts.ts';
-import { categoryOf, isVisited, regionOf, VISIT_STATUS_LABEL, type VisitStatus } from './postFilter.ts';
+import {
+  categoryOf,
+  isVisited,
+  matchesTiming,
+  regionOf,
+  TIMING_STATUS_LABEL,
+  VISIT_STATUS_LABEL,
+  type TimingStatus,
+  type VisitStatus,
+} from './postFilter.ts';
 
 /**
  * 장소 이름 비교용: 공백·특수문자를 빼고 소문자로 (한글·영문·숫자·라틴 확장·가나·한자만 남김).
@@ -205,7 +215,40 @@ export type CollectionCard =
   | { kind: 'repeat'; key: string; title: string; subtitle: string; a11yLabel: string; repeatKey: string }
   | { kind: 'region'; key: string; title: string; subtitle: string; a11yLabel: string; region: string }
   | { kind: 'category'; key: string; title: string; subtitle: string; a11yLabel: string; category: string }
-  | { kind: 'visit'; key: string; title: string; subtitle: string; a11yLabel: string; status: VisitStatus };
+  | { kind: 'visit'; key: string; title: string; subtitle: string; a11yLabel: string; status: VisitStatus }
+  | { kind: 'timing'; key: string; title: string; subtitle: string; a11yLabel: string; timing: TimingStatus };
+
+const TIMING_SUBTITLE: Record<TimingStatus, string> = {
+  endingSoon: '일주일 안에 끝나는 곳',
+  soonForgotten: '저장하고 한 달 넘게 안 간 곳',
+};
+
+/**
+ * 시기 묶음 카드: 곧 끝나요 → 곧 잊힐 곳 순, 해당 장소가 1곳 이상인 것만 (서로 다른 장소 수).
+ * 지금 시각에 따라 달라지므로 buildCollectionCards 와 따로 두고, 화면이 앞에 붙인다.
+ */
+export function timingCollectionCards(posts: readonly SavedPost[], now: Date, offsetMinutes?: number): CollectionCard[] {
+  return (['endingSoon', 'soonForgotten'] as const).flatMap((timing): CollectionCard[] => {
+    const ids = new Set<string>();
+    for (const post of posts) {
+      post.places.forEach((place, index) => {
+        if (matchesTiming(post, place, timing, now, offsetMinutes)) ids.add(placeIdentity(post, place, index, regionOf(place.address)));
+      });
+    }
+    if (ids.size === 0) return [];
+    const label = TIMING_STATUS_LABEL[timing];
+    return [
+      {
+        kind: 'timing',
+        key: `timing:${timing}`,
+        title: `${label} · ${ids.size}곳`,
+        subtitle: TIMING_SUBTITLE[timing],
+        a11yLabel: `${label} ${ids.size}곳, ${TIMING_SUBTITLE[timing]}. 이 장소만 보기`,
+        timing,
+      },
+    ];
+  });
+}
 
 export interface CollectionLimits {
   repeat: number;

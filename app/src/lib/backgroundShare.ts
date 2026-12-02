@@ -73,21 +73,32 @@ export const MY_LINK = 'lifecuration://my';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** 완료 알림의 "잊은 곳 보기" 버튼 id (plugins/share-extension/constants.json reminderAction, ShareCore.reminderAction) */
+export const REMINDER_ACTION_ID = 'open-reminder';
+
+function postRouteOf(url: unknown): string | null {
+  if (typeof url !== 'string' || !url.startsWith(POST_LINK_PREFIX)) return null;
+  const id = url.slice(POST_LINK_PREFIX.length).split(/[/?#]/, 1)[0];
+  return UUID_RE.test(id) ? `/post/${id}` : null;
+}
+
 /**
  * 알림을 눌렀을 때 열 화면. 알림 data 의 url 을 앱 경로로 바꾼다.
  * - `lifecuration://post/<uuid>` → 게시물 화면
  * - `lifecuration://analyze?url=…` → 분석 확인 카드 (저장 실패·시간 초과 뒤 다시 시도)
  * - `lifecuration://my` → 내 장소
+ * - "잊은 곳 보기" 버튼(actionIdentifier = REMINDER_ACTION_ID)을 눌렀으면 `reminderUrl` 의 게시물 화면 (없거나 틀리면 url 대로)
  * 모르는 값이면 null (아무 데도 가지 않는다). 다른 앱이 보낸 알림이 아니어도 data 는 검사한다.
  */
-export function notificationRouteOf(data: unknown): string | null {
+export function notificationRouteOf(data: unknown, actionIdentifier?: string | null): string | null {
   if (!data || typeof data !== 'object') return null;
+  if (actionIdentifier === REMINDER_ACTION_ID) {
+    const reminder = postRouteOf((data as { reminderUrl?: unknown }).reminderUrl);
+    if (reminder) return reminder;
+  }
   const url = (data as { url?: unknown }).url;
   if (typeof url !== 'string') return null;
-  if (url.startsWith(POST_LINK_PREFIX)) {
-    const id = url.slice(POST_LINK_PREFIX.length).split(/[/?#]/, 1)[0];
-    return UUID_RE.test(id) ? `/post/${id}` : null;
-  }
+  if (url.startsWith(POST_LINK_PREFIX)) return postRouteOf(url);
   if (url === MY_LINK) return '/my';
   if (url.startsWith('lifecuration://') && isAnalyzeDeepLink(url)) return analyzeDeepLinkTarget(url);
   return null;

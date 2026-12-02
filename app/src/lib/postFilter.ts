@@ -1,8 +1,11 @@
 /**
  * My Page 목록 검색·필터 — 순수 함수 (Node 테스트용)
  * 검색어: 장소 이름·주소·캡션 / 카테고리 칩 / 지역 칩(주소의 시·도 + 시·군·구, 예: "서울 송파구")
+ * 시기 칩: 곧 끝나요(마감 7일 이내, 안 간 곳) / 곧 잊힐 곳(저장 후 31일 이상, 안 간 곳. fading.ts)
  */
+import { placeFadeStage, SOON_FORGOTTEN_LABEL } from './fading.ts';
 import type { SavedPost } from './myPosts.ts';
+import { isDeadlinePassed, isDeadlineUrgent } from './placeDeadline.ts';
 
 /** 시·도 정식 이름·약칭 → 짧은 이름 */
 const SIDO_SHORT: Record<string, string> = {
@@ -116,7 +119,7 @@ export const VISIT_STATUS_LABEL: Record<VisitStatus, string> = {
   visited: '가 본 곳',
 };
 
-function matchesVisit(place: SavedPost['places'][number], visit: VisitStatus | null): boolean {
+function matchesVisit(place: Place, visit: VisitStatus | null): boolean {
   if (visit === null) return true;
   return visit === 'visited' ? isVisited(place) : !isVisited(place);
 }
@@ -138,6 +141,42 @@ export function visitOptions(posts: readonly SavedPost[]): VisitOption[] {
   }));
 }
 
+/** 시기 필터 값 (null·undefined = 전체) */
+export type TimingStatus = 'endingSoon' | 'soonForgotten';
+
+export const TIMING_STATUS_LABEL: Record<TimingStatus, string> = {
+  endingSoon: '곧 끝나요',
+  soonForgotten: SOON_FORGOTTEN_LABEL,
+};
+
+type Place = SavedPost['places'][number];
+/** 시기 판정에 필요한 게시물 정보 (장소 저장 시각 = 게시물 저장 시각) */
+type PostForTiming = Pick<SavedPost, 'places'> & Partial<Pick<SavedPost, 'createdAt'>>;
+
+/** 장소가 시기 조건에 맞는지. 다녀온 장소는 어느 쪽에도 들지 않고, 마감이 지난 장소는 곧 잊힐 곳에서도 뺀다 (가 볼 수 없다) */
+export function matchesTiming(post: PostForTiming, place: Place, timing: TimingStatus | null, now: Date, offsetMinutes?: number): boolean {
+  if (timing === null) return true;
+  if (isVisited(place)) return false;
+  if (timing === 'endingSoon') return isDeadlineUrgent(place.endsOn ?? null, now);
+  if (isDeadlinePassed(place.endsOn ?? null, now)) return false;
+  return placeFadeStage({ createdAt: post.createdAt ?? null }, place, now, offsetMinutes) === 'forgotten';
+}
+
+export interface TimingOption extends FilterOption {
+  value: TimingStatus;
+}
+
+/** 시기 칩 (곧 끝나요 → 곧 잊힐 곳 순). 해당 장소가 있는 것만, count = 해당 장소가 있는 게시물 수 */
+export function timingOptions(posts: readonly SavedPost[], now: Date, offsetMinutes?: number): TimingOption[] {
+  return (['endingSoon', 'soonForgotten'] as const)
+    .map((value) => ({
+      value,
+      label: TIMING_STATUS_LABEL[value],
+      count: posts.filter((post) => post.places.some((pl) => matchesTiming(post, pl, value, now, offsetMinutes))).length,
+    }))
+    .filter((o) => o.count > 0);
+}
+
 export interface PostFilter {
   query?: string;
   /** 선택한 카테고리 칩 (null·undefined = 전체) */
@@ -146,6 +185,10 @@ export interface PostFilter {
   region?: string | null;
   /** 가 봤어요 상태 (null·undefined = 전체) */
   visit?: VisitStatus | null;
+  /** 시기 (null·undefined = 전체) */
+  timing?: TimingStatus | null;
+  /** 시기 판정 기준 시각 (기본: 지금) */
+  now?: Date;
 }
 
 /** 대소문자·공백 차이를 무시한 비교용 */
@@ -155,7 +198,7 @@ function normalize(s: string): string {
 
 /**
  * 조건에 맞는 게시물만 (순서 유지).
- * - 카테고리·지역·상태: 세 조건을 **한 장소가 함께** 만족해야 한다 (예: "서울 송파구"의 아직 안 간 "카페"). 장소 0곳 게시물은 빠진다.
+ * - 카테고리·지역·상태·시기: 조건을 **한 장소가 함께** 만족해야 한다 (예: "서울 송파구"의 아직 안 간 "카페"). 장소 0곳 게시물은 빠진다.
  * - 검색어: 캡션이나 아무 장소의 이름·주소에 들어 있으면 된다 (공백·대소문자 무시).
  */
 export function filterPosts(posts: readonly SavedPost[], filter: PostFilter): SavedPost[] {
@@ -163,14 +206,17 @@ export function filterPosts(posts: readonly SavedPost[], filter: PostFilter): Sa
   const category = filter.category ?? null;
   const region = filter.region ?? null;
   const visit = filter.visit ?? null;
+  const timing = filter.timing ?? null;
+  const now = filter.now ?? new Date();
 
   return posts.filter((post) => {
-    if (category !== null || region !== null || visit !== null) {
+    if (category !== null || region !== null || visit !== null || timing !== null) {
       const hit = post.places.some(
         (p) =>
           (category === null || categoryOf(p.category) === category) &&
           (region === null || regionOf(p.address) === region) &&
-          matchesVisit(p, visit),
+          matchesVisit(p, visit) &&
+          matchesTiming(post, p, timing, now),
       );
       if (!hit) return false;
     }
@@ -186,26 +232,30 @@ export function isFiltering(filter: PostFilter): boolean {
     (filter.query ?? '').trim() !== '' ||
     (filter.category ?? null) !== null ||
     (filter.region ?? null) !== null ||
-    (filter.visit ?? null) !== null
+    (filter.visit ?? null) !== null ||
+    (filter.timing ?? null) !== null
   );
 }
 
 /**
  * 게시물 안에서 필터에 걸린 장소의 순서 (접힌 카드에서도 보이게 할 장소).
- * 칩 조건(카테고리·지역·상태)은 한 장소가 함께 만족해야 하고, 검색어는 장소 이름·주소에 들어 있어야 한다 (캡션만 맞으면 걸린 장소 없음).
+ * 칩 조건(카테고리·지역·상태·시기)은 한 장소가 함께 만족해야 하고, 검색어는 장소 이름·주소에 들어 있어야 한다 (캡션만 맞으면 걸린 장소 없음).
  * 필터가 없으면 빈 배열.
  */
-export function matchedPlaceIndices(post: Pick<SavedPost, 'places'>, filter: PostFilter): number[] {
+export function matchedPlaceIndices(post: PostForTiming, filter: PostFilter): number[] {
   if (!isFiltering(filter)) return [];
   const q = normalize(filter.query ?? '');
   const category = filter.category ?? null;
   const region = filter.region ?? null;
   const visit = filter.visit ?? null;
+  const timing = filter.timing ?? null;
+  const now = filter.now ?? new Date();
   const out: number[] = [];
   post.places.forEach((p, i) => {
     if (category !== null && categoryOf(p.category) !== category) return;
     if (region !== null && regionOf(p.address) !== region) return;
     if (!matchesVisit(p, visit)) return;
+    if (!matchesTiming(post, p, timing, now)) return;
     if (q !== '' && !normalize(p.place_name ?? '').includes(q) && !normalize(p.address ?? '').includes(q)) return;
     out.push(i);
   });

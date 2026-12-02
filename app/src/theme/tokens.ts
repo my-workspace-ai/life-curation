@@ -303,8 +303,10 @@ export const postCard = {
 export const fade = {
   /** 책갈피 투명도 */
   bookmarkOpacity: { fresh: 1, fading: 0.55, forgotten: 0.3, visited: 1 },
-  /** 카드 강조(띠·테두리) 투명도. PlaceCard 연결은 2차 통합에서 */
+  /** 장소 행 왼쪽 강조 띠 투명도 (components/PlaceCard.tsx PlaceRow). 다녀온 곳은 띠 없음 */
   accentOpacity: { fresh: 1, fading: 0.5, forgotten: 0.2, visited: 0 },
+  /** 장소 행 왼쪽 강조 띠 너비 */
+  stripeWidth: 3,
   /** 곧 잊힐 곳: 책갈피가 살짝 기울어 빠져나가려는 모양 (deg) */
   forgottenTiltDeg: -8,
   /** 책갈피 크기 (게시물 상세 다녀옴 책갈피와 같은 크기) */
