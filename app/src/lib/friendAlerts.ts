@@ -58,17 +58,27 @@ export interface NoticeCopy {
   route: string;
 }
 
+const NOTICE_BODY = '같이 가자고 이야기해볼까요?';
+
 /** 여러 안내를 하나로 묶는다. place 는 안내가 장소 한 곳뿐일 때만 문장에 넣는다 */
 export function noticeCopy(notices: OverlapNotice[], scope: 'post' | 'unseen'): NoticeCopy | null {
   if (notices.length === 0) return null;
   const friends = [...new Map(notices.map((n) => [n.pairId, n.nickname])).entries()];
   const places = new Set(notices.flatMap((n) => n.places.map((p) => p.placeId)));
+  if (friends.length > 1 && places.size > 1) {
+    // 친구마다 겹친 곳이 다를 수 있어 모두 더한 수로 알린다
+    return {
+      title: `${scope === 'post' ? '이 게시물에서 ' : ''}${friends[0][1]} 외 ${friends.length - 1}명과 둘 다 찜한 곳이 모두 ${places.size}곳이에요`,
+      body: NOTICE_BODY,
+      route: '/friends',
+    };
+  }
   const who = friends.length === 1 ? `${friends[0][1]}도` : `${friends[0][1]} 외 ${friends.length - 1}명도`;
   const what = places.size === 1 ? (scope === 'post' ? '' : `${notices[0].places[0].placeName}, `) : '';
   const count = places.size > 1 ? (scope === 'post' ? ` 이 중 ${places.size}곳을` : ` ${places.size}곳을`) : '';
   return {
     title: `${what}${who}${count} 저장했어요`,
-    body: '같이 가자고 이야기해볼까요?',
+    body: NOTICE_BODY,
     route: friends.length === 1 ? `/friends/${friends[0][0]}` : '/friends',
   };
 }

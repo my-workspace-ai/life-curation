@@ -4,7 +4,7 @@ import { router, Stack, ThemeProvider, usePathname, useRootNavigationState } fro
 import { StatusBar } from 'expo-status-bar';
 import * as SystemUI from 'expo-system-ui';
 
-import { FriendNoticeBanner } from '@/components/friends/FriendNotice';
+import { FriendNoticeProvider } from '@/components/friends/FriendNotice';
 import { useCourseWatchHousekeeping } from '@/lib/courseWatch';
 import { useFriendPushHousekeeping } from '@/lib/friendPush';
 import { useNotificationRouting } from '@/lib/notifications';
@@ -44,23 +44,24 @@ export default function RootLayout() {
   return (
     <ThemeProvider value={navigationTheme}>
       <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
-      <Stack screenOptions={screenOptions}>
-        <Stack.Screen name="(tabs)" options={{ headerShown: false, title: '홈' }} />
-        <Stack.Screen name="handle-share" options={{ title: '분석 결과' }} />
-        <Stack.Screen name="post/[id]" options={{ title: '게시물' }} />
-        <Stack.Screen name="course/new" options={{ title: '코스 만들기' }} />
-        <Stack.Screen name="course/[id]" options={{ title: '코스' }} />
-        <Stack.Screen name="course/explore" options={{ title: '다른 사람 코스' }} />
-        <Stack.Screen name="poll/new" options={{ title: '추천 받기' }} />
-        <Stack.Screen name="poll/index" options={{ title: '보낸 투표' }} />
-        <Stack.Screen name="poll/[id]" options={{ title: '투표' }} />
-        <Stack.Screen name="admin" options={{ title: '관리자' }} />
-        <Stack.Screen
-          name="onboarding"
-          options={{ headerShown: false, presentation: 'fullScreenModal', title: '처음 안내', gestureEnabled: false }}
-        />
-      </Stack>
-      <FriendNoticeBanner />
+      <FriendNoticeProvider>
+        <Stack screenOptions={screenOptions}>
+          <Stack.Screen name="(tabs)" options={{ headerShown: false, title: '홈' }} />
+          <Stack.Screen name="handle-share" options={{ title: '분석 결과' }} />
+          <Stack.Screen name="post/[id]" options={{ title: '게시물' }} />
+          <Stack.Screen name="course/new" options={{ title: '코스 만들기' }} />
+          <Stack.Screen name="course/[id]" options={{ title: '코스' }} />
+          <Stack.Screen name="course/explore" options={{ title: '다른 사람 코스' }} />
+          <Stack.Screen name="poll/new" options={{ title: '추천 받기' }} />
+          <Stack.Screen name="poll/index" options={{ title: '보낸 투표' }} />
+          <Stack.Screen name="poll/[id]" options={{ title: '투표' }} />
+          <Stack.Screen name="admin" options={{ title: '관리자' }} />
+          <Stack.Screen
+            name="onboarding"
+            options={{ headerShown: false, presentation: 'fullScreenModal', title: '처음 안내', gestureEnabled: false }}
+          />
+        </Stack>
+      </FriendNoticeProvider>
     </ThemeProvider>
   );
 }

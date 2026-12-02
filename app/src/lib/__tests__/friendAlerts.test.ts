@@ -24,6 +24,8 @@ test('안내 문구: 한 명·여러 명, 한 곳·여러 곳', () => {
   assert.equal(noticeCopy([one(P1, '민지', '온량', '난포')], 'post')?.title, '민지도 이 중 2곳을 저장했어요');
   assert.equal(noticeCopy([one(P1, '민지', '온량'), one(P2, '지우', '온량')], 'post')?.title, '민지 외 1명도 저장했어요');
   assert.equal(noticeCopy([one(P1, '민지', '온량'), one(P2, '지우', '온량')], 'post')?.route, '/friends');
+  assert.equal(noticeCopy([one(P1, '민지', '온량', '난포'), one(P2, '지우', '온량', '세운')], 'unseen')?.title, '민지 외 1명과 둘 다 찜한 곳이 모두 3곳이에요');
+  assert.equal(noticeCopy([one(P1, '민지', '온량'), one(P2, '지우', '난포')], 'post')?.title, '이 게시물에서 민지 외 1명과 둘 다 찜한 곳이 모두 2곳이에요');
   assert.equal(noticeCopy([one(P1, '민지', '온량')], 'unseen')?.title, '온량, 민지도 저장했어요');
   assert.equal(noticeCopy([one(P1, '민지', '온량'), one(P1, '민지', '난포')], 'unseen')?.title, '민지도 2곳을 저장했어요');
 });

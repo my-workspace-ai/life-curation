@@ -1,5 +1,6 @@
 import { Stack } from 'expo-router';
 
+import { TabNotice } from '@/components/friends/FriendNotice';
 import { TabSwipe } from '@/components/TabSwipe';
 import { useStackScreenOptions } from '@/theme/navigation';
 
@@ -7,7 +8,7 @@ import { useStackScreenOptions } from '@/theme/navigation';
 export default function CourseTabLayout() {
   const screenOptions = useStackScreenOptions();
   return (
-    <Stack screenOptions={screenOptions} screenLayout={({ children }) => <TabSwipe tab="course">{children}</TabSwipe>}>
+    <Stack screenOptions={screenOptions} screenLayout={({ children }) => <TabSwipe tab="course"><TabNotice>{children}</TabNotice></TabSwipe>}>
       <Stack.Screen name="index" options={{ title: '코스' }} />
     </Stack>
   );
