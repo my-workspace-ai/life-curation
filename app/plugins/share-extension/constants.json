@@ -1,0 +1,9 @@
+{
+  "appGroupId": "group.ai.myworkspace.lifecuration",
+  "keychainService": "ai.myworkspace.lifecuration.shared",
+  "configKey": "lc-share-config",
+  "colors": {
+    "light": { "accent": "#FF6B57", "surface": "#FFFFFF", "textPrimary": "#18181B", "textSecondary": "#52525B" },
+    "dark": { "accent": "#FF8574", "surface": "#17181C", "textPrimary": "#F2F2F3", "textSecondary": "#A8A8B0" }
+  }
+}
