@@ -51,7 +51,7 @@ export interface Candidate {
   returnsAt: string | null;
 }
 
-export type FriendError = 'not_found' | 'limit' | 'hide_limit' | 'nickname' | 'bad_request' | 'auth' | 'not_ready' | 'network';
+export type FriendError = 'not_found' | 'self_invite' | 'already_friends' | 'limit' | 'hide_limit' | 'nickname' | 'bad_request' | 'auth' | 'not_ready' | 'network';
 export type ConfirmResult = { kind: 'connected'; pairId: string } | { kind: 'mismatch'; attemptsLeft: number };
 
 export const NICKNAME_MAX = 12;
@@ -234,14 +234,27 @@ export function checkNickname(input: string): string | null {
 }
 
 export function classifyFriendError(e: { code?: string | null; message?: string | null }): FriendError {
+  if (e.message === 'SELF_INVITE') return 'self_invite';
+  if (e.message === 'ALREADY_FRIENDS') return 'already_friends';
   if (e.message === 'NOT_FOUND' || e.code === 'P0002') return 'not_found';
   if (e.message === 'LIMIT_EXCEEDED') return 'limit';
   if (e.message === 'HIDE_LIMIT') return 'hide_limit';
   if (e.message === 'NICKNAME_REQUIRED') return 'nickname';
-  if (e.code === '42501' || e.code === 'PGRST301') return 'auth';
+  if (e.code === '42501' || e.code === 'PGRST301' || e.code === 'PGRST302' || e.code === 'PGRST303') return 'auth';
   if (e.code === 'PGRST202') return 'not_ready';
   if (e.code === '22023') return 'bad_request';
   return 'network';
+}
+
+/** 로그인 오류면 세션을 한 번 갱신하고 다시 부른다. 연결하지 못해 갱신하지 못한 것은 로그인 오류로 보지 않는다 */
+export async function withFriendAuth<T extends { ok: true } | { ok: false; error: FriendError }>(
+  run: () => Promise<T>,
+  refresh: () => Promise<'ok' | 'auth' | 'network'>,
+): Promise<T | { ok: false; error: FriendError }> {
+  const first = await run();
+  if (first.ok || first.error !== 'auth') return first;
+  const refreshed = await refresh().catch(() => 'network' as const);
+  return refreshed === 'ok' ? run() : { ok: false, error: refreshed };
 }
 
 /** 만료·취소·차단을 구분해 알리지 않는다 (상대의 선택이 드러나지 않게) */
@@ -249,6 +262,10 @@ export function describeFriendError(kind: FriendError): { title: string; message
   switch (kind) {
     case 'not_found':
       return { title: '지금은 쓸 수 없어요', message: '초대나 연결이 더는 유효하지 않아요. 친구에게 새 초대를 부탁해 주세요.' };
+    case 'self_invite':
+      return { title: '내가 만든 초대예요', message: '이 초대를 친구에게 보내 주세요.' };
+    case 'already_friends':
+      return { title: '이미 연결된 친구예요', message: '친구 화면에서 둘 다 찜한 곳을 볼 수 있어요.' };
     case 'limit':
       return { title: '더 만들 수 없어요', message: '친구는 10명, 열어 둔 초대는 3개까지예요. 초대는 하루에 10번 만들 수 있어요.' };
     case 'hide_limit':

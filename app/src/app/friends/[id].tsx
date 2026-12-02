@@ -3,8 +3,7 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { ActivityIndicator, Alert, Linking, Share, Switch } from 'react-native';
 
 import { Button } from '@/components/Button';
-import { FriendScreen, FriendSection, LinkRow, Muted, Name, TextLink } from '@/components/friends/FriendUi';
-import { Message } from '@/components/Message';
+import { FriendErrorMessage, FriendScreen, FriendSection, LinkRow, Muted, Name, TextLink } from '@/components/friends/FriendUi';
 import { describeFriendError, mutualLabel, nextRevealLabel, planMessage, planPlaceIds, refreshOrClear, type FriendError, type FriendOverlaps, type OverlapPlace } from '@/lib/friends';
 import { friendsApi, type FriendResult } from '@/lib/friendsApi';
 import { alertFailure, haptic } from '@/lib/haptics';
@@ -31,8 +30,11 @@ function Overlaps({ pairId }: { pairId: string }) {
   const [error, setError] = useState<FriendError | null>(null);
   const turn = useRef(0);
   const running = useRef(false);
+  const visible = useRef(true);
+  const [planning, setPlanning] = useState<string | null>(null);
 
   const load = useCallback(async () => {
+    visible.current = true;
     void pollsReady.check();
     const mine = ++turn.current;
     const r = await refreshOrClear(friendsApi.overlaps(pairId), () => {
@@ -47,8 +49,24 @@ function Overlaps({ pairId }: { pairId: string }) {
 
   const leaveScreen = useCallback(() => {
     turn.current += 1;
+    visible.current = false;
   }, []);
   useForegroundFocus(load, leaveScreen);
+
+  /** 투표 준비를 확인한 뒤 연다. 확인하지 못하면 마지막 상태로 정한다 */
+  const plan = async (places: readonly OverlapPlace[], p: OverlapPlace) => {
+    if (planning !== null) return;
+    setPlanning(p.placeId);
+    const ready = await pollsReady.soon();
+    setPlanning(null);
+    if (!visible.current) return;
+    if (ready) {
+      putHandoffPlaces(planPlaceIds(places, p));
+      router.push('/poll/new');
+      return;
+    }
+    Share.share({ message: planMessage(p) }).catch(() => undefined);
+  };
 
   const act = async (action: () => Promise<FriendResult<unknown>>, onOk: () => void, feel: Parameters<typeof haptic>[0] = 'destructive') => {
     if (running.current) return;
@@ -86,18 +104,16 @@ function Overlaps({ pairId }: { pairId: string }) {
     ]);
 
   if (error) {
-    const d = describeFriendError(error);
     return (
-      <Message tone="error" title={d.title} body={d.message}>
-        <Button label="다시 시도" variant="secondary" onPress={() => void load()} />
+      <FriendErrorMessage error={error} onRetry={() => void load()}>
         {/* 목록을 불러오지 못해도 끊을 수 있게 한다 */}
-        {error === 'not_found' ? null : (
+        {error === 'not_found' || error === 'auth' ? null : (
           <LinkRow>
             <TextLink label="연결 끊기" danger onPress={() => disconnect('친구')} />
             <TextLink label="차단" danger accessibilityLabel="친구 차단" onPress={() => block('친구')} />
           </LinkRow>
         )}
-      </Message>
+      </FriendErrorMessage>
     );
   }
   if (!data) return <ActivityIndicator color={colors.accent} accessibilityLabel="둘 다 찜한 곳 불러오는 중" />;
@@ -105,7 +121,7 @@ function Overlaps({ pairId }: { pairId: string }) {
   const next = nextRevealLabel(data.nextBatchAt);
   return (
     <>
-      <Name>{`${data.nickname}님과 ${mutualLabel(data.places.length)}`}</Name>
+      <Name>{data.pending && data.places.length === 0 ? `${data.nickname}님과 둘 다 찜한 곳을 찾고 있어요` : `${data.nickname}님과 ${mutualLabel(data.places.length)}`}</Name>
       {data.pending ? <Muted>전에 저장한 곳을 비교하고 있어요. 잠시 뒤 다시 열면 더 보일 수 있어요.</Muted> : null}
       {data.places.length === 0 && !data.pending ? <Muted>같은 가게인지 확실한 곳만 보여요. 영상에서 찾은 곳을 더 저장하면 겹치는 곳이 생길 수 있어요.</Muted> : null}
       {data.places.map((p) => {
@@ -115,17 +131,11 @@ function Overlaps({ pairId }: { pairId: string }) {
             <Name>{p.placeName}</Name>
             {p.address ? <Muted>{p.address}</Muted> : null}
             <Button
-              label="같이 가자고 하기"
+              label={planning === p.placeId ? '여는 중…' : '같이 가자고 하기'}
+              disabled={planning !== null}
               accessibilityLabel={`${p.placeName} 같이 가자고 하기`}
               accessibilityHint="이 장소를 후보로 넣은 투표를 만들어요. 준비 중이면 장소를 글로 보내요"
-              onPress={() => {
-                if (pollsReady.last()) {
-                  putHandoffPlaces(planPlaceIds(data.places, p));
-                  router.push('/poll/new');
-                  return;
-                }
-                Share.share({ message: planMessage(p) }).catch(() => undefined);
-              }}
+              onPress={() => void plan(data.places, p)}
             />
             <LinkRow>
               {map ? <TextLink label="지도 보기" accessibilityLabel={`${p.placeName} 지도 보기`} onPress={() => void Linking.openURL(map).catch(() => alertFailure('지도를 열지 못했어요'))} /> : null}

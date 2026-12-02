@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { router, useLocalSearchParams } from 'expo-router';
 
 import { Button } from '@/components/Button';
-import { CheckCode, Field, FieldGroup, FriendScreen, FriendSection, Muted, Name, TextLink } from '@/components/friends/FriendUi';
+import { CheckCode, Field, FieldGroup, FriendErrorMessage, FriendScreen, FriendSection, Muted, Name, TextLink } from '@/components/friends/FriendUi';
 import { checkNickname, describeFriendError, NICKNAME_MAX, parseInviteCode } from '@/lib/friends';
 import { OVERLAP_CONSENT } from '@/lib/friendAlerts';
 import { friendsApi } from '@/lib/friendsApi';
@@ -28,6 +28,7 @@ function Join({ initialCode }: { initialCode: string | null }) {
   const [name, setName] = useState('');
   const [accepted, setAccepted] = useState<{ nickname: string; checkCode: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [signedOut, setSignedOut] = useState(false);
   const running = useRef(false);
 
   const guard = useCallback(async (work: () => Promise<void>) => {
@@ -48,6 +49,9 @@ function Join({ initialCode }: { initialCode: string | null }) {
         const r = await friendsApi.peekInvite(code);
         if (r.ok) {
           setInvite({ code, nickname: r.value });
+          setSignedOut(false);
+        } else if (r.error === 'auth') {
+          setSignedOut(true);
         } else {
           const d = describeFriendError(r.error);
           alertFailure(d.title, d.message);
@@ -71,10 +75,12 @@ function Join({ initialCode }: { initialCode: string | null }) {
       if (r.ok) {
         haptic('success');
         setAccepted(r.value);
+      } else if (r.error === 'auth') {
+        setSignedOut(true);
       } else {
         const d = describeFriendError(r.error);
         alertFailure(d.title, d.message);
-        if (r.error === 'not_found') setInvite(null);
+        if (r.error === 'not_found' || r.error === 'self_invite' || r.error === 'already_friends') setInvite(null);
       }
     });
 
@@ -88,6 +94,9 @@ function Join({ initialCode }: { initialCode: string | null }) {
       </FriendSection>
     );
   }
+
+  // 초대 코드와 적던 이름을 둔 채 다시 로그인한다
+  if (signedOut) return <FriendErrorMessage error="auth" onRetry={() => setSignedOut(false)} />;
 
   if (invite) {
     return (
@@ -104,9 +113,9 @@ function Join({ initialCode }: { initialCode: string | null }) {
           <TextLink label="비교할 내 장소 먼저 보기" onPress={() => router.push('/friends/places')} />
         </FriendSection>
         <FriendSection title="친구에게 보일 내 이름">
+          <Muted>한글, 영문, 숫자로 12자까지 쓸 수 있어요.</Muted>
           <FieldGroup>
             <Field value={name} onChangeText={setName} placeholder="예: 성수 탐험가" maxLength={NICKNAME_MAX} accessibilityLabel="친구에게 보일 내 이름" />
-            <Muted>한글, 영문, 숫자로 12자까지 쓸 수 있어요.</Muted>
             <Button label="동의하고 수락" disabled={busy || !checkNickname(name)} onPress={() => void accept()} />
           </FieldGroup>
           <TextLink label="수락하지 않기" onPress={() => router.back()} />

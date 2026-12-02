@@ -54,7 +54,8 @@ begin
   perform public.friend_set_profile('가', false); i := public.friend_create_invite();
   perform t.eq('초대 코드 원문을 저장하지 않는다', (select count(*) from public.friend_invites f where f::text like '%' || (i ->> 'code') || '%'), 0::bigint);
   perform t.eq('초대 코드는 80비트(32진수 16자)', (i ->> 'code') ~ '^[0-9A-HJKMNP-TV-Z]{16}$', true);
-  perform t.fails('내 초대는 내가 수락할 수 없다', format('select public.friend_accept_invite(%L, %L)', i ->> 'code', '가'), 'NOT_FOUND');
+  perform t.fails('내 초대는 내가 수락할 수 없다', format('select public.friend_accept_invite(%L, %L)', i ->> 'code', '가'), 'SELF_INVITE');
+  perform t.fails('내 초대는 미리보기에서도 알린다', format('select public.friend_peek_invite(%L)', i ->> 'code'), 'SELF_INVITE');
   perform t.login(2); c := public.friend_accept_invite(lower(i ->> 'code'), '나');
   perform t.login(3);
   perform t.fails('한 번 수락한 초대는 다시 쓸 수 없다', format('select public.friend_accept_invite(%L, %L)', i ->> 'code', '다'), 'NOT_FOUND');
@@ -254,6 +255,31 @@ begin
   perform t.login(2); s2 := public.friend_accept_invite(i ->> 'code', '나');
   perform t.login(1); perform public.friend_block(null, (i ->> 'id')::uuid);
   perform t.fails('차단한 요청은 확정할 수 없다', format('select public.friend_confirm_invite(%L, %L)', i ->> 'id', s2 ->> 'check_code'), 'NOT_FOUND');
+  perform t.reset();
+end $$;
+
+-- 6-1. 초대 안내: 이미 연결된 사실은 목록에 보이는 동안만 알리고 끊김은 새 초대, 차단·정지·만료는 같은 NOT_FOUND ---------------
+do $$
+declare p uuid; i jsonb; s text;
+begin
+  p := t.connect(1, 2);
+  perform t.login(1); i := public.friend_create_invite();
+  perform t.login(2);
+  s := format('select public.friend_peek_invite(%L)', i ->> 'code');
+  perform t.fails('연결된 친구의 초대는 미리보기에서 알린다', s, 'ALREADY_FRIENDS');
+  perform t.fails('연결된 친구의 초대는 수락에서 알린다', format('select public.friend_accept_invite(%L, %L)', i ->> 'code', '나'), 'ALREADY_FRIENDS');
+  update auth.users set banned_until = now() + interval '1 day' where id = t.uid(1);
+  perform t.fails('정지된 친구의 초대는 연결 사실을 알리지 않는다', s, 'NOT_FOUND');
+  update auth.users set banned_until = null where id = t.uid(1);
+  update public.friend_invites set expires_at = now() - interval '1 second' where id = (i ->> 'id')::uuid;
+  perform t.fails('연결된 친구의 만료된 초대', s, 'NOT_FOUND');
+  perform t.login(1); perform t.fails('내 만료된 초대', s, 'NOT_FOUND');
+  perform public.friend_disconnect(p); i := public.friend_create_invite();
+  perform t.login(2);
+  perform t.eq('상대가 끊은 뒤의 초대는 처음 받은 초대와 같다', public.friend_peek_invite(i ->> 'code') ->> 'nickname', '친구1');
+  perform t.login(1); perform public.friend_block(p, null);
+  perform t.login(2);
+  perform t.fails('차단한 뒤의 초대는 없는 초대와 같다', format('select public.friend_peek_invite(%L)', i ->> 'code'), 'NOT_FOUND');
   perform t.reset();
 end $$;
 

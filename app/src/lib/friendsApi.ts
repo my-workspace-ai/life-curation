@@ -1,8 +1,10 @@
 /**
  * 친구 RPC 호출 (supabase-js). 파싱·문구는 friends.ts. 모든 함수는 서버가 auth.uid() 로 본인을 확인한다.
  */
+import { isAuthRetryableFetchError } from '@supabase/supabase-js';
+
 import {
-  CALL_TIMEOUT_MS, classifyFriendError, parseAccepted, parseCandidates, parseConfirm, parseFriendState, parseInvite, parseOverlaps, withTimeout,
+  CALL_TIMEOUT_MS, classifyFriendError, parseAccepted, parseCandidates, parseConfirm, parseFriendState, parseInvite, parseOverlaps, withFriendAuth, withTimeout,
   type Candidate, type ConfirmResult, type FriendError, type FriendOverlaps, type FriendState,
 } from './friends';
 import { ackArgs, parseSavedOverlaps, type OverlapNotice, type SavedOverlaps } from './friendAlerts';
@@ -10,7 +12,25 @@ import { supabase } from './supabase';
 
 export type FriendResult<T> = { ok: true; value: T } | { ok: false; error: FriendError };
 
-async function call<T>(fn: string, args: Record<string, unknown>, parse: (raw: unknown) => T | null): Promise<FriendResult<T>> {
+let refreshing: Promise<'ok' | 'auth' | 'network'> | null = null;
+
+/** 여러 호출이 함께 실패해도 세션은 한 번만 갱신한다 */
+function refreshSession(): Promise<'ok' | 'auth' | 'network'> {
+  refreshing ??= (async () => {
+    if (!supabase) return 'network' as const;
+    const { data, error } = await withTimeout(supabase.auth.refreshSession(), CALL_TIMEOUT_MS, () => undefined);
+    if (data.session) return 'ok' as const;
+    return isAuthRetryableFetchError(error) ? ('network' as const) : ('auth' as const);
+  })().finally(() => {
+    refreshing = null;
+  });
+  return refreshing;
+}
+
+const call = <T>(fn: string, args: Record<string, unknown>, parse: (raw: unknown) => T | null): Promise<FriendResult<T>> =>
+  withFriendAuth<FriendResult<T>>(() => callOnce(fn, args, parse), refreshSession);
+
+async function callOnce<T>(fn: string, args: Record<string, unknown>, parse: (raw: unknown) => T | null): Promise<FriendResult<T>> {
   if (!supabase) return { ok: false, error: 'network' };
   try {
     const abort = new AbortController();

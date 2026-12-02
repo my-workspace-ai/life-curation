@@ -1,9 +1,7 @@
 import { useCallback, useRef, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Switch, Text, View } from 'react-native';
 
-import { Button } from '@/components/Button';
-import { Divider, FriendScreen, FriendSection, Muted } from '@/components/friends/FriendUi';
-import { Message } from '@/components/Message';
+import { Divider, FriendErrorMessage, FriendScreen, FriendSection, Muted } from '@/components/friends/FriendUi';
 import { describeFriendError, mondayLabel, type Candidate, type FriendError } from '@/lib/friends';
 import { friendsApi } from '@/lib/friendsApi';
 import { alertFailure } from '@/lib/haptics';
@@ -55,14 +53,7 @@ function Places() {
     setBusyId(null);
   };
 
-  if (error) {
-    const d = describeFriendError(error);
-    return (
-      <Message tone="error" title={d.title} body={d.message}>
-        <Button label="다시 시도" variant="secondary" onPress={() => void load()} />
-      </Message>
-    );
-  }
+  if (error) return <FriendErrorMessage error={error} onRetry={() => void load()} />;
   if (!items) return <ActivityIndicator color={colors.accent} accessibilityLabel="비교할 장소 불러오는 중" />;
   return (
     <>

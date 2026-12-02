@@ -918,16 +918,29 @@ begin
 end;
 $$;
 
+-- 쓸 수 있는 초대가 내 것이거나 이미 연결된 친구의 것이면 이유를 알린다. 본인의 초대와 친구 목록(friend_state)에서 이미 볼 수 있는 사실만 알리고
+-- 차단·정지·만료·끊긴 연결은 앞에서 NOT_FOUND로 끝나거나 새 초대와 똑같이 처리한다
+create function public.friend_invite_mine(p_user uuid, p_inviter uuid) returns void language plpgsql stable security definer set search_path = '' as $$
+begin
+  if p_inviter = p_user then raise exception 'SELF_INVITE' using errcode = 'P0002'; end if;
+  if exists (select 1 from public.friend_pairs p where p.active and p.user_a = least(p_inviter, p_user) and p.user_b = greatest(p_inviter, p_user)) then
+    raise exception 'ALREADY_FRIENDS' using errcode = 'P0002';
+  end if;
+end;
+$$;
+
 create function public.friend_peek_invite(p_code text) returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
   v_uid uuid := public.friend_me();
   v jsonb;
+  v_inviter uuid;
 begin
-  select jsonb_build_object('nickname', pr.nickname, 'expires_at', f.expires_at) into v
+  select jsonb_build_object('nickname', pr.nickname, 'expires_at', f.expires_at), f.inviter_id into v, v_inviter
     from public.friend_invites f join public.friend_profiles pr on pr.user_id = f.inviter_id
    where f.code_hash = public.friend_code_hash(p_code) and f.status = 'open' and f.expires_at > now()
-     and f.inviter_id <> v_uid and public.friend_is_active(f.inviter_id) and not public.friend_blocked_between(f.inviter_id, v_uid);
+     and public.friend_is_active(f.inviter_id) and not public.friend_blocked_between(f.inviter_id, v_uid);
   if v is null then raise exception 'NOT_FOUND' using errcode = 'P0002'; end if;
+  perform public.friend_invite_mine(v_uid, v_inviter);
   return v;
 end;
 $$;
@@ -943,11 +956,11 @@ begin
   perform public.friend_lock_users(v_uid, v_uid);
   perform public.friend_set_profile(p_nickname, coalesce((select pr.paused from public.friend_profiles pr where pr.user_id = v_uid), false));
   select * into f from public.friend_invites x where x.code_hash = public.friend_code_hash(p_code) for update;
-  if not found or f.status <> 'open' or f.expires_at <= now() or f.inviter_id = v_uid
-     or not public.friend_is_active(f.inviter_id) or public.friend_blocked_between(f.inviter_id, v_uid)
-     or exists (select 1 from public.friend_pairs p where p.active and p.user_a = least(f.inviter_id, v_uid) and p.user_b = greatest(f.inviter_id, v_uid)) then
+  if not found or f.status <> 'open' or f.expires_at <= now()
+     or not public.friend_is_active(f.inviter_id) or public.friend_blocked_between(f.inviter_id, v_uid) then
     raise exception 'NOT_FOUND' using errcode = 'P0002';
   end if;
+  perform public.friend_invite_mine(v_uid, f.inviter_id);
   if public.friend_count(v_uid) >= 10 then raise exception 'LIMIT_EXCEEDED' using errcode = '22023'; end if;
   v_check := lpad(((('x' || substr(md5(gen_random_uuid()::text), 1, 7))::bit(28)::integer) % 10000)::text, 4, '0');
   update public.friend_invites x set status = 'accepted', acceptor_id = v_uid, check_code = v_check, expires_at = now() + interval '48 hours' where x.id = f.id;

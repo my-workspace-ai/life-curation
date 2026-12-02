@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 import {
-  checkNickname, classifyFriendError, describeFriendError, formatInviteCode, inviteMessage, mutualLabel, nextRevealLabel, parseCandidates, parseConfirm,
+  checkNickname, classifyFriendError, describeFriendError, formatInviteCode, inviteMessage, mutualLabel, nextRevealLabel, parseCandidates, parseConfirm, withFriendAuth,
   parseFriendState, parseInvite, parseInviteCode, parseOverlaps, planMessage, planPlaceIds, refreshOrClear, withTimeout,
 } from '../friends.ts';
 
@@ -38,6 +38,9 @@ test('이름: 1~12자 한글·영문·숫자·가운데 공백', () => {
 
 test('오류: DB 오류를 화면 문구로 바꾸고 없음·차단·만료를 구분하지 않는다', () => {
   assert.equal(classifyFriendError({ code: 'P0002', message: 'NOT_FOUND' }), 'not_found');
+  assert.equal(classifyFriendError({ code: 'P0002', message: 'SELF_INVITE' }), 'self_invite');
+  assert.equal(classifyFriendError({ code: 'P0002', message: 'ALREADY_FRIENDS' }), 'already_friends');
+  for (const code of ['PGRST301', 'PGRST302', 'PGRST303']) assert.equal(classifyFriendError({ code, message: 'JWT expired' }), 'auth');
   assert.equal(classifyFriendError({ code: '22023', message: 'LIMIT_EXCEEDED' }), 'limit');
   assert.equal(classifyFriendError({ code: '22023', message: 'HIDE_LIMIT' }), 'hide_limit');
   assert.equal(classifyFriendError({ code: '22023', message: 'NICKNAME_REQUIRED' }), 'nickname');
@@ -144,4 +147,29 @@ test('홈과 설정에서 친구 화면으로 가고 홈은 친구 데이터를 
   assert.match(home, /router\.push\('\/friends'\)/);
   assert.equal(/friendsApi|friendAlerts|friendPush/.test(home), false);
   assert.match(read('../../app/(tabs)/settings/index.tsx'), /router\.push\('\/friends'\)/);
+});
+
+test('로그인 오류면 세션을 한 번만 갱신하고 다시 부른다', async () => {
+  const run = async (first: string | null, second: string | null, refreshed: 'ok' | 'auth' | 'network') => {
+    const results = [first, second];
+    let calls = 0;
+    let refreshes = 0;
+    const r = await withFriendAuth(
+      async () => {
+        const error = results[calls++];
+        return error ? { ok: false as const, error: error as 'auth' } : { ok: true as const, value: 1 };
+      },
+      async () => {
+        refreshes += 1;
+        return refreshed;
+      },
+    );
+    return [r.ok ? 'ok' : r.error, calls, refreshes];
+  };
+  assert.deepEqual(await run(null, null, 'ok'), ['ok', 1, 0]);
+  assert.deepEqual(await run('network', null, 'ok'), ['network', 1, 0]);
+  assert.deepEqual(await run('auth', null, 'ok'), ['ok', 2, 1]);
+  assert.deepEqual(await run('auth', 'auth', 'ok'), ['auth', 2, 1]);
+  assert.deepEqual(await run('auth', null, 'auth'), ['auth', 1, 1]);
+  assert.deepEqual(await run('auth', null, 'network'), ['network', 1, 1]);
 });

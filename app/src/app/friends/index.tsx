@@ -4,8 +4,7 @@ import { ActivityIndicator, Alert, Share, Switch } from 'react-native';
 
 import { Button } from '@/components/Button';
 import { EveningAlertSetting } from '@/components/friends/EveningAlertSetting';
-import { CheckCode, Divider, Field, FieldGroup, FriendRow, FriendScreen, FriendSection, LinkRow, Muted, Name, TextLink } from '@/components/friends/FriendUi';
-import { Message } from '@/components/Message';
+import { CheckCode, Divider, Field, FieldGroup, FriendErrorMessage, FriendRow, FriendScreen, FriendSection, LinkRow, Muted, Name, TextLink } from '@/components/friends/FriendUi';
 import { checkNickname, describeFriendError, inviteMessage, mondayLabel, mutualLabel, NICKNAME_MAX, nextRevealLabel, refreshOrClear, type FriendError, type FriendState } from '@/lib/friends';
 import { OVERLAP_CONSENT } from '@/lib/friendAlerts';
 import { friendsApi, type FriendResult } from '@/lib/friendsApi';
@@ -131,25 +130,20 @@ function Friends() {
       { text: '끊기', style: 'destructive', onPress: () => void run(() => friendsApi.disconnect(pairId), () => haptic('destructive')) },
     ]);
 
-  if (error) {
-    const d = describeFriendError(error);
-    return (
-      <Message tone="error" title={d.title} body={d.message}>
-        <Button label="다시 시도" variant="secondary" onPress={() => void load()} />
-      </Message>
-    );
-  }
+  if (error) return <FriendErrorMessage error={error} onRetry={() => void load()} />;
   if (!state) return <ActivityIndicator color={colors.accent} accessibilityLabel="친구 불러오는 중" />;
 
   const profile = state.profile;
   const nextLabel = nextRevealLabel(state.nextBatchAt);
   const resume = mondayLabel(profile?.hiddenUntil ?? null);
   const nameForm = (
-    <FieldGroup>
-      <Field value={name} onChangeText={setName} placeholder="예: 성수 탐험가" maxLength={NICKNAME_MAX} accessibilityLabel="친구에게 보일 이름" />
+    <>
       <Muted>한글, 영문, 숫자로 12자까지 쓸 수 있어요. 카카오 이름은 보이지 않아요.</Muted>
-      <Button label="이름 저장" disabled={busy || !checkNickname(name)} onPress={() => saveName(profile?.paused ?? false)} />
-    </FieldGroup>
+      <FieldGroup>
+        <Field value={name} onChangeText={setName} placeholder="예: 성수 탐험가" maxLength={NICKNAME_MAX} accessibilityLabel="친구에게 보일 이름" />
+        <Button label="이름 저장" disabled={busy || !checkNickname(name)} onPress={() => saveName(profile?.paused ?? false)} />
+      </FieldGroup>
+    </>
   );
 
   return (
@@ -268,7 +262,7 @@ function Friends() {
           <Muted>지금은 보이지 않는 친구예요. 다시 연결하려면 새로 초대해요.</Muted>
           {state.past.map((f) => (
             <LinkRow key={f.id}>
-              <TextLink label={`${f.nickname} 완전히 끊기`} disabled={busy} onPress={() => endPast(f.id, f.nickname)} />
+              <TextLink label={`${f.nickname} 완전히 끊기`} danger disabled={busy} onPress={() => endPast(f.id, f.nickname)} />
               <TextLink label={`${f.nickname} 차단`} danger disabled={busy} onPress={() => block({ pairId: f.id }, f.nickname)} />
             </LinkRow>
           ))}

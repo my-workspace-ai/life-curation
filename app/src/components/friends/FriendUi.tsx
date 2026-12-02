@@ -2,10 +2,12 @@ import type { ReactNode } from 'react';
 import { ActivityIndicator, StyleSheet, Text, TextInput, View, type TextInputProps } from 'react-native';
 import { Stack } from 'expo-router';
 
+import { Button } from '@/components/Button';
 import { KeyboardBlock, KeyboardFormScroll } from '@/components/KeyboardForm';
 import { PressableScale } from '@/components/PressableScale';
 import { Message } from '@/components/Message';
 import { useSession } from '@/lib/auth';
+import { describeFriendError, type FriendError } from '@/lib/friends';
 import { fontSize, fontWeight, lineHeight, radius, size, spacing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
@@ -34,6 +36,17 @@ export function FriendScreen({ title, children }: { title: string; children: Rea
         )}
       </KeyboardFormScroll>
     </>
+  );
+}
+
+/** 불러오지 못했을 때. 로그인을 확인하지 못한 것이면 다시 시도 대신 로그인 버튼을 보여 준다 */
+export function FriendErrorMessage({ error, onRetry, children }: { error: FriendError; onRetry: () => void; children?: ReactNode }) {
+  const d = describeFriendError(error);
+  return (
+    <Message tone="error" title={d.title} body={d.message}>
+      {error === 'auth' ? <FriendLogin onSignedIn={onRetry} /> : <Button label="다시 시도" variant="secondary" onPress={onRetry} />}
+      {children}
+    </Message>
   );
 }
 
@@ -67,7 +80,7 @@ export function FriendRow({ label, value, onPress, hint }: { label: string; valu
 export function TextLink({ label, onPress, danger = false, disabled = false, accessibilityLabel }: { label: string; onPress: () => void; danger?: boolean; disabled?: boolean; accessibilityLabel?: string }) {
   const styles = useThemedStyles(makeStyles);
   return (
-    <PressableScale feedback="link" accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? label} accessibilityState={{ disabled }} disabled={disabled} onPress={onPress} style={styles.link}>
+    <PressableScale feedback="link" accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? label} accessibilityState={{ disabled }} disabled={disabled} onPress={onPress} style={[styles.link, danger && styles.dangerLink]}>
       <Text style={[styles.linkText, danger && styles.danger, disabled && styles.linkDisabled]}>{label}</Text>
     </PressableScale>
   );
@@ -131,7 +144,9 @@ const makeStyles = (c: Colors) =>
     meta: { fontSize: fontSize.caption, lineHeight: lineHeight.body, color: c.textTertiary },
     chevron: { fontSize: fontSize.bodyLarge, color: c.textTertiary },
     link: { maxWidth: '100%', minHeight: size.minTouch, justifyContent: 'center', alignSelf: 'flex-start', paddingRight: spacing.lg },
-    links: { flexDirection: 'row', flexWrap: 'wrap' },
+    // 코랄 글자와 위험 글자의 색이 비슷해 바탕으로도 구분한다
+    dangerLink: { backgroundColor: c.dangerMuted, borderRadius: radius.md, paddingHorizontal: spacing.md },
+    links: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
     linkText: { flexShrink: 1, fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.accentText },
     linkDisabled: { color: c.textTertiary },
     danger: { color: c.danger },
