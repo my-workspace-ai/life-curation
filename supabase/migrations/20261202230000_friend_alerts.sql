@@ -86,41 +86,45 @@ create function public.friend_next_evening() returns timestamptz language sql st
 $$;
 
 -- 3. 저장할 때의 비교 ------------------------------------------------------------------
--- 이 연결에서 이미 열린 적이 있는 가게인지. 지웠다 다시 저장하거나 끊었다 이어도 다시 알리지 않는다. 판정보다 넓다
-create function public.friend_was_revealed(p_pair uuid, p public.places) returns boolean language sql stable security definer set search_path = '' as $$
+-- 이 연결에서 이미 열린 적이 있는 가게인지. 지웠다 다시 저장하거나 끊었다 이어도 다시 알리지 않는다. 판정보다 넓다.
+-- p_after가 있으면 그 뒤의 기록만 확인한다 (잠그기 전에 확인한 기록을 잠근 뒤 다시 읽지 않는다)
+create function public.friend_was_revealed(p_pair uuid, p public.places, p_after bigint) returns boolean language sql stable security definer set search_path = '' as $$
   select exists (select 1 from public.friend_reveals r
-                  where r.pair_id = p_pair and r.keys && coalesce(public.friend_reveal_keys(p_pair, p.place_name), '{}')
+                  where r.pair_id = p_pair and r.id > p_after and r.keys && (select coalesce(public.friend_reveal_keys(p_pair, p.place_name), '{}'))
                     and public.friend_distance_m(r.lat, r.lng, p.lat, p.lng) <= 400)
 $$;
 
--- 바로 보고 저녁 전에 감추는 떠보기를 막는다: 최근에 바로 본 곳을 감췄거나 그 저장이 지금 없으면 저녁에 친구와 함께 본다
+-- 바로 보고 저녁 전에 감추는 떠보기를 막는다: 최근에 바로 본 곳을 친구에게 보이기 전에 감추거나 지우거나 고쳤으면 저녁에 친구와 함께 본다
 create function public.friend_instant_allowed(p_pair uuid, p_user uuid) returns boolean language sql stable security definer set search_path = '' as $$
   select not exists (
     select 1 from public.friend_reveals r
-     where r.pair_id = p_pair and r.kind = 'save' and r.saver = p_user and r.instant
-       and r.day > public.friend_today() - public.friend_limit('instant_off_days')
-       and (r.evaded or not exists (select 1 from public.places pl where pl.id = r.saver_place and pl.user_id = p_user
-                          and public.friend_is_analyzed(pl) and not public.friend_is_hidden(pl))))
+     where r.pair_id = p_pair and r.kind = 'save' and r.saver = p_user and r.instant and r.evaded
+       and r.day > public.friend_today() - public.friend_limit('instant_off_days'))
 $$;
 
--- 오늘 이 회원이 저장해 열었거나 친구의 저장으로 오늘 이미 보이게 된 장소 수.
--- 아직 보이지 않는 친구의 저장은 세지 않는다 (남은 상한으로 친구의 저장을 짐작하지 못하게)
-create function public.friend_day_used(p_user uuid, p_except uuid) returns integer language sql stable security definer set search_path = '' as $$
-  select count(distinct x.place)::integer from (
-    select r.saver_place as place
-      from public.friend_pairs p join public.friend_reveals r on r.pair_id = p.id
-     where p_user in (p.user_a, p.user_b) and r.kind = 'save' and r.saver = p_user and r.day = public.friend_today()
-    union all
-    select case when p.user_a = p_user then m.place_a else m.place_b end
+-- 친구의 저장으로 오늘 이미 보이게 된 내 장소. 아직 보이지 않는 친구의 저장은 넣지 않는다 (남은 상한으로 친구의 저장을 짐작하지 못하게)
+create function public.friend_day_seen(p_user uuid) returns uuid[] language sql stable security definer set search_path = '' as $$
+  select array(
+    select distinct case when p.user_a = p_user then m.place_a else m.place_b end
       from public.friend_pairs p join public.friend_matches m on m.pair_id = p.id
      where p_user in (p.user_a, p.user_b) and m.source = 'save' and m.saver <> p_user
        and m.shared_at <= public.friend_now() and (m.shared_at at time zone 'Asia/Seoul')::date = public.friend_today()
-       and exists (select 1 from public.friend_visible_matches(p.id) v where v.place_a = m.place_a and v.place_b = m.place_b)) x
+       and exists (select 1 from public.friend_visible_matches(p.id, array[m.place_a]) v where v.place_a = m.place_a and v.place_b = m.place_b))
+$$;
+
+-- 오늘 이 회원이 저장해 열었거나 친구의 저장으로 보이게 된(p_seen) 장소 수
+create function public.friend_day_used(p_user uuid, p_except uuid, p_seen uuid[]) returns integer language sql stable security definer set search_path = '' as $$
+  select count(distinct x.place)::integer from (
+    select r.saver_place as place
+      from public.friend_pairs p join public.friend_reveals r on r.pair_id = p.id and r.week = public.friend_week()
+     where p_user in (p.user_a, p.user_b) and r.kind = 'save' and r.saver = p_user and r.day = public.friend_today()
+    union all
+    select unnest(p_seen)) x
    where x.place <> p_except
 $$;
 
 -- 저장한 곳을 친구와 비교한다. 잠금 없이 계산하고 기록할 때만 연결 행을 잠근다. 상한은 잠근 뒤 다시 확인한다.
--- 시간이 부족하면 계산을 마친 곳까지만 기록하고 false. p_job이면 저녁 작업: 저녁 시각 전에 저장한 곳을 비교하고 그 시각에 공개한다
+-- 시간이 부족하거나 다른 요청이 연결을 잠갔으면 나머지를 다음 시도에 맡기고 false. p_job이면 저녁 작업: 저녁 시각 전에 저장한 곳을 비교하고 그 시각에 공개한다
 create function public.friend_compare_saves(p_user uuid, p_job boolean) returns boolean language plpgsql security definer set search_path = '' set lock_timeout = '500ms' as $$
 declare
   v_now constant timestamptz := public.friend_now();
@@ -141,6 +145,17 @@ declare
   v_pairs uuid[] := '{}';     -- 계산 결과: 연결, 내 장소, 친구의 장소(겹치지 않으면 null)
   v_places uuid[] := '{}';
   v_others uuid[] := '{}';
+  v_k text[] := '{}';         -- 내 장소와 친구의 장소의 이름 키
+  v_b text[] := '{}';
+  v_ek text[] := '{}';
+  v_eb text[] := '{}';
+  v_old boolean[] := '{}';    -- 이미 열린 적이 있다
+  v_after bigint[] := '{}';   -- 그때까지의 열린 기록
+  v_last bigint;
+  v_seen uuid[];
+  v_pair uuid;
+  v_done boolean := false;    -- 비교할 곳이 있었다
+  v_begun constant timestamptz := clock_timestamp();
   v_hit uuid;
   v_row record;
   p public.friend_pairs;
@@ -150,11 +165,11 @@ declare
   v_other uuid;
   v_used integer;
   v_a public.places;
-  v_b public.places;
+  v_bb public.places;
   v_instant boolean;
   i integer;
 begin
-  -- 1. 비교할 저장. 증거가 없거나 이미 비교한 곳뿐이면 아무것도 잠그거나 세지 않는다
+  -- 1. 비교할 저장. 증거가 없거나 이미 비교한 곳뿐이면 아무것도 잠그거나 세지 않는다 (시도는 계산한 뒤에 센다)
   if public.friend_is_paused(p_user) or not public.friend_is_active(p_user) then return true; end if;
   v_raw := array(
     with recent as materialized (
@@ -169,10 +184,8 @@ begin
   if cardinality(v_raw) = 0 then return true; end if;
   -- 회원마다 동시에 한 번
   if not pg_try_advisory_xact_lock(hashtextextended('friend_compare:' || p_user::text, 0)) then return false; end if;
-  if not p_job then
-    insert into public.friend_compare_attempts as u (user_id, day, attempts) values (p_user, v_today, 1)
-    on conflict (user_id, day) do update set attempts = u.attempts + 1 returning u.attempts into v_tries;
-    if v_tries > public.friend_limit('day_attempts') then return false; end if;
+  if not p_job and (select coalesce(max(u.attempts), 0) from public.friend_compare_attempts u where u.user_id = p_user and u.day = v_today) >= public.friend_limit('day_attempts') then
+    return false;
   end if;
 
   begin
@@ -192,6 +205,8 @@ begin
          where n.created_at > p.connected_at and not exists (select 1 from public.friend_compared c where c.pair_id = p.id and c.place_id = n.id)
          order by n.ordinality limit greatest(0, public.friend_limit('save_compare') - v_used));
       continue when cardinality(v_items) = 0;
+      v_done := true;
+      select coalesce(max(x.id), 0) into v_last from public.friend_reveals x where x.pair_id = p.id;
       if clock_timestamp() > v_deadline then v_ok := false; exit pairs; end if;
       for v_row in
         with m as materialized (
@@ -202,7 +217,7 @@ begin
                 where pl.visited_at is null and (pl.ends_on is null or pl.ends_on >= v_today)
                   and exists (select 1 from m where abs(pl.lat - m.lat) < 0.0008 and abs(pl.lng - m.lng) < 0.0012)),
              tk as materialized (select t.*, public.friend_name_key(t.place_name) as k, public.friend_name_key(public.friend_base_name(t.place_name)) as b from t)
-        select (select n from unnest(v_new) n where n.id = mk.id) as mine,
+        select (select n from unnest(v_new) n where n.id = mk.id) as mine, mk.k, mk.b,
                array(select tk.row from tk where (tk.k = mk.k or tk.b = mk.b) and abs(tk.lat - mk.lat) < 0.0008 and abs(tk.lng - mk.lng) < 0.0012
                       order by tk.created_at, tk.id limit v_cap + 1) as near
           from mk order by mk.o
@@ -244,27 +259,39 @@ begin
         v_pairs := v_pairs || p.id;
         v_places := v_places || r.id;
         v_others := v_others || v_hit;
+        v_k := v_k || v_row.k;
+        v_b := v_b || v_row.b;
+        v_after := v_after || v_last;
+        v_ek := v_ek || case when v_hit is not null then public.friend_name_key(e.place_name) end;
+        v_eb := v_eb || case when v_hit is not null then public.friend_name_key(public.friend_base_name(e.place_name)) end;
+        v_old := v_old || (v_hit is not null and (public.friend_was_revealed(p.id, r, 0) or public.friend_was_revealed(p.id, e, 0)));
       end loop;
     end loop;
+    v_seen := public.friend_day_seen(p_user);
   exception when query_canceled or others then
     -- statement_timeout이나 계산 오류. 시도한 수를 기록하려고 여기서 멈추고 계산을 마친 곳까지 기록한다
     if sqlstate <> '57014' then raise warning 'friend_compare_saves: %', sqlstate; end if;
     v_ok := false;
   end;
-  -- 오래 걸린 시도는 열 번으로 센다
-  if not v_ok and not p_job then
-    update public.friend_compare_attempts u set attempts = u.attempts + 9 where u.user_id = p_user and u.day = v_today;
+  -- 비교할 곳이 없으면 세지 않는다. 시간 안에 끝나지 않은 시도는 열 번으로 센다
+  if not p_job and (v_done or not v_ok or clock_timestamp() > v_begun + interval '500 milliseconds') then
+    insert into public.friend_compare_attempts as u (user_id, day, attempts) values (p_user, v_today, case when v_ok then 1 else 10 end)
+    on conflict (user_id, day) do update set attempts = u.attempts + excluded.attempts;
   end if;
-  if cardinality(v_pairs) = 0 then return v_ok; end if;
+  if v_seen is null then return false; end if;
 
-  -- 3. 기록. 회원 → 연결 순서로 잠근다 (프로필은 잠그지 않아 잠시 숨기기를 막지 않는다)
-  begin
-    perform 1 from auth.users u
-      where u.id = p_user or u.id in (select case when f.user_a = p_user then f.user_b else f.user_a end from public.friend_pairs f where f.id = any (v_pairs))
-      order by u.id for key share;
-    for p in select f.* from public.friend_pairs f where f.active and f.id = any (v_pairs) order by f.id for update loop
+  -- 3. 기록. 연결마다 따로 잠그고 잠긴 연결은 기다리지 않는다 (한 연결이 다른 친구의 결과를 버리지 않게).
+  -- 회원 → 연결 순서이며 프로필은 잠그지 않아 잠시 숨기기를 막지 않는다
+  <<record>>
+  for v_pair in select distinct x from unnest(v_pairs) x order by x loop
+    begin
+      select * into p from public.friend_pairs f where f.id = v_pair and f.active;
+      continue record when not found;
+      if (select count(*) from (select 1 from auth.users u where u.id in (p.user_a, p.user_b) order by u.id for key share skip locked) y) < 2 then v_ok := false; continue record; end if;
+      select * into p from public.friend_pairs f where f.id = v_pair for update skip locked;
+      if not found then v_ok := false; continue record; end if;
       v_other := case when p.user_a = p_user then p.user_b else p.user_a end;
-      continue when not public.friend_is_active(v_other) or public.friend_is_paused(v_other) or public.friend_is_paused(p_user);
+      continue record when not p.active or not public.friend_is_active(v_other) or public.friend_is_paused(v_other) or public.friend_is_paused(p_user);
       select coalesce(max(u.compared), 0) into v_used from public.friend_save_usage u where u.pair_id = p.id and u.user_id = p_user and u.week = public.friend_week();
       v_instant := public.friend_instant_allowed(p.id, p_user);
       for i in 1 .. cardinality(v_pairs) loop
@@ -272,7 +299,8 @@ begin
         exit when v_used >= public.friend_limit('save_compare');
         select x.* into r from public.places x where x.id = v_places[i] for key share skip locked;
         continue when not found;
-        insert into public.friend_compared (pair_id, place_id, user_id) values (p.id, r.id, p_user) on conflict do nothing;
+        insert into public.friend_compared (pair_id, place_id, user_id, k, b) values (p.id, r.id, p_user, v_k[i], v_b[i]) on conflict do nothing;
+        continue when not found;   -- 계산하는 동안 이미 비교했다
         v_used := v_used + 1;
         insert into public.friend_save_usage as u (pair_id, user_id, week, compared) values (p.id, p_user, public.friend_week(), 1)
         on conflict (pair_id, user_id, week) do update set compared = u.compared + 1;
@@ -280,22 +308,25 @@ begin
         -- 상한 때문에 열지 않아도 주 1회 비교에서 조용히 따라잡을 수 있게 비교 목록에 넣는다
         select x.* into e from public.places x where x.id = v_others[i] for key share skip locked;
         continue when not found;
-        insert into public.friend_compared (pair_id, place_id, user_id) values (p.id, e.id, v_other) on conflict do nothing;
-        if p.user_a = p_user then v_a := r; v_b := e; else v_a := e; v_b := r; end if;
-        -- 상한은 마지막에 확인한다 (걸린 시간으로 상한 때문인지 알 수 없게)
-        continue when public.friend_was_revealed(p.id, r) or public.friend_was_revealed(p.id, e)
-          or exists (select 1 from public.friend_matches x where x.pair_id = p.id and (x.place_a = v_a.id or x.place_b = v_b.id))
+        insert into public.friend_compared (pair_id, place_id, user_id, k, b) values (p.id, e.id, v_other, v_ek[i], v_eb[i]) on conflict do nothing;
+        if p.user_a = p_user then v_a := r; v_bb := e; else v_a := e; v_bb := r; end if;
+        -- 상한은 마지막에 확인한다 (걸린 시간으로 상한 때문인지 알 수 없게). 계산하는 동안 숨기거나 고친 곳은 열지 않는다
+        continue when v_old[i] or public.friend_was_revealed(p.id, r, v_after[i]) or public.friend_was_revealed(p.id, e, v_after[i])
+          or public.friend_is_hidden(r) or public.friend_is_hidden(e) or not public.friend_is_analyzed(r) or not public.friend_is_analyzed(e)
+          or exists (select 1 from public.friend_matches x where x.pair_id = p.id and (x.place_a = v_a.id or x.place_b = v_bb.id))
           or public.friend_week_room(p.id) <= 0
-          or public.friend_day_used(p_user, r.id) >= public.friend_limit('day_reveal');
+          or public.friend_day_used(p_user, r.id, v_seen) >= public.friend_limit('day_reveal');
         insert into public.friend_matches (pair_id, place_a, place_b, week, source, saver, instant, shared_at)
-        values (p.id, v_a.id, v_b.id, public.friend_week(), 'save', p_user, v_instant, v_shared);
-        perform public.friend_add_reveal(p.id, 'save', v_a, v_b, p_user, v_instant, v_shared);
+        values (p.id, v_a.id, v_bb.id, public.friend_week(), 'save', p_user, v_instant, v_shared);
+        perform public.friend_add_reveal(p.id, 'save', v_a, v_bb, p_user, v_instant, v_shared);
       end loop;
-    end loop;
-  exception when query_canceled or others then
-    if sqlstate not in ('57014', '55P03') then raise warning 'friend_compare_saves: %', sqlstate; end if;
-    return false;
-  end;
+    exception
+      when query_canceled then return false;   -- 여기까지 기록한 연결은 남는다
+      when others then
+        if sqlstate <> '55P03' then raise warning 'friend_compare_saves: %', sqlstate; end if;
+        v_ok := false;
+    end;
+  end loop;
   return v_ok;
 end;
 $$;
@@ -306,33 +337,45 @@ create function public.friend_saved_overlaps(p_post_id uuid) returns jsonb langu
 declare
   v_uid uuid := public.friend_me();
   v jsonb;
+  v_pending boolean;
+  v_all text[];     -- 연결을 잠그기 전에 있던 안내와 그중 지금 보이는 것 ('연결/내 장소')
+  v_seen text[];
 begin
+  with mine as materialized (
+    select m.pair_id, m.place_a, m.place_b, pl.id as place_id
+      from public.friend_matches m
+      join public.friend_pairs p on p.id = m.pair_id and p.active and v_uid in (p.user_a, p.user_b)
+      join public.places pl on pl.id = case when p.user_a = v_uid then m.place_a else m.place_b end and pl.user_id = v_uid
+     where m.source = 'save' and m.saver = v_uid and (pl.post_id = p_post_id or (p_post_id is null and m.noticed_at is null and pl.created_at > public.friend_now() - interval '7 days')))
+  select coalesce(array_agg(mine.pair_id || '/' || mine.place_id), '{}'),
+         coalesce(array_agg(mine.pair_id || '/' || mine.place_id) filter (where exists (
+           select 1 from public.friend_visible_matches(mine.pair_id, array[mine.place_id]) x where x.place_a = mine.place_a and x.place_b = mine.place_b)), '{}')
+    into v_all, v_seen from mine;
+  -- 분석 증거는 응답 뒤에 저장되므로 방금 저장한 게시물이면 앱이 잠시 뒤 다시 부른다
+  v_pending := p_post_id is not null and exists (
+    select 1 from public.places pl where pl.post_id = p_post_id and pl.user_id = v_uid and pl.origin = 'ai'
+       and pl.created_at > public.friend_now() - interval '2 minutes' and public.friend_valid_point(pl.lat, pl.lng) and not public.friend_is_analyzed(pl));
   begin
     perform public.friend_compare_saves(v_uid, false);
   exception when others then
     raise warning 'friend_compare_saves: %', sqlstate;
   end;
-  with mine as materialized (
-    select m.*, f.nickname, pl.id as place_id, pl.place_name, pl.post_id, pl.position
+  -- 새로 열린 곳은 비교에서 확인했다
+  with shown as (
+    select m.pair_id, f.nickname, pl.id as place_id, pl.place_name, pl.post_id, pl.position
       from public.friend_matches m
       join public.friend_pairs p on p.id = m.pair_id and p.active and v_uid in (p.user_a, p.user_b)
       join public.friend_profiles f on f.user_id = case when p.user_a = v_uid then p.user_b else p.user_a end
       join public.places pl on pl.id = case when p.user_a = v_uid then m.place_a else m.place_b end and pl.user_id = v_uid and pl.visited_at is null
      where m.source = 'save' and m.saver = v_uid and (m.instant or m.shared_at <= public.friend_now())
        and not (case when p.user_a = v_uid then p.alert_off_a else p.alert_off_b end)
-       and (pl.post_id = p_post_id or (p_post_id is null and m.noticed_at is null and pl.created_at > public.friend_now() - interval '7 days'))),
-  seen as materialized (
-    select v.* from (select distinct pair_id from mine) x cross join lateral (select x.pair_id, y.place_a, y.place_b from public.friend_visible_matches(x.pair_id) y) v),
-  shown as (select mine.* from mine join seen using (pair_id, place_a, place_b))
+       and (pl.post_id = p_post_id or (p_post_id is null and m.noticed_at is null and pl.created_at > public.friend_now() - interval '7 days'))
+       and (m.pair_id || '/' || pl.id = any (v_seen) or m.pair_id || '/' || pl.id <> all (v_all)))
   select coalesce(jsonb_agg(x.one order by x.post_id, x.nickname, x.pair_id), '[]') into v
     from (select s.pair_id, s.nickname, s.post_id, jsonb_build_object('pair_id', s.pair_id, 'nickname', s.nickname, 'post_id', s.post_id,
                  'places', jsonb_agg(jsonb_build_object('place_id', s.place_id, 'place_name', s.place_name) order by s.position, s.place_id)) as one
             from shown s group by s.pair_id, s.nickname, s.post_id) x;
-  return jsonb_build_object('notices', v,
-    -- 분석 증거는 응답 뒤에 저장되므로 방금 저장한 게시물이면 앱이 잠시 뒤 다시 부른다
-    'pending', p_post_id is not null and exists (
-      select 1 from public.places pl where pl.post_id = p_post_id and pl.user_id = v_uid and pl.origin = 'ai'
-         and pl.created_at > public.friend_now() - interval '2 minutes' and public.friend_valid_point(pl.lat, pl.lng) and not public.friend_is_analyzed(pl)));
+  return jsonb_build_object('notices', v, 'pending', v_pending);
 end;
 $$;
 
@@ -421,7 +464,7 @@ create function public.friend_alert_items(p_user uuid, p_day date) returns table
    where p.active and p_user in (p.user_a, p.user_b)
      and not (case when p.user_a = p_user then p.alert_off_a else p.alert_off_b end)
      and mine.visited_at is null and (mine.ends_on is null or mine.ends_on >= p_day)
-     and exists (select 1 from public.friend_visible_matches(p.id) v where v.place_a = m.place_a and v.place_b = m.place_b)
+     and exists (select 1 from public.friend_visible_matches(p.id, array[m.place_a]) v where v.place_a = m.place_a and v.place_b = m.place_b)
 $$;
 
 -- 앱을 열지 않은 회원의 저장(공유 확장)을 비교할 다음 회원. 없으면 null. 비교(friend_alert_compare)와 다른 트랜잭션으로 부른다.
@@ -485,60 +528,72 @@ declare
   v_count integer;
   v_pairs uuid[];
   v_user uuid;
+  v_total integer := 0;
+  v_todo jsonb := '[]';   -- 계산한 뒤에 한꺼번에 기록한다 (회원 행을 잠근 채 계산하지 않게)
   s record;
 begin
   if v_day is null or v_limit = 0 then return v_out; end if;
+  -- 1. 이번 저녁에 다시 보낼 것
+  for s in
+    select x.* from public.friend_alert_sends x where x.status = 'retry' and x.day = v_day order by x.updated_at, x.id limit v_limit
+  loop
+    select least(count(distinct i.place_id), public.friend_limit('day_reveal')), array_agg(distinct i.pair_id) into v_count, v_pairs from public.friend_alert_items(s.user_id, v_day) i;
+    if v_count = 0 or not public.friend_is_active(s.user_id)
+       or not exists (select 1 from public.friend_push_tokens t where t.token = s.token and t.user_id = s.user_id) then v_count := 0; end if;
+    v_todo := v_todo || jsonb_build_object('send', s.id, 'count', v_count, 'pair', case when cardinality(v_pairs) = 1 then v_pairs[1] end);
+    v_total := v_total + 1;
+  end loop;
+
+  -- 비교할 회원이 남았으면 새로 보내지 않는다 (하루 한 통이라 뒤에 열린 곳이 빠진다). 실패해 다시 시도할 회원도 기다린다.
+  -- 40분이 지나면 남은 회원이 있어도 보낸다
+  if not (public.friend_now() < public.friend_evening_at(v_day) + interval '40 minutes' and exists (
+    select 1 from public.friend_alert_runs r
+     where r.day = v_day and (r.state = 'pending' or (r.state = 'running' and r.started_at > public.friend_now() - interval '10 seconds')
+                              or (r.state in ('running', 'failed') and r.attempts < 2)))) then
+    -- 2. 아직 보내지 않은 회원
+    for v_user in
+      select distinct u.user_id
+        from public.friend_matches m
+        join public.friend_pairs p on p.id = m.pair_id and p.active
+       cross join lateral (values (p.user_a), (p.user_b)) u (user_id)
+       where m.source = 'save' and m.shared_at = public.friend_evening_at(v_day) and m.saver <> u.user_id
+         and not exists (select 1 from public.friend_alerts a where a.user_id = u.user_id and a.day = v_day)
+         and exists (select 1 from public.friend_push_tokens t where t.user_id = u.user_id)
+       order by u.user_id
+    loop
+      exit when v_total >= v_limit;
+      continue when not public.friend_is_active(v_user);
+      select least(count(distinct i.place_id), public.friend_limit('day_reveal')), array_agg(distinct i.pair_id) into v_count, v_pairs from public.friend_alert_items(v_user, v_day) i;
+      continue when v_count = 0;
+      v_todo := v_todo || jsonb_build_object('user', v_user, 'count', v_count, 'pair', case when cardinality(v_pairs) = 1 then v_pairs[1] end);
+      v_total := v_total + (select count(*)::integer from public.friend_push_tokens t where t.user_id = v_user);
+    end loop;
+  end if;
+
+  -- 3. 기록. 상태 확인과 회원·날짜 기본 키가 동시 실행에서 한 번만 가져가게 한다
+  for s in select (x ->> 'send')::uuid as send, (x ->> 'user')::uuid as usr, (x ->> 'count')::integer as n, (x ->> 'pair')::uuid as pair from jsonb_array_elements(v_todo) x loop
+    if s.send is not null then
+      with done as (
+        update public.friend_alert_sends x set status = case when s.n = 0 then 'failed' else 'claimed' end, attempts = x.attempts + (s.n > 0)::integer, updated_at = public.friend_now()
+         where x.id = s.send and x.status = 'retry' returning x.id, x.token)
+      select v_out || coalesce(jsonb_agg(jsonb_build_object('id', done.id, 'token', done.token, 'count', s.n, 'pair_id', s.pair)), '[]') into v_out from done where s.n > 0;
+      continue;
+    end if;
+    continue when not exists (select 1 from auth.users u where u.id = s.usr for key share skip locked);   -- 지우는 중인 회원
+    insert into public.friend_alerts (user_id, day) values (s.usr, v_day) on conflict do nothing;
+    continue when not found;
+    with sent as (
+      insert into public.friend_alert_sends (user_id, day, token, updated_at)
+      select s.usr, v_day, t.token, public.friend_now() from public.friend_push_tokens t where t.user_id = s.usr
+      on conflict do nothing returning id, token)
+    select v_out || coalesce(jsonb_agg(jsonb_build_object('id', sent.id, 'token', sent.token, 'count', s.n, 'pair_id', s.pair)), '[]')
+      into v_out from sent;
+  end loop;
   delete from public.friend_alerts a where a.day < v_day - 7;
   delete from public.friend_alert_runs a where a.day < v_day - 7;
   delete from public.friend_save_usage u where u.week < public.friend_week();
   delete from public.friend_compare_attempts u where u.day < v_day - 1;
   delete from public.friend_push_tokens t where t.updated_at < public.friend_now() - interval '60 days';
-
-  -- 1. 이번 저녁에 다시 보낼 것
-  for s in
-    select x.* from public.friend_alert_sends x where x.status = 'retry' and x.day = v_day order by x.updated_at, x.id limit v_limit for update skip locked
-  loop
-    select least(count(distinct i.place_id), public.friend_limit('day_reveal')), array_agg(distinct i.pair_id) into v_count, v_pairs from public.friend_alert_items(s.user_id, v_day) i;
-    if v_count = 0 or not public.friend_is_active(s.user_id)
-       or not exists (select 1 from public.friend_push_tokens t where t.token = s.token and t.user_id = s.user_id) then
-      update public.friend_alert_sends x set status = 'failed', updated_at = public.friend_now() where x.id = s.id;
-      continue;
-    end if;
-    update public.friend_alert_sends x set status = 'claimed', attempts = x.attempts + 1, updated_at = public.friend_now() where x.id = s.id;
-    v_out := v_out || jsonb_build_object('id', s.id, 'token', s.token, 'count', v_count, 'pair_id', case when cardinality(v_pairs) = 1 then v_pairs[1] end);
-  end loop;
-
-  -- 비교할 회원이 남았으면 새로 보내지 않는다 (하루 한 통이라 뒤에 열린 곳이 빠진다). 40분이 지나면 남은 회원이 있어도 보낸다
-  if public.friend_now() < public.friend_evening_at(v_day) + interval '40 minutes' and exists (
-    select 1 from public.friend_alert_runs r
-     where r.day = v_day and (r.state = 'pending' or (r.state = 'running' and r.started_at > public.friend_now() - interval '10 seconds'))) then
-    return v_out;
-  end if;
-
-  -- 2. 아직 보내지 않은 회원. 회원·날짜 기본 키가 동시 실행에서 한 번만 가져가게 한다
-  for v_user in
-    select distinct u.user_id
-      from public.friend_matches m
-      join public.friend_pairs p on p.id = m.pair_id and p.active
-     cross join lateral (values (p.user_a), (p.user_b)) u (user_id)
-     where m.source = 'save' and m.shared_at = public.friend_evening_at(v_day) and m.saver <> u.user_id
-       and not exists (select 1 from public.friend_alerts a where a.user_id = u.user_id and a.day = v_day)
-       and exists (select 1 from public.friend_push_tokens t where t.user_id = u.user_id)
-     order by u.user_id
-  loop
-    exit when jsonb_array_length(v_out) >= v_limit;
-    continue when not public.friend_is_active(v_user);
-    select least(count(distinct i.place_id), public.friend_limit('day_reveal')), array_agg(distinct i.pair_id) into v_count, v_pairs from public.friend_alert_items(v_user, v_day) i;
-    continue when v_count = 0;
-    insert into public.friend_alerts (user_id, day) values (v_user, v_day) on conflict do nothing;
-    continue when not found;
-    with sent as (
-      insert into public.friend_alert_sends (user_id, day, token, updated_at)
-      select v_user, v_day, t.token, public.friend_now() from public.friend_push_tokens t where t.user_id = v_user
-      on conflict do nothing returning id, token)
-    select v_out || coalesce(jsonb_agg(jsonb_build_object('id', sent.id, 'token', sent.token, 'count', v_count, 'pair_id', case when cardinality(v_pairs) = 1 then v_pairs[1] end)), '[]')
-      into v_out from sent;
-  end loop;
   return v_out;
 end;
 $$;
@@ -575,7 +630,7 @@ declare r record;
 begin
   for r in select p.oid::regprocedure as sig, p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace
             where n.nspname = 'public' and p.proname = any (array['friend_evening_at', 'friend_today', 'friend_next_evening', 'friend_was_revealed', 'friend_instant_allowed',
-              'friend_day_used', 'friend_compare_saves', 'friend_saved_overlaps', 'friend_ack_notices', 'friend_set_alert', 'friend_register_push', 'friend_push_registered',
+              'friend_day_seen', 'friend_day_used', 'friend_compare_saves', 'friend_saved_overlaps', 'friend_ack_notices', 'friend_set_alert', 'friend_register_push', 'friend_push_registered',
               'friend_unregister_push', 'friend_alert_day', 'friend_alert_items', 'friend_alert_prepare', 'friend_alert_compare', 'friend_alert_finish', 'friend_alert_claim',
               'friend_alert_result', 'friend_alert_tickets']) loop
     execute format('revoke all on function %s from public, anon, authenticated, service_role', r.sig);

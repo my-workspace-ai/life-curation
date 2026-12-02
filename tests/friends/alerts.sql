@@ -532,7 +532,77 @@ begin
   perform t.clean();
 end $$;
 
--- 14. 역할로 직접 호출 ---------------------------------------------------------------------
+-- 14. 공개된 뒤의 변경은 벌칙이 아니다, 시도 수, 실패한 회원을 기다리는 발송, 첫 비교 -----------------------------
+do $$
+declare p uuid; x uuid; k text; i integer; u uuid; v jsonb; c jsonb;
+begin
+  foreach k in array array['before_delete', 'before_edit', 'delete', 'hide', 'visit', 'edit', 'pause', 'disconnect'] loop
+    perform t.clean();
+    perform t.old(2, '온량', 37.5); perform t.old(2, '난포', 37.6);
+    p := t.pair(1, 2); x := t.put(1, '온량', 37.5); perform t.notice(1);
+    perform t.at('2026-12-02 19:00');
+    if k like 'before%' then perform t.at('2026-12-02 18:59'); else perform t.evening(); perform t.at('2026-12-10 12:00'); end if;
+    perform t.login(1);
+    case k
+      when 'before_delete', 'delete' then delete from public.posts where user_id = t.uid(1);
+      when 'hide' then perform public.friend_set_place_excluded(x, true);
+      when 'visit' then update public.places set visited_at = now() where id = x;
+      when 'before_edit', 'edit' then perform public.update_place(x, '{"place_name": "새 이름", "lat": 37.5, "lng": 127}', 'https://map.naver.com/x', 'https://map.kakao.com/x');
+      when 'pause' then perform public.friend_set_profile('친구1', true); perform public.friend_set_profile('친구1', false); update public.friend_profiles set hidden_until = null;
+      when 'disconnect' then perform public.friend_disconnect(p); p := t.pair(1, 2);
+    end case;
+    perform t.at(case when k like 'before%' then '2026-12-04 12:00' else '2026-12-28 12:00' end); perform t.put(1, '난포', 37.6);
+    perform t.eq(k || case when k like 'before%' then ': 공개 전이면 다음부터 바로 보이지 않는다' else ': 공개된 뒤면 벌칙이 아니다' end, t.notice(1),
+      case when k like 'before%' then '{}' else array['친구2:난포'] end::text[]);
+  end loop;
+
+  perform t.clean(); perform t.old(2, '온량', 37.5); perform t.old(3, '난포', 37.6); perform t.pair(1, 2); perform t.pair(1, 3);
+  perform t.login(2); perform public.friend_set_profile('친구2', true);
+  x := t.put(1, '아무곳', 37.9); for i in 1..120 loop perform t.notice(1); end loop;
+  perform t.eq('숨긴 친구만 남은 호출은 세지 않는다', (select sum(attempts) from public.friend_compare_attempts) <= 5, true);
+  x := t.put(1, '숨긴곳', 37.95); perform public.friend_set_place_excluded(x, true); for i in 1..120 loop perform t.notice(1); end loop;
+  perform t.eq('숨긴 저장만 남은 호출은 세지 않는다', (select sum(attempts) from public.friend_compare_attempts) <= 10, true);
+  perform t.put(1, '난포', 37.6);
+  perform t.eq('다른 친구와의 비교는 그대로다', t.notice(1), array['친구3:난포']);
+
+  perform t.clean(); perform t.old(2, '온량', 37.5); perform t.old(2, '난포', 37.6); perform t.pair(1, 2); perform t.pair(2, 9); perform t.push(2);
+  perform t.put(1, '온량', 37.5); perform t.put(9, '난포', 37.6);
+  perform t.at('2026-12-02 19:00:10');
+  loop
+    u := public.friend_alert_prepare(); exit when u is null;
+    if u = t.uid(9) then perform public.friend_alert_finish(u, false); else perform public.friend_alert_compare(u); end if;
+  end loop;
+  perform t.eq('다시 시도할 회원이 있으면 기다린다', public.friend_alert_claim(100), '[]'::jsonb);
+  perform t.at('2026-12-02 19:20:10');
+  perform t.eq('다시 시도한 뒤 한 통에 두 곳', t.evening(), array[t.token(2) || '=2']);
+  perform t.clean(); perform t.old(2, '온량', 37.5); perform t.pair(1, 2); perform t.push(2); perform t.put(1, '온량', 37.5); perform t.pair(8, 9); perform t.put(9, '난포', 37.6);
+  perform t.at('2026-12-02 19:00:10');
+  loop u := public.friend_alert_prepare(); exit when u is null; if u = t.uid(9) then perform public.friend_alert_finish(u, false); else perform public.friend_alert_compare(u); end if; end loop;
+  perform t.at('2026-12-02 19:20:10'); u := public.friend_alert_prepare(); perform public.friend_alert_finish(u, false);
+  perform t.eq('두 번 실패한 회원은 기다리지 않는다', jsonb_array_length(public.friend_alert_claim(100)), 1);
+
+  -- 확정은 연결만 한다. 첫 비교는 처음 조회할 때
+  perform t.clean(); perform t.old(1, '온량', 37.5); perform t.old(2, '온량', 37.5);
+  perform t.login(1); perform public.friend_set_profile('친구1', false); v := public.friend_create_invite();
+  perform t.login(2); c := public.friend_accept_invite(v ->> 'code', '친구2');
+  perform t.login(1); p := (public.friend_confirm_invite((v ->> 'id')::uuid, c ->> 'check_code') ->> 'pair_id')::uuid;
+  perform t.eq('확정은 비교하지 않는다', (select count(*) from public.friend_compared) + (select count(*) from public.friend_matches), 0::bigint);
+  perform t.eq('처음 조회할 때 첫 비교를 한다', t.names(2, p), array['온량']);
+  perform t.eq('상대도 같은 곳을 본다', t.names(1, p), array['온량']);
+
+  -- 같은 가게를 다시 저장한 행이 많아도 새 이름이 밀리지 않고, 한 주에 살펴보는 수가 정해져 있다
+  perform t.clean(); perform t.old(1, '온량', 37.5); perform t.old(1, '난포', 37.6); perform t.old(2, '난포', 37.6); p := t.pair(1, 2);
+  delete from public.friend_compared; delete from public.friend_matches; delete from public.friend_reveals;
+  insert into public.friend_compared (pair_id, place_id, user_id) select p, id, user_id from public.places where place_name = '온량';
+  for i in 1..30 loop x := t.old(1, '온량', 37.5 + i * 1e-7); update public.places set created_at = created_at - interval '10 days' where id = x; end loop;
+  update public.friend_pairs set last_batch_week = last_batch_week - 7;
+  perform t.eq('같은 가게를 다시 저장한 행 뒤의 새 이름도 비교한다', t.names(1, p), array['난포']);
+  perform t.eq('같은 가게를 다시 저장한 행은 비교에 넣지 않는다', (select count(*) from public.friend_compared where user_id = t.uid(1)), 2::bigint);
+  perform t.eq('비교 기록에 이름 키가 있다', (select count(*) from public.friend_compared c where c.k in ('온량', '난포') and c.b = c.k), 3::bigint);
+  perform t.clean();
+end $$;
+
+-- 15. 역할로 직접 호출 ---------------------------------------------------------------------
 grant execute on all functions in schema t to anon, authenticated, service_role;
 select t.member(1), t.member(2), t.login(1);
 set role authenticated;

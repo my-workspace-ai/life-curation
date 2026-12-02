@@ -9,12 +9,17 @@ const B = 'user-b';
 /** 서버(토큰 하나, 등록한 기기 키와 회원)와 기기를 흉내 낸다 */
 function world(over: Partial<PushDeps> = {}) {
   const w = {
-    raw: null as string | null, uid: A as string | null | undefined, online: true, allowed: true, remote: false, now: 1_000_000, tokens: 0, registers: 0,
+    raw: null as string | null, uid: A as string | null | undefined, online: true, allowed: true, remote: false, stops: 0, installed: true, saveFails: false, now: 1_000_000, tokens: 0, registers: 0,
     row: null as { user: string; key: string } | null, loseRegister: false, keys: 0,
   };
   const deps: PushDeps = {
     load: async () => w.raw,
-    save: async (raw) => { w.raw = raw; },
+    save: async (raw) => {
+      if (w.saveFails) throw new Error('keychain');
+      w.raw = raw;
+    },
+    installed: async () => w.installed,
+    markInstalled: async () => { w.installed = true; },
     newKey: () => (w.keys += 1).toString(16).padStart(64, '0'),
     userId: async () => w.uid,
     allowed: async () => w.allowed,
@@ -24,7 +29,7 @@ function world(over: Partial<PushDeps> = {}) {
       w.remote = true;
       return 'ExponentPushToken[device]';
     },
-    stopRemote: async () => { w.remote = false; },
+    stopRemote: async () => { w.stops += 1; w.remote = false; },
     register: async (_t, key) => {
       w.registers += 1;
       if (!w.online || !w.uid) return { ok: false };
@@ -205,6 +210,75 @@ test('서버에서 사라진 등록은 화면을 열 때 알아차린다', async
   assert.equal(await push.isOn(), false);
   w.online = false;
   assert.equal(await push.verify(), false);
+});
+
+const tick = (ms = 20) => new Promise((done) => setTimeout(done, ms));
+
+test('토큰 응답이 없어도 로그아웃이 기다리지 않고 기기 알림을 먼저 끈다', async () => {
+  let resume: (() => void) | null = null;
+  const { w, push } = world({
+    tokenTimeoutMs: 60,
+    getToken: () => new Promise((done) => { resume = () => { w.remote = true; done('t'); }; }),
+  });
+  w.raw = JSON.stringify({ key: 'a'.repeat(64), owner: A, confirmed: true, at: 1, on: [A], stale: [] });
+  w.row = { user: A, key: 'a'.repeat(64) };
+  w.remote = true;
+  w.now += PUSH_REFRESH_MS;
+  const keep = push.housekeep().catch(() => undefined);
+  await tick(5);
+  const out = push.beforeSignOut();
+  await tick(5);
+  assert.deepEqual([w.remote, w.stops > 0], [false, true]);
+  w.uid = null;
+  await keep;
+  await out;
+  assert.deepEqual([w.row, w.remote], [null, false]);
+  // 늦게 온 토큰이 기기 알림을 다시 켜도 끈다
+  resume!();
+  await tick();
+  assert.equal(w.remote, false);
+});
+
+test('토큰 응답이 없으면 시간이 지나 실패로 끝나고 다음 요청을 처리한다', async () => {
+  const { w, push } = world({ tokenTimeoutMs: 20, getToken: () => new Promise(() => undefined) });
+  await assert.rejects(push.turnOn());
+  assert.equal(await push.verify(), false);
+  await push.turnOff();
+  assert.equal(w.remote, false);
+});
+
+test('로그아웃 도중 받은 토큰으로 등록하지 않는다', async () => {
+  let out: Promise<unknown> | null = null;
+  const { w, push } = world({ getToken: async () => { w.remote = true; out = push.beforeSignOut(); return 't'; } });
+  assert.equal(await push.turnOn(), false);
+  await out;
+  assert.deepEqual([w.registers, w.row, w.remote], [0, null, false]);
+});
+
+test('키체인에 저장하지 못해도 기기 알림을 끄고 서버에서 해제한다', async () => {
+  for (const act of ['beforeSignOut', 'turnOff'] as const) {
+    for (const online of [true, false]) {
+      const { w, push } = world();
+      await push.turnOn();
+      w.saveFails = true;
+      w.online = online;
+      await assert.rejects(push[act]());
+      assert.deepEqual([w.remote, w.row?.user], [false, online ? undefined : A]);
+    }
+  }
+});
+
+test('다시 설치한 앱은 키체인에 남은 켜짐 기록으로 등록하지 않고 앞 등록을 해제한다', async () => {
+  const { w, push, restart, state } = world();
+  await push.turnOn();
+  w.installed = false;
+  const again = restart();
+  assert.equal(await again.isOn(), false);
+  w.now += PUSH_REFRESH_MS;
+  await again.housekeep();
+  assert.deepEqual([w.tokens, w.row, state().on], [1, null, []]);
+  assert.equal(await again.turnOn(), true);
+  assert.equal(await restart().isOn(), true);
 });
 
 test('끄기는 회원 단위다', async () => {

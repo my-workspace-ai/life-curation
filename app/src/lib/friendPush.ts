@@ -8,6 +8,7 @@ import { useEffect } from 'react';
 import { AppState, Platform } from 'react-native';
 import { uuid } from 'expo';
 import Constants from 'expo-constants';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Notifications from 'expo-notifications';
 import * as SecureStore from 'expo-secure-store';
 
@@ -18,6 +19,7 @@ import { enableShareNotifications, readNotificationPermission } from './notifica
 import { supabase } from './supabase';
 
 const STATE_KEY = 'lc.friendPush';
+const INSTALL_KEY = 'lc.friendPush.installed';
 const KEYCHAIN: SecureStore.SecureStoreOptions = { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY };
 
 const enabled = () => Platform.OS === 'ios' && supabase !== null;
@@ -48,6 +50,8 @@ const push = createFriendPush({
     await stopAuto().catch(() => undefined);
     await Notifications.unregisterForNotificationsAsync();
   },
+  installed: async () => (await AsyncStorage.getItem(INSTALL_KEY)) !== null,
+  markInstalled: () => AsyncStorage.setItem(INSTALL_KEY, '1'),
   register: friendsApi.registerPush,
   registered: friendsApi.pushRegistered,
   release: friendsApi.unregisterPush,

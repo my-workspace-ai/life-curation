@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { EXPO_RECEIPTS_ENDPOINT, EXPO_SEND_ENDPOINT, handleFriendAlerts, MAX_PREPARE, MAX_SEND_REQUESTS, pushMessage } from "../../friend-alerts/handler.ts";
+import { EXPO_PROJECT, EXPO_RECEIPTS_ENDPOINT, EXPO_SEND_ENDPOINT, foreignTokens, handleFriendAlerts, MAX_PREPARE, MAX_SEND_REQUESTS, pushMessage } from "../../friend-alerts/handler.ts";
 import type { FriendAlertDeps } from "../../friend-alerts/handler.ts";
 
 const SECRET = "s".repeat(40);
@@ -117,6 +117,32 @@ test("다른 프로젝트의 토큰이 섞여 거절되면 나눠 보내 나머�
   const byId = Object.fromEntries(s.results().map((r: any) => [r.id, r.status]));
   // 같은 묶음에서 다른 메시지가 통과했으므로 잘못된 토큰으로 판정해 지운다
   assert.deepEqual(byId, { i0: "sent", i1: "sent", i2: "sent", i3: "gone", i4: "sent" });
+});
+
+test("거절 응답의 프로젝트별 토큰으로 한 번에 나누고 다른 프로젝트의 토큰을 지운다", async () => {
+  const bad = (m: any) => Number(/device(\d+)x/.exec(m.to)![1]) % 3 === 0;
+  const s = setup({
+    friend_alert_claim: once(items(100)),
+    send: (body: any[]) => body.some(bad)
+      ? new Response(JSON.stringify({ errors: [{ code: "PUSH_TOO_MANY_EXPERIENCE_IDS", details: {
+          [EXPO_PROJECT]: body.filter((m) => !bad(m)).map((m) => m.to), "@other/a": body.filter(bad).slice(0, 5).map((m) => m.to), "@other/b": body.filter(bad).slice(5).map((m) => m.to),
+        } }] }), { status: 400 })
+      : new Response(JSON.stringify({ data: body.map((_, i) => ({ status: "ok", id: `t${i}` })) })),
+  });
+  await s.run();
+  assert.equal(s.calls.filter((c) => c.url === EXPO_SEND_ENDPOINT).length, 2);
+  const status = s.results().map((r: any) => r.status);
+  assert.deepEqual([status.filter((x) => x === "gone").length, status.filter((x) => x === "sent").length, status.length], [34, 66, 100]);
+});
+
+test("프로젝트별 토큰을 확인할 수 없으면 지우지 않고 나눠 보낸다", () => {
+  const err = (details: unknown, code = "PUSH_TOO_MANY_EXPERIENCE_IDS") => ({ errors: [{ code, details }] });
+  assert.deepEqual([...foreignTokens(err({ [EXPO_PROJECT]: ["a", "b"], "@x/y": ["c", "a"] }), EXPO_PROJECT)], ["c"]);
+  assert.deepEqual([...foreignTokens(err({ [EXPO_PROJECT]: "a", "@x/y": "c" }), EXPO_PROJECT)], ["c"]);
+  for (const body of [null, "x", [], {}, { errors: {} }, { errors: [null] }, err(null), err(["a"]), err({ "@x/y": ["a"] }), err({ [EXPO_PROJECT]: [1], "@x/y": ["a"] }),
+    err({ [EXPO_PROJECT]: [], "@x/y": ["a"] }), err({ [EXPO_PROJECT]: ["a"], "@x/y": { c: 1 } }), err({ [EXPO_PROJECT]: ["a"], "@x/y": ["c"] }, "OTHER")]) {
+    assert.equal(foreignTokens(body, EXPO_PROJECT).size, 0);
+  }
 });
 
 test("인증 거절과 티켓 수가 다른 응답은 다시 보내지 않는다", async () => {

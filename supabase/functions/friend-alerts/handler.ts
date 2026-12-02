@@ -7,6 +7,8 @@ import { normalizeSupabaseUrl } from "../_shared/supabase.ts";
 export const EXPO_SEND_ENDPOINT = "https://exp.host/--/api/v2/push/send";
 export const EXPO_RECEIPTS_ENDPOINT = "https://exp.host/--/api/v2/push/getReceipts";
 export const MIN_SECRET_LENGTH = 32;
+/** 이 앱의 Expo 프로젝트 (app/app.json의 owner와 slug). 다른 프로젝트의 토큰을 구분한다 */
+export const EXPO_PROJECT = "@seonghun127s-team/life-curation";
 /** Expo 한 요청 상한 */
 export const BATCH_SIZE = 100;
 /** 한 번 실행에서 비교하는 회원 수와 보내는 묶음 수. 나머지는 20분 뒤 실행이 맡는다 */
@@ -98,6 +100,27 @@ function errorStatus(v: unknown): Status {
   return code === "MessageRateExceeded" ? "retry" : "failed";
 }
 
+/**
+ * PUSH_TOO_MANY_EXPERIENCE_IDS의 프로젝트별 토큰에서 다른 프로젝트의 토큰. 문서는 details가 프로젝트 이름과 토큰의 대응이라고만 적어
+ * 값이 배열이나 문자열이 아니거나 우리 프로젝트가 없으면 빈 집합 (나눠 보내는 방법으로 돌아간다)
+ */
+export function foreignTokens(body: unknown, project: string): Set<string> {
+  const none = new Set<string>();
+  const errors = isObject(body) && Array.isArray(body.errors) ? body.errors : [];
+  const found = errors.find((e) => isObject(e) && e.code === "PUSH_TOO_MANY_EXPERIENCE_IDS");
+  if (!isObject(found) || !isObject(found.details)) return none;
+  const own = new Set<string>();
+  const foreign = new Set<string>();
+  for (const [name, raw] of Object.entries(found.details)) {
+    const tokens: unknown[] = Array.isArray(raw) ? raw : [raw];
+    if (tokens.some((t) => typeof t !== "string")) return none;
+    for (const t of tokens as string[]) (name === project ? own : foreign).add(t);
+  }
+  if (own.size === 0) return none;
+  for (const t of own) foreign.delete(t);
+  return foreign;
+}
+
 export async function handleFriendAlerts(req: Request, deps: FriendAlertDeps): Promise<Response> {
   const log = deps.log ?? ((line: string) => console.log(line));
   const nowMs = deps.nowMs ?? (() => Date.now());
@@ -176,6 +199,18 @@ export async function handleFriendAlerts(req: Request, deps: FriendAlertDeps): P
       log(`[friend-alerts] send status=${res.status} size=${items.length}`);
       // 인증 거절은 나눠도 같다
       if (res.status === 401 || res.status === 403) return all("failed");
+      let body: unknown = null;
+      try {
+        body = await res.json();
+      } catch {
+        // 아래의 나눠 보내기로 처리한다
+      }
+      const foreign = foreignTokens(body, EXPO_PROJECT);
+      const keep = items.filter((c) => !foreign.has(c.token));
+      if (keep.length > 0 && keep.length < items.length) {
+        await report(items.filter((c) => foreign.has(c.token)).map((c) => ({ id: c.id, status: "gone" as const })));
+        return send(keep);
+      }
       // 같은 형식의 다른 메시지가 통과했으면 이 토큰이 잘못된 것이라 지운다
       if (items.length === 1) return all(accepted ? "gone" : "failed");
       const half = Math.ceil(items.length / 2);

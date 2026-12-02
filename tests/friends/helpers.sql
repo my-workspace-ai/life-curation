@@ -37,6 +37,8 @@ begin
   c := public.friend_accept_invite(i ->> 'code', '친구' || b);
   perform t.login(a);
   r := public.friend_confirm_invite((i ->> 'id')::uuid, c ->> 'check_code');
+  -- 앱은 연결한 뒤 바로 겹친 곳을 불러 첫 비교를 실행한다
+  perform public.friend_overlaps((r ->> 'pair_id')::uuid);
   return (r ->> 'pair_id')::uuid;
 end $$;
 -- 다음 주 공개를 흉내 낸다
@@ -67,3 +69,10 @@ begin
 end $$;
 create function t.reset() returns void language plpgsql as $$
 begin delete from auth.users; delete from public.analyze_cache; delete from public.friend_place_evidence; end $$;
+-- 비교 기록을 직접 넣는 시험에서 이름 키를 채운다
+create function t.fill_keys() returns trigger language plpgsql as $$
+begin
+  select public.friend_name_key(pl.place_name), public.friend_name_key(public.friend_base_name(pl.place_name)) into new.k, new.b from public.places pl where pl.id = new.place_id;
+  return new;
+end $$;
+create trigger fill_keys before insert on public.friend_compared for each row when (new.k is null) execute function t.fill_keys();

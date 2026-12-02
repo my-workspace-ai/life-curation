@@ -28,6 +28,8 @@ export const EMPTY_PUSH_STATE: PushState = { key: null, owner: null, confirmed: 
 /** 확인한 등록을 새로 고치는 간격과 확인하지 못한 등록을 다시 시도하는 간격 */
 export const PUSH_REFRESH_MS = 24 * 3_600_000;
 export const PUSH_RETRY_MS = 10 * 60_000;
+/** 토큰 요청의 제한 시간. 넘으면 줄을 비우고 다음 시도에 맡긴다 */
+export const TOKEN_TIMEOUT_MS = 10_000;
 /** 요청 제한 시간(10초)이 지나도 서버가 처리할 수 있는 여유 */
 export const IN_FLIGHT_MS = 60_000;
 const KEY_RE = /^[0-9a-f]{64}$/;
@@ -89,6 +91,11 @@ export interface PushDeps {
   getToken: () => Promise<string>;
   /** 이 기기의 원격 알림 등록과 Expo 자동 등록을 끈다. 오프라인에서도 동작한다 */
   stopRemote: () => Promise<void>;
+  /** 이 설치에서 이미 실행했는지. 앱을 지우면 사라지는 저장소에 둔다 (키체인은 다시 설치해도 남는다) */
+  installed: () => Promise<boolean>;
+  markInstalled: () => Promise<void>;
+  /** 테스트에서 줄인다 */
+  tokenTimeoutMs?: number;
   register: (token: string, deviceKey: string) => Promise<Answer<boolean>>;
   registered: (deviceKey: string) => Promise<Answer<boolean>>;
   /** 세션이 없어도 기기 키만으로 해제한다 */
@@ -104,7 +111,27 @@ export function createFriendPush(deps: PushDeps) {
     chain = next.catch(() => undefined);
     return next;
   };
-  const load = async () => parsePushState(await deps.load());
+  /** 로그아웃을 시작할 때마다 는다. 진행 중이던 등록은 토큰을 받아도 이어서 하지 않는다 */
+  let signOuts = 0;
+  let ready: Promise<void> | null = null;
+  /** 다시 설치한 앱은 키체인에 남은 켜짐 기록으로 등록하지 않는다. 앞 설치의 등록은 해제한다 */
+  const checkInstall = async () => {
+    if (await deps.installed()) return;
+    const s = parsePushState(await deps.load());
+    if (s.owner || s.on.length > 0) await deps.save(JSON.stringify({ ...retire(s, deps.now()), on: [] }));
+    await deps.markInstalled();
+  };
+  const load = async () => {
+    ready ??= checkInstall();
+    try {
+      await ready;
+    } catch (e) {
+      ready = null;
+      throw e;
+    }
+    return parsePushState(await deps.load());
+  };
+  const stop = () => deps.stopRemote().catch(() => undefined);
   const save = async (s: PushState): Promise<PushState> => {
     await deps.save(JSON.stringify(s));
     return s;
@@ -129,12 +156,53 @@ export function createFriendPush(deps: PushDeps) {
 
   /** 저장한 뒤 기기의 원격 알림을 끄고 서버에서 해제한다. 오프라인이면 다음 연결 때 다시 시도한다 */
   const drop = async (s: PushState): Promise<PushState> => {
-    const out = await save(retire(s, deps.now()));
-    await deps.stopRemote().catch(() => undefined);
+    const out = retire(s, deps.now());
+    try {
+      await save(out);
+    } catch (e) {
+      // 다시 시도할 기록을 남기지 못하면 지금 한 번 해제한다
+      if (s.owner && s.key) await deps.release(s.key).catch(() => undefined);
+      throw e;
+    } finally {
+      await stop();
+    }
     return (await flush(out)).s;
   };
 
+  /** 응답이 없는 토큰 요청이 뒤의 해제를 막지 않게 한다. 늦게 온 응답이 기기 알림을 다시 켰으면 끈다 */
+  const getToken = async (): Promise<string> => {
+    const token = deps.getToken();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let late = false;
+    void token
+      .then(() =>
+        late
+          ? inOrder(async () => {
+              const uid = await deps.userId();
+              if (uid === undefined) return;
+              const s = await load();
+              if (!s.owner || s.owner !== uid) await stop();
+            })
+          : undefined,
+      )
+      .catch(() => undefined);
+    try {
+      return await Promise.race([
+        token,
+        new Promise<never>((_, fail) => {
+          timer = setTimeout(() => {
+            late = true;
+            fail(new Error('token timeout'));
+          }, deps.tokenTimeoutMs ?? TOKEN_TIMEOUT_MS);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
   const register = async (): Promise<boolean> => {
+    const begun = signOuts;
     const uid = await deps.userId();
     let s = await load();
     if (!uid || !s.on.includes(uid) || !(await deps.allowed())) return false;
@@ -144,13 +212,13 @@ export function createFriendPush(deps: PushDeps) {
     if (flushed.blocked) return false;
     const deviceKey = s.key ?? deps.newKey();
     s = await save({ ...s, key: deviceKey, owner: uid, confirmed: s.owner === uid && s.confirmed, at: deps.now() });
-    const token = await deps.getToken();
-    if ((await deps.userId()) !== uid) {
+    const token = await getToken();
+    if (begun !== signOuts || (await deps.userId()) !== uid) {
       await drop(s);
       return false;
     }
     const r = await deps.register(token, deviceKey);
-    if ((await deps.userId()) !== uid) {
+    if (begun !== signOuts || (await deps.userId()) !== uid) {
       await drop({ ...s, confirmed: false });
       return false;
     }
@@ -200,16 +268,31 @@ export function createFriendPush(deps: PushDeps) {
       }),
     turnOff: () =>
       inOrder(async () => {
-        const uid = await deps.userId();
-        const s = await load();
-        await drop({ ...s, on: s.on.filter((x) => x !== uid) });
+        try {
+          const uid = await deps.userId();
+          const s = await load();
+          await drop({ ...s, on: s.on.filter((x) => x !== uid) });
+        } finally {
+          await stop();
+        }
       }),
-    /** 로그아웃하기 직전. 다시 로그인하면 이어서 쓰도록 직접 켠 기록은 남긴다 */
-    beforeSignOut: () =>
-      inOrder(async () => {
-        const s = await load();
-        if (s.owner) await drop(s);
-      }),
+    /** 로그아웃하기 직전. 기기 알림은 앞의 요청을 기다리지 않고 바로 끈다. 다시 로그인하면 이어서 쓰도록 직접 켠 기록은 남긴다 */
+    beforeSignOut: async () => {
+      signOuts += 1;
+      const stopped = stop();
+      await Promise.all([
+        stopped,
+        inOrder(async () => {
+          try {
+            const s = await load();
+            if (s.owner) await drop(s);
+          } finally {
+            // 앞의 등록이 그사이 다시 켰을 수 있다
+            await stop();
+          }
+        }),
+      ]);
+    },
     /** 앱 시작·복귀·로그인 때 남은 해제와 필요한 등록만 한다 */
     housekeep: () =>
       inOrder(async () => {

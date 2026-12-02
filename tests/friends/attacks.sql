@@ -458,17 +458,17 @@ begin
 end $$;
 -- 친구 한 명의 계산이 실패해도 목록을 연다 (앞으로 생길 다른 원인까지 포함)
 do $$
-declare p uuid; v_def text := pg_get_functiondef('public.friend_visible_matches(uuid)'::regprocedure);
+declare p uuid; v_def text := pg_get_functiondef('public.friend_visible_matches(uuid, uuid[])'::regprocedure);
 begin
   perform t.save(1, '어니언', 37.5, 127); perform t.save(2, '어니언', 37.5, 127); perform t.save(3, '어니언', 37.5, 127);
   p := t.connect(1, 2); perform t.connect(1, 3);
-  alter function public.friend_visible_matches(uuid) rename to friend_visible_matches_real;
-  execute format('create function public.friend_visible_matches(p_pair uuid) returns table (place_a uuid, place_b uuid, week date) language plpgsql set search_path = '''' as $f$ begin
+  alter function public.friend_visible_matches(uuid, uuid[]) rename to friend_visible_matches_real;
+  execute format('create function public.friend_visible_matches(p_pair uuid, p_only uuid[] default null) returns table (place_a uuid, place_b uuid, week date) language plpgsql set search_path = '''' as $f$ begin
     if p_pair = %L then raise exception using errcode = ''22003''; end if; return query select * from public.friend_visible_matches_real(p_pair); end $f$', p);
   perform t.login(1);
   perform t.eq('한 친구의 계산 실패가 다른 친구로 번지지 않는다', (select jsonb_agg(e -> 'overlap_count' order by (e -> 'overlap_count')) from jsonb_array_elements(public.friend_state() -> 'friends') e), '[0, 1]'::jsonb);
-  drop function public.friend_visible_matches(uuid);
-  alter function public.friend_visible_matches_real(uuid) rename to friend_visible_matches;
+  drop function public.friend_visible_matches(uuid, uuid[]);
+  alter function public.friend_visible_matches_real(uuid, uuid[]) rename to friend_visible_matches;
   perform t.reset();
 end $$;
 
