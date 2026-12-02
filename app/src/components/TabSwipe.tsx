@@ -1,5 +1,5 @@
-import { createContext, use, useCallback, useMemo, useRef, type ReactNode } from 'react';
-import { Keyboard, PanResponder, StyleSheet, useWindowDimensions } from 'react-native';
+import { createContext, use, useCallback, useMemo, useRef, type ReactNode, type RefObject } from 'react';
+import { Keyboard, PanResponder, StyleSheet, useWindowDimensions, type GestureResponderEvent } from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
 import Animated, {
   cancelAnimation,
@@ -11,7 +11,7 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 
-import { enterShift, shiftFor, swipeDecision, swipeTarget, tabIndexOf, TAB_ORDER, type TabName } from '@/lib/tabSwipe';
+import { cancelsPress, enterShift, releaseVelocity, shiftFor, swipeDecision, swipeTarget, tabIndexOf, TAB_ORDER, type TabName } from '@/lib/tabSwipe';
 import { duration, motion } from '@/theme/tokens';
 
 /** 밀어서 옮겨 간 탭이 들어올 자리. 받은 탭이 초점을 받을 때 한 번 쓴다 */
@@ -30,10 +30,19 @@ export function useTabSwipeBlock() {
   return useMemo(() => ({ onTouchStart: block }), [block]);
 }
 
+const PressCanceledContext = createContext<RefObject<boolean> | null>(null);
+
+/** 탭 밀기가 아닌 옆 움직임으로 이번 손가락의 누름이 취소됐는지 (PressableScale 이 onPress 직전에 읽는다) */
+export function usePressCanceled() {
+  return use(PressCanceledContext);
+}
+
 /**
  * 탭의 첫 화면을 감싸 옆으로 밀면 이웃 탭으로 옮긴다. 탭 바는 네이티브 그대로다.
  * 탭 안 Stack 의 screenLayout 으로 넣어 화면 파일은 바꾸지 않는다. 판단은 lib/tabSwipe.ts.
  * - 세로 스크롤이 먼저 시작됐으면 ScrollView 가 양보하지 않고, 밀기가 시작되면 안쪽 스크롤과 누름이 취소된다
+ * - 탭 밀기가 아닌데 옆으로 움직이면 누름만 취소한다. responder 는 잡지 않는다.
+ *   iOS Fabric 은 조상이 responder 면 onShouldBlockNativeResponder 와 관계없이 안쪽 ScrollView 를 멈춘다
  * - '동작 줄이기'면 따라 움직이지 않고 새 탭이 옅게 나타난다
  */
 export function TabSwipe({ tab, children }: { tab: TabName; children: ReactNode }) {
@@ -47,8 +56,17 @@ export function TabSwipe({ tab, children }: { tab: TabName; children: ReactNode 
   const blocked = useRef(false);
   const rejected = useRef(false);
   const startedAt = useRef(0);
+  const pressCanceled = useRef(false);
+  // PanResponder 는 잡는 순간 dx 를 0으로 되돌린다. 그때까지 움직인 거리를 더해 손가락을 댄 곳부터 잰다
+  const claimedDx = useRef(0);
+  const movedAt = useRef(0);
   const latest = useRef({ width, reduced });
   latest.current = { width, reduced };
+
+  // 손을 뗀 이벤트의 onPress 가 불린 뒤에 푼다. 화면 낭독기의 누름은 손가락 없이 온다
+  const endTouch = useCallback((e: GestureResponderEvent) => {
+    if (e.nativeEvent.touches.length === 0) setTimeout(() => (pressCanceled.current = false), 0);
+  }, []);
 
   const block = useCallback(() => {
     blocked.current = true;
@@ -93,27 +111,37 @@ export function TabSwipe({ tab, children }: { tab: TabName; children: ReactNode 
       router.navigate(target.href);
     };
     return PanResponder.create({
-      onMoveShouldSetPanResponder: (_e, g) => {
-        if (rejected.current || !focused.current) return false;
-        const d = swipeDecision({
+      onMoveShouldSetPanResponder: (e, g) => {
+        if (!focused.current) return false;
+        const touches = g.numberActiveTouches;
+        const d = rejected.current ? 'reject' : swipeDecision({
           dx: g.dx,
           dy: g.dy,
           startX: g.x0 || g.moveX - g.dx,
           width: latest.current.width,
           elapsedMs: Date.now() - startedAt.current,
-          touches: g.numberActiveTouches,
+          touches,
           blocked: blocked.current,
         });
         rejected.current = d === 'reject';
+        if (rejected.current) {
+          if (cancelsPress({ dx: g.dx, dy: g.dy, touches })) pressCanceled.current = true;
+          return false;
+        }
+        claimedDx.current = g.dx;
+        movedAt.current = e.nativeEvent.timestamp;
         return d === 'claim';
       },
       onPanResponderGrant: () => cancelAnimation(x),
-      onPanResponderMove: (_e, g) => {
-        x.value = shiftFor({ index, dx: g.dx, width: latest.current.width, reduceMotion: latest.current.reduced });
+      onPanResponderMove: (e, g) => {
+        movedAt.current = e.nativeEvent.timestamp;
+        x.value = shiftFor({ index, dx: claimedDx.current + g.dx, width: latest.current.width, reduceMotion: latest.current.reduced });
       },
       // 다른 요소(스크롤)가 넘겨받으려 해도 손을 뗄 때까지 유지한다
       onPanResponderTerminationRequest: () => false,
-      onPanResponderRelease: (_e, g) => release(g.dx, g.vx),
+      onPanResponderRelease: (e, g) => {
+        release(claimedDx.current + g.dx, releaseVelocity(g.vx, e.nativeEvent.timestamp - movedAt.current));
+      },
       onPanResponderTerminate: settle,
     });
   }, [index, settle, x]);
@@ -128,11 +156,14 @@ export function TabSwipe({ tab, children }: { tab: TabName; children: ReactNode 
         onTouchStartCapture={() => {
           startedAt.current = Date.now();
           rejected.current = false;
+          pressCanceled.current = false;
           blocked.current = Keyboard.isVisible();
         }}
+        onTouchEndCapture={endTouch}
+        onTouchCancelCapture={endTouch}
         style={[styles.flex, style]}
       >
-        {children}
+        <PressCanceledContext value={pressCanceled}>{children}</PressCanceledContext>
       </Animated.View>
     </SwipeBlockContext>
   );

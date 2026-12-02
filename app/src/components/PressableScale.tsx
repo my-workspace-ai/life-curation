@@ -9,6 +9,7 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 
+import { usePressCanceled } from '@/components/TabSwipe';
 import { haptic, type HapticIntent } from '@/lib/haptics';
 import { defaultHaptic, pressedTarget, type PressFeedback } from '@/lib/motionPolicy';
 import { duration, press } from '@/theme/tokens';
@@ -78,8 +79,10 @@ export function PressableScale({
     setPressed(false);
     onPressOut?.(e);
   };
+  const canceled = usePressCanceled();
   const handlePress = onPress
     ? (e: GestureResponderEvent) => {
+        if (canceled?.current) return;
         if (intent) haptic(intent);
         onPress(e);
       }

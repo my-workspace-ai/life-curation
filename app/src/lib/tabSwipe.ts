@@ -44,13 +44,26 @@ export function swipeDecision(m: SwipeMove): SwipeDecision {
   return ax > ay * tabSwipe.axisRatio ? 'claim' : 'reject';
 }
 
+/**
+ * 탭 밀기가 아니라고 판단한 손가락이 옆으로 움직였으면 누름만 취소한다 (탭은 옮기지 않는다).
+ * 세로로 움직인 손가락은 스크롤이 스스로 누름을 취소한다.
+ */
+export function cancelsPress({ dx, dy, touches }: Pick<SwipeMove, 'dx' | 'dy' | 'touches'>): boolean {
+  return touches === 1 && Math.abs(dx) >= tabSwipe.slop && Math.abs(dx) > Math.abs(dy);
+}
+
+/** 손을 뗄 때의 속도. 마지막으로 움직인 뒤 멈춰 있었으면 0 (PanResponder 는 마지막 속도를 남겨 둔다) */
+export function releaseVelocity(vx: number, sinceMoveMs: number): number {
+  return sinceMoveMs > tabSwipe.restMs ? 0 : vx;
+}
+
 /** 그 방향의 이웃 탭. 왼쪽으로 밀면(dx < 0) 오른쪽 탭. 없으면 null */
 function neighbor(index: number, dx: number): number | null {
   const next = index + (dx < 0 ? 1 : -1);
   return next >= 0 && next < TAB_ORDER.length ? next : null;
 }
 
-/** 손을 뗄 때 옮길 탭. null 이면 제자리로 */
+/** 손을 뗄 때 옮길 탭. null 이면 제자리로. dx 는 손가락을 댄 곳부터 잰다 */
 export function swipeTarget({ index, dx, vx, width }: { index: number; dx: number; vx: number; width: number }): number | null {
   const distance = Math.abs(dx);
   // 민 방향으로의 속도 (되돌리면 음수)
@@ -61,7 +74,7 @@ export function swipeTarget({ index, dx, vx, width }: { index: number; dx: numbe
   return far || fast ? neighbor(index, dx) : null;
 }
 
-/** 손가락을 따라 화면이 움직인 거리 */
+/** 손가락을 따라 화면이 움직인 거리. dx 는 손가락을 댄 곳부터 잰다 */
 export function shiftFor({ index, dx, width, reduceMotion }: { index: number; dx: number; width: number; reduceMotion: boolean }): number {
   if (reduceMotion) return 0;
   const moved = Math.max(0, Math.abs(dx) - tabSwipe.slop);

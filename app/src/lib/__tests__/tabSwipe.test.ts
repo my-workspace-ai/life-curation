@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { enterShift, shiftFor, swipeDecision, swipeTarget, tabIndexOf, TAB_ORDER, type SwipeMove } from '../tabSwipe.ts';
+import { cancelsPress, enterShift, releaseVelocity, shiftFor, swipeDecision, swipeTarget, tabIndexOf, TAB_ORDER, type SwipeMove } from '../tabSwipe.ts';
 import { tabSwipe } from '../../theme/tokens.ts';
 
 const W = 390;
@@ -52,6 +52,22 @@ test('swipeTarget: 짧고 느리면 제자리, 짧아도 빠르면 이동', () =
 
 test('swipeTarget: 되돌리며 놓으면 취소', () => {
   assert.equal(swipeTarget({ index: 1, dx: -200, vx: tabSwipe.velocity, width: W }), null);
+});
+
+test('releaseVelocity: 멈췄다 떼면 0, 움직이다 바로 떼면 그대로', () => {
+  assert.equal(releaseVelocity(-0.6, tabSwipe.restMs + 1), 0);
+  assert.equal(releaseVelocity(-0.6, 16), -0.6);
+  const far = { index: 1, dx: -80, width: W };
+  assert.equal(swipeTarget({ ...far, vx: releaseVelocity(-0.6, 300) }), null);
+  assert.equal(swipeTarget({ ...far, vx: releaseVelocity(-0.6, 16) }), 2);
+});
+
+test('cancelsPress: 한 손가락으로 옆으로 더 움직였을 때만 누름을 취소한다', () => {
+  assert.equal(cancelsPress({ dx: -40, dy: 2, touches: 1 }), true);
+  assert.equal(cancelsPress({ dx: 40, dy: 30, touches: 1 }), true);
+  assert.equal(cancelsPress({ dx: tabSwipe.slop - 1, dy: 0, touches: 1 }), false);
+  assert.equal(cancelsPress({ dx: 30, dy: 60, touches: 1 }), false);
+  assert.equal(cancelsPress({ dx: -40, dy: 2, touches: 2 }), false);
 });
 
 test('swipeTarget: 첫·마지막 탭 바깥으로는 가지 않는다', () => {
