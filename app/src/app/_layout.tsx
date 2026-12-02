@@ -4,6 +4,7 @@ import { router, Stack, ThemeProvider, usePathname, useRootNavigationState } fro
 import { StatusBar } from 'expo-status-bar';
 import * as SystemUI from 'expo-system-ui';
 
+import { useCourseWatchHousekeeping } from '@/lib/courseWatch';
 import { useNotificationRouting } from '@/lib/notifications';
 import { shouldShowOnboarding } from '@/lib/onboarding';
 import { readOnboardingState } from '@/lib/onboardingStorage';
@@ -26,6 +27,8 @@ export default function RootLayout() {
   useFirstLaunchOnboarding(ready);
   // 공유 완료 알림을 누르면 게시물(또는 다시 시도할 분석 화면)로 간다
   useNotificationRouting(ready && Boolean(useRootNavigationState()?.key));
+  // 코스 도착 감시: 앱 시작·앞으로 올 때 12시간이 지났으면 끝낸다
+  useCourseWatchHousekeeping();
 
   // 루트 뷰 배경도 모드에 맞춰 화면 전환·키보드 뒤로 흰 배경이 비치지 않게 한다
   useEffect(() => {
@@ -41,6 +44,9 @@ export default function RootLayout() {
         <Stack.Screen name="(tabs)" options={{ headerShown: false, title: '홈' }} />
         <Stack.Screen name="handle-share" options={{ title: '분석 결과' }} />
         <Stack.Screen name="post/[id]" options={{ title: '게시물' }} />
+        <Stack.Screen name="course/new" options={{ title: '코스 만들기' }} />
+        <Stack.Screen name="course/[id]" options={{ title: '코스' }} />
+        <Stack.Screen name="course/explore" options={{ title: '다른 사람 코스' }} />
         <Stack.Screen name="admin" options={{ title: '관리자' }} />
         <Stack.Screen
           name="onboarding"

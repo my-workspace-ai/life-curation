@@ -10,6 +10,14 @@ import type { KakaoCategoryCode, NearbySuggestion, SearchResult } from "../_shar
 import { NEARBY_SAVED_RADIUS_M, boundingBox, haversineMeters, mergeSuggestions, pickNearbySaved, toPlaceRow } from "../_shared/nearby.ts";
 import type { NearbyCenter, NearbySaved, PlaceRow } from "../_shared/nearby.ts";
 import { buildMapLinks } from "../_shared/maps.ts";
+import {
+  COURSE_CANDIDATES_MAX, SLOT_FILL_CODES, TRANSPORTS, TRANSPORT_RULES,
+  arrangeSaved, centroid, fillAnchor, legDistances, neighbors, normalizeSlots, pickFill,
+} from "../_shared/course.ts";
+import type { CourseCandidate, CourseSlot, LatLng, Transport } from "../_shared/course.ts";
+import { applyTaste, normalizeTaste, withoutAvoided } from "../_shared/courseTaste.ts";
+import { tasteEventRow } from "../_shared/events.ts";
+import type { TasteLimits } from "../_shared/courseTaste.ts";
 import type { MapLinks } from "../_shared/maps.ts";
 import { RPC_TIMEOUT_MS, SAVE_LIMITS } from "../_shared/posts.ts";
 import { authHeaders, normalizeSupabaseUrl } from "../_shared/supabase.ts";
@@ -50,6 +58,14 @@ export const DEFAULT_SEARCH_LIMITS: SearchLimits = { perHour: 60, perDay: 300 };
 /** 카운터 키 접두사 (analyze의 ip:·global: 과 겹치지 않게) */
 export const SEARCH_QUOTA_PREFIX = "places-search:user:";
 
+/**
+ * course 전용 사용자 한도 (search·nearby 버킷과 함께 센다). course 1회는 카카오를 최대 5번 부르므로
+ * search와 같은 시간 60회를 그대로 주면 카카오 호출이 시간 300번까지 늘 수 있다. 코스는 하루에 몇 번 짜는 기능이라
+ * 시간 10회·하루 30회로 낮춘다 (사용자당 카카오 최대 하루 150번). 근거: docs/product/course-and-review.md 4-3.
+ */
+export const DEFAULT_COURSE_LIMITS: SearchLimits = { perHour: 10, perDay: 30 };
+export const COURSE_QUOTA_PREFIX = "places-course:user:";
+
 export const QUERY_MAX = 100;
 const LOG_TEXT_MAX = 300;
 
@@ -60,9 +76,15 @@ export interface PlacesDeps {
   supabaseAnonKey?: string | undefined;
   /** KAKAO_REST_API_KEY. 없으면 search는 CONFIG_MISSING, nearby는 suggestions 빈 배열 */
   kakaoRestApiKey?: string | undefined;
+  /** ANTHROPIC_API_KEY. 없으면 course의 취향 문장을 쓰지 않는다 (taste.reason = "off") */
+  anthropicApiKey?: string | undefined;
+  /** 취향 문장 한도 (기본 사용자당 하루 10회 + 전체 하루 100회). store가 없으면 취향 문장을 쓰지 않는다 */
+  tasteLimits?: TasteLimits;
   /** 검색 호출 한도 저장소 (_shared/store.ts). 없으면 한도 없음 */
   store?: AnalyzeStore | null;
   searchLimits?: SearchLimits;
+  /** course 전용 한도 (기본 시간 10회·하루 30회). search 버킷도 함께 1 쓴다 */
+  courseLimits?: SearchLimits;
   now?: () => Date;
   log?: (line: string) => void;
 }
@@ -111,8 +133,37 @@ export interface NearbyBody {
   suggestions: NearbySuggestion[];
 }
 
+/** 계약 CourseStop (코스 미리보기 한 칸) */
+export interface CourseStop {
+  slot: CourseSlot;
+  source: "saved" | "suggested";
+  place_id: string | null;
+  place_name: string;
+  address: string | null;
+  category: string | null;
+  lat: number;
+  lng: number;
+  naver_map_url: string;
+  kakao_map_url: string;
+  /** 바로 앞 칸에서 직선 거리 (m). 첫 칸은 null */
+  leg_distance_m: number | null;
+}
+
+/** 취향 문장 적용 결과. applied=false면 reason: none(문장 없음)·off(키 없음)·limit(한도)·failed(호출 실패) */
+export interface CourseTaste {
+  applied: boolean;
+  reason: "none" | "off" | "limit" | "failed" | null;
+  summary: string | null;
+}
+
+export interface CourseBody {
+  ok: true;
+  course: { transport: Transport; stops: CourseStop[]; missing: CourseSlot[]; total_distance_m: number; taste: CourseTaste };
+}
+
 type Body =
   | { ok: true; results: SearchResult[] }
+  | CourseBody
   | { ok: true; place: SavedPlace }
   | NearbyBody
   | { ok: false; error: { code: PlacesErrorCode; message: string } };
@@ -322,6 +373,8 @@ async function callPlaceRpc(ctx: SupabaseCtx, fn: "add_place" | "update_place", 
 
 export interface SearchQuotaItem {
   kind: "hour" | "day";
+  /** 어느 한도인지 (안내 문구용). 기본 search */
+  scope?: "search" | "course";
   key: string;
   limit: number;
   ttlSeconds: number;
@@ -329,25 +382,33 @@ export interface SearchQuotaItem {
 }
 
 /** 사용자 검색 카운터 (KST 고정 창, 하루 → 시간 순). 한도 0 이하는 뺀다 */
-export function searchQuotaPlan(userId: string, limits: SearchLimits, now: Date): SearchQuotaItem[] {
+export function searchQuotaPlan(userId: string, limits: SearchLimits, now: Date, prefix = SEARCH_QUOTA_PREFIX, scope: "search" | "course" = "search"): SearchQuotaItem[] {
   const w = kstWindows(now);
-  const subject = `${SEARCH_QUOTA_PREFIX}${userId}`;
+  const subject = `${prefix}${userId}`;
   const plan: SearchQuotaItem[] = [
-    { kind: "day", key: `${subject}:d:${w.dayId}`, limit: limits.perDay, ttlSeconds: 2 * 86400, retryAfterSeconds: w.untilNextDay },
-    { kind: "hour", key: `${subject}:h:${w.hourId}`, limit: limits.perHour, ttlSeconds: 2 * 3600, retryAfterSeconds: w.untilNextHour },
+    { kind: "day", scope, key: `${subject}:d:${w.dayId}`, limit: limits.perDay, ttlSeconds: 2 * 86400, retryAfterSeconds: w.untilNextDay },
+    { kind: "hour", scope, key: `${subject}:h:${w.hourId}`, limit: limits.perHour, ttlSeconds: 2 * 3600, retryAfterSeconds: w.untilNextHour },
   ];
   return plan.filter((p) => p.limit > 0);
 }
 
-export function searchLimitMessage(kind: "hour" | "day", retryAfterSeconds: number): string {
+/** course 카운터: course 전용(하루 → 시간) 다음에 search 공통 버킷(하루 → 시간). 한 번에 모두 쓰거나 하나도 안 쓴다 */
+export function courseQuotaPlan(userId: string, courseLimits: SearchLimits, searchLimits: SearchLimits, now: Date): SearchQuotaItem[] {
+  return [
+    ...searchQuotaPlan(userId, courseLimits, now, COURSE_QUOTA_PREFIX, "course"),
+    ...searchQuotaPlan(userId, searchLimits, now),
+  ];
+}
+
+export function searchLimitMessage(kind: "hour" | "day", retryAfterSeconds: number, scope: "search" | "course" = "search"): string {
+  const what = scope === "course" ? "코스 짜기" : "검색";
   return kind === "hour"
-    ? `검색이 너무 많아요. ${Math.max(1, Math.ceil(retryAfterSeconds / 60))}분 뒤에 다시 시도해 주세요`
-    : "오늘 검색 한도를 다 썼어요. 내일 다시 시도해 주세요";
+    ? `${what}가 너무 많아요. ${Math.max(1, Math.ceil(retryAfterSeconds / 60))}분 뒤에 다시 시도해 주세요`
+    : `오늘 ${what} 한도를 다 썼어요. 내일 다시 시도해 주세요`;
 }
 
 /** 한도 1 사용. 저장소 오류면 허용(fail-open, 로그만) — analyze와 같은 정책 */
-async function consumeSearchQuota(store: AnalyzeStore, userId: string, limits: SearchLimits, now: Date, log: (l: string) => void): Promise<void> {
-  const plan = searchQuotaPlan(userId, limits, now);
+async function consumeSearchQuota(store: AnalyzeStore, plan: SearchQuotaItem[], log: (l: string) => void): Promise<void> {
   if (plan.length === 0) return;
   let hit: number;
   try {
@@ -358,8 +419,8 @@ async function consumeSearchQuota(store: AnalyzeStore, userId: string, limits: S
   }
   const item = hit > 0 ? plan[hit - 1] : undefined;
   if (!item) return;
-  log(`[places] quota=exceeded limit=${item.kind}`);
-  throw new PlacesFailure("RATE_LIMITED", searchLimitMessage(item.kind, item.retryAfterSeconds), undefined, {
+  log(`[places] quota=exceeded scope=${item.scope ?? "search"} limit=${item.kind}`);
+  throw new PlacesFailure("RATE_LIMITED", searchLimitMessage(item.kind, item.retryAfterSeconds, item.scope), undefined, {
     "Retry-After": String(item.retryAfterSeconds),
   });
 }
@@ -368,7 +429,15 @@ async function consumeSearchQuota(store: AnalyzeStore, userId: string, limits: S
 async function consumeUserQuota(deps: PlacesDeps, userId: string, log: (l: string) => void): Promise<void> {
   if (!deps.store) return;
   const now = (deps.now ?? (() => new Date()))();
-  await consumeSearchQuota(deps.store, userId, deps.searchLimits ?? DEFAULT_SEARCH_LIMITS, now, log);
+  await consumeSearchQuota(deps.store, searchQuotaPlan(userId, deps.searchLimits ?? DEFAULT_SEARCH_LIMITS, now), log);
+}
+
+/** course 한도: course 전용 + search 공통 버킷을 함께 1씩 쓴다 */
+async function consumeCourseQuota(deps: PlacesDeps, userId: string, log: (l: string) => void): Promise<void> {
+  if (!deps.store) return;
+  const now = (deps.now ?? (() => new Date()))();
+  const plan = courseQuotaPlan(userId, deps.courseLimits ?? DEFAULT_COURSE_LIMITS, deps.searchLimits ?? DEFAULT_SEARCH_LIMITS, now);
+  await consumeSearchQuota(deps.store, plan, log);
 }
 
 // ---------------------------------------------------------------- 핸들러
@@ -376,7 +445,7 @@ async function consumeUserQuota(deps: PlacesDeps, userId: string, log: (l: strin
 export async function handlePlaces(req: Request, deps: PlacesDeps): Promise<Response> {
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS_HEADERS });
   const log = deps.log ?? ((line: string) => console.log(line));
-  const secrets = [deps.supabaseAnonKey, deps.kakaoRestApiKey];
+  const secrets = [deps.supabaseAnonKey, deps.kakaoRestApiKey, deps.anthropicApiKey];
   try {
     return await runPlaces(req, deps, log, secrets);
   } catch (e) {
@@ -451,8 +520,10 @@ async function runPlaces(req: Request, deps: PlacesDeps, log: (l: string) => voi
     }
     case "nearby":
       return await nearby(body, deps, log, userId, ctx);
+    case "course":
+      return await course(body, deps, log, userId, ctx);
     default:
-      throw new PlacesFailure("BAD_REQUEST", "action은 search·add·update·nearby 중 하나여야 합니다");
+      throw new PlacesFailure("BAD_REQUEST", "action은 search·add·update·nearby·course 중 하나여야 합니다");
   }
 }
 
@@ -588,4 +659,149 @@ async function nearby(body: Record<string, unknown>, deps: PlacesDeps, log: (l: 
       (failDetail ? ` detail=${JSON.stringify(truncate(redact(failDetail, [apiKey, ctx.token, ctx.anonKey]), LOG_TEXT_MAX))}` : ""),
   );
   return json({ ok: true, center: { place_name: center.place_name, lat: center.lat, lng: center.lng }, saved, suggestions }, 200);
+}
+
+// ---------------------------------------------------------------- course
+
+/** course 요청 본문 검증 → 후보 id·칸·이동수단 */
+export function parseCourseRequest(body: Record<string, unknown>): { placeIds: string[]; slots: CourseSlot[]; transport: Transport; taste: string | null } {
+  const ids = body.placeIds;
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > COURSE_CANDIDATES_MAX || !ids.every(isUuid)) {
+    throw new PlacesFailure("BAD_REQUEST", `placeIds는 1~${COURSE_CANDIDATES_MAX}개의 uuid 배열이어야 합니다`);
+  }
+  const rawSlots = body.slots;
+  const slots = Array.isArray(rawSlots) ? normalizeSlots(rawSlots) : [];
+  if (!Array.isArray(rawSlots) || slots.length === 0 || slots.length !== rawSlots.length) {
+    throw new PlacesFailure("BAD_REQUEST", "slots는 lunch·sight·cafe·dinner 중 1~4개(중복 없이)여야 합니다");
+  }
+  const transport = body.transport;
+  if (typeof transport !== "string" || !(TRANSPORTS as readonly string[]).includes(transport)) {
+    throw new PlacesFailure("BAD_REQUEST", "transport는 walk·transit·car 중 하나여야 합니다");
+  }
+  const taste = normalizeTaste(body.taste);
+  if (!taste.ok) throw new PlacesFailure("BAD_REQUEST", taste.message);
+  return { placeIds: [...new Set(ids as string[])], slots, transport: transport as Transport, taste: taste.taste };
+}
+
+type FillOutcome = { ok: true; results: SearchResult[] } | { ok: false; detail: string };
+
+/** 빈 칸 하나의 카카오 후보: 코드 순서대로 시도해 결과가 있는 첫 코드 (실패는 detail만 남기고 다음 코드) */
+async function fillCandidates(slot: CourseSlot, anchor: LatLng, radiusM: number, apiKey: string, fetch: FetchLike): Promise<FillOutcome> {
+  const details: string[] = [];
+  for (const code of SLOT_FILL_CODES[slot]) {
+    try {
+      const docs = await searchCategory(code, anchor, { apiKey, fetch, timeoutMs: KAKAO_SEARCH_TIMEOUT_MS }, radiusM);
+      const results = docs.map(toSearchResult).filter((r): r is SearchResult => r !== null);
+      if (results.length > 0) return { ok: true, results };
+    } catch (e) {
+      const detail = e instanceof KakaoError ? `${e.message}${e.detail ? `: ${e.detail}` : ""}` : safeDetail(e, [apiKey]);
+      details.push(redact(`${code} ${detail}`, [apiKey]));
+    }
+  }
+  return details.length > 0 ? { ok: false, detail: details.join(" / ") } : { ok: true, results: [] };
+}
+
+async function course(body: Record<string, unknown>, deps: PlacesDeps, log: (l: string) => void, userId: string, ctx: SupabaseCtx): Promise<Response> {
+  const req = parseCourseRequest(body);
+  await consumeCourseQuota(deps, userId, log);
+  const rule = TRANSPORT_RULES[req.transport];
+
+  // 1. 후보 (본인 장소만, RLS + user_id 조건). 남의 id·없는 id는 조용히 빠진다
+  const raw = await restSelect(ctx, "course candidates", new URLSearchParams({
+    select: PLACE_ROW_COLUMNS,
+    id: `in.(${req.placeIds.join(",")})`,
+    user_id: `eq.${userId}`,
+    limit: String(COURSE_CANDIDATES_MAX),
+  }));
+  const candidates: CourseCandidate[] = rows(raw)
+    .filter((r): r is PlaceRow & { lat: number; lng: number } => r.lat !== null && r.lng !== null)
+    .map((r) => ({ id: r.id, place_name: r.place_name, address: r.address, category: r.category, lat: r.lat, lng: r.lng }));
+  if (candidates.length === 0) {
+    throw new PlacesFailure("BAD_REQUEST", "지도 위치가 있는 저장 장소가 없어 코스를 짤 수 없어요 (좌표 없음)");
+  }
+
+  // 2. 취향 문장 (있을 때만 Claude Haiku. 실패·한도면 취향 없이)
+  let pool = candidates;
+  let preferred: ReadonlySet<string> = new Set();
+  const taste: CourseTaste = { applied: false, reason: "none", summary: null };
+  if (req.taste) {
+    const now = (deps.now ?? (() => new Date()))();
+    const startedMs = Date.now();
+    const t = await applyTaste(userId, req.taste, candidates, {
+      apiKey: deps.anthropicApiKey, fetch: deps.fetch, store: deps.store, limits: deps.tasteLimits, now,
+    });
+    // Claude 토큰을 관리자 비용 화면(analyze_events)에 남긴다. 기록 실패는 로그만 (코스 응답은 막지 않는다)
+    const usage = t.usage;
+    if (usage && deps.store?.insertEvent) {
+      try {
+        await deps.store.insertEvent(tasteEventRow(userId, usage, Date.now() - startedMs));
+      } catch (e) {
+        log(`[places] taste_event=error detail=${JSON.stringify(safeDetail(e))}`);
+      }
+    }
+    if (t.applied) {
+      pool = withoutAvoided(candidates, t.result.avoid);
+      preferred = t.result.preferred;
+      taste.applied = true;
+      taste.reason = null;
+      taste.summary = t.result.summary;
+      log(`[places] taste=applied preferred=${t.result.preferred.size} avoid=${t.result.avoid.size} in_tokens=${t.usage.inputTokens} out_tokens=${t.usage.outputTokens}`);
+    } else {
+      taste.reason = t.reason;
+      log(`[places] taste=${t.reason}` + (t.detail ? ` detail=${JSON.stringify(truncate(redact(t.detail, [deps.anthropicApiKey]), LOG_TEXT_MAX))}` : ""));
+    }
+  }
+
+  // 3. 저장 장소 배치
+  const arranged = arrangeSaved(pool, req.slots, rule.legMaxM, preferred);
+  type Draft = Omit<CourseStop, "leg_distance_m" | "naver_map_url" | "kakao_map_url">;
+  const drafts: Array<Draft | null> = arranged.map((c, i) =>
+    c ? { slot: req.slots[i], source: "saved", place_id: c.id, place_name: c.place_name, address: c.address, category: c.category, lat: c.lat, lng: c.lng } : null
+  );
+
+  // 4. 빈 칸 채우기: 카카오 후보는 저장 장소 배치 기준점으로 병렬 조회, 고르기는 앞에서부터 (앞서 채운 곳을 이웃·제외에 반영)
+  const apiKey = deps.kakaoRestApiKey;
+  const fallback = centroid(candidates);
+  const emptyIdx = drafts.map((d, i) => (d ? -1 : i)).filter((i) => i >= 0);
+  const fetched = new Map<number, FillOutcome>();
+  if (apiKey && emptyIdx.length > 0) {
+    const outcomes = await Promise.all(emptyIdx.map((i) => {
+      const anchor = fillAnchor(drafts, i, fallback) as LatLng;
+      return fillCandidates(req.slots[i], anchor, rule.fillRadiusM, apiKey, deps.fetch);
+    }));
+    emptyIdx.forEach((i, k) => fetched.set(i, outcomes[k]));
+  }
+  const excludeNames = candidates.map((c) => c.place_name);
+  const failDetails: string[] = [];
+  for (const i of emptyIdx) {
+    const outcome = fetched.get(i);
+    if (!outcome) continue;
+    if (!outcome.ok) {
+      failDetails.push(outcome.detail);
+      continue;
+    }
+    const { prev, next } = neighbors(drafts, i);
+    const anchor = fillAnchor(drafts, i, fallback) as LatLng;
+    const taken = drafts.filter((d): d is Draft => d !== null).map((d) => d.place_name);
+    const r = pickFill(outcome.results, prev, next, anchor, [...excludeNames, ...taken]);
+    if (r) drafts[i] = { slot: req.slots[i], source: "suggested", place_id: null, place_name: r.place_name, address: r.address, category: r.category, lat: r.lat, lng: r.lng };
+  }
+
+  // 5. 거리·지도 링크
+  const filled = drafts.filter((d): d is Draft => d !== null);
+  const missing = req.slots.filter((_, i) => drafts[i] === null);
+  const { legs, total } = legDistances(filled);
+  const stops: CourseStop[] = filled.map((d, i) => ({
+    ...d,
+    ...placeMapLinks({ place_name: d.place_name, address: d.address, category: d.category, recommended_menu: [], mood: null, lat: d.lat, lng: d.lng }),
+    leg_distance_m: legs[i],
+  }));
+  const kakaoState = !apiKey ? "off" : failDetails.length === 0 ? "ok" : "partial";
+  log(
+    `[places] course candidates=${candidates.length} slots=${req.slots.join(",")} transport=${req.transport} ` +
+      `saved=${stops.filter((s) => s.source === "saved").length} suggested=${stops.filter((s) => s.source === "suggested").length} ` +
+      `missing=${missing.length} total_m=${total} kakao=${kakaoState}` +
+      (failDetails.length ? ` detail=${JSON.stringify(truncate(redact(failDetails.join(" / "), [apiKey, ctx.token, ctx.anonKey]), LOG_TEXT_MAX))}` : ""),
+  );
+  return json({ ok: true, course: { transport: req.transport, stops, missing, total_distance_m: total, taste } }, 200);
 }

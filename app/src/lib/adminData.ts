@@ -184,3 +184,49 @@ export function adminErrorMessage(e: { code?: string; message?: string } | null 
   if (e.code === 'PGRST202' || e.code === '42883') return '관리자 기능이 아직 서버에 배포되지 않았어요 (마이그레이션 필요).';
   return e.message ?? '알 수 없는 오류';
 }
+
+// ---- 공개 코스 신고 (admin_list_course_reports, 마이그레이션 20261202170000_course_moderation.sql) ----
+
+export const REPORT_REASON_LABEL: Record<string, string> = {
+  spam: '광고·도배',
+  inappropriate: '부적절한 내용',
+  privacy: '개인정보 노출',
+  other: '기타',
+};
+
+export interface CourseReport {
+  courseId: string;
+  title: string;
+  region: string | null;
+  nickname: string;
+  isPublic: boolean;
+  hiddenAt: string | null;
+  /** 지금까지 받은 신고 수 */
+  reportCount: number;
+  /** 관리자가 마지막으로 처리한 뒤 들어온 신고 수 (3이면 자동 숨김) */
+  openReportCount: number;
+  reasons: string[];
+  lastReportedAt: string | null;
+}
+
+export function toCourseReports(data: unknown): CourseReport[] {
+  return rows(data)
+    .filter((r) => typeof r.course_id === 'string')
+    .map((r) => ({
+      courseId: r.course_id as string,
+      title: str(r.title) ?? '(제목 없음)',
+      region: str(r.region),
+      nickname: str(r.nickname) ?? '익명',
+      isPublic: r.is_public === true,
+      hiddenAt: str(r.hidden_at),
+      reportCount: num(r.report_count),
+      openReportCount: num(r.open_report_count),
+      reasons: Array.isArray(r.reasons) ? r.reasons.filter((x): x is string => typeof x === 'string') : [],
+      lastReportedAt: str(r.last_reported_at),
+    }));
+}
+
+/** 신고 사유 목록 → "광고·도배, 기타" */
+export function formatReportReasons(reasons: readonly string[]): string {
+  return reasons.map((r) => REPORT_REASON_LABEL[r] ?? r).join(', ');
+}

@@ -11,14 +11,24 @@ Life Curation(이하 "앱")은 영상 게시물에서 장소를 정리해 저장
 | 카카오 계정 | 회원 식별자, 닉네임(필수), 프로필 사진·이메일(선택 동의 시) | 카카오로 로그인할 때 |
 | 분석 요청 | 공유한 게시물 링크, 게시물 캡션, 썸네일 이미지 | 영상을 공유해 분석할 때 |
 | 저장한 장소 | 장소 이름·주소·카테고리·메뉴·좌표, 직접 추가하거나 고친 내용 | 로그인한 상태로 분석하거나 장소를 편집할 때 |
+| 코스와 후기 | 코스 이름·동네·날짜·인원·이동수단, 코스에 넣은 장소, 장소별 별점과 후기 글 | 코스를 저장하거나 후기를 쓸 때 |
 | 이용 기록 | 요청 시각, 플랫폼, 처리 결과, 찾은 장소 수 | 분석을 요청할 때 |
 | 접속 정보 | IP 주소의 해시값(원래 IP는 저장하지 않음) | 분석을 요청할 때 (과도한 호출 제한용) |
 
-앱은 연락처, 위치(GPS), 사진첩, 광고 식별자를 수집하지 않습니다.
+앱은 연락처, 사진첩, 광고 식별자를 수집하지 않습니다.
+
+위치(GPS)는 서버로 보내거나 저장하지 않습니다. 코스 화면에서 "오늘 이 코스로 가요"를 누르고 위치 권한을 허용한 경우에만, 기기 안에서 코스 장소 근처(반경 150m)에 도착해 머무는지 확인해 "이용하셨나요?" 알림을 보내는 데 씁니다. 코스를 끝내거나 다녀왔다고 표시하거나 시작하고 12시간이 지나면 확인을 멈춥니다. 위치 권한은 기기 설정에서 언제든 끌 수 있고, 꺼도 코스와 후기는 그대로 쓸 수 있습니다.
 
 ## 2. 이용 목적
 
 - 게시물 캡션에서 장소를 찾아 보여 주고, 로그인한 사용자의 "내 장소"에 저장합니다.
+- 저장한 장소로 하루 코스를 짜고, 코스와 후기를 보관합니다.
+- 코스를 시작한 날, 코스 장소에 도착하면 후기를 남기라는 알림을 보냅니다 (위치 판단은 기기 안에서만 합니다).
+- 사용자가 공개를 고른 코스는 다른 로그인 사용자에게 보여 줍니다. 이때 보이는 항목은 회원마다 정해지는 익명 닉네임, 코스 이름·동네·이동수단·총 거리·공개한 시각, 코스에 넣은 장소마다 이름·주소·좌표(지도 위치)·카테고리·지도 링크·별점입니다. 카카오 닉네임·프로필·코스 날짜·인원은 보이지 않습니다. 후기 글은 작성자가 장소마다 공개를 고른 경우에만 보이고, 글을 고치면 공개가 꺼집니다.
+- 직접 추가한 장소(집·회사 등)도 코스에 넣어 공개하면 주소와 좌표가 함께 보입니다. 앱은 공개하기 전에 이를 알립니다.
+- 코스를 처음 공개할 때 공개 코스 이용 규칙 동의 시각을 기록합니다.
+- 공개 코스 신고를 받으면 신고 사유와 신고한 회원을 기록하고, 신고가 쌓인 코스를 숨깁니다. 관리자가 신고 받은 코스를 확인해 숨기거나 다시 보이게 합니다.
+- 사용자가 "이 작성자 숨기기"를 고르면 숨긴 작성자를 기록해 그 사용자에게 그 작성자의 공개 코스를 보여 주지 않습니다.
 - 장소 검색과 좌표 보강으로 지도 링크를 만듭니다.
 - 같은 게시물을 다시 분석할 때 저장된 결과를 돌려주고, 과도한 호출을 제한합니다.
 - 서비스 장애를 확인하고 이용 현황을 집계합니다.
@@ -30,15 +40,15 @@ Life Curation(이하 "앱")은 영상 게시물에서 장소를 정리해 저장
 | 서비스 | 보내는 정보 | 목적 |
 |---|---|---|
 | Supabase (서울 리전) | 1항의 모든 정보 | 데이터 저장, 로그인, 서버 실행 |
-| Kakao | 로그인 정보, 장소 검색어 | 카카오 로그인, 장소 검색·좌표 보강 |
-| Anthropic (Claude) | 게시물 캡션 | 캡션에서 장소 추출 |
+| Kakao | 로그인 정보, 장소 검색어, 저장한 장소의 좌표 | 카카오 로그인, 장소 검색·좌표 보강, 코스 빈 칸에 넣을 근처 가게 검색 |
+| Anthropic (Claude) | 게시물 캡션, 코스 취향 문장과 후보 장소 이름·카테고리 | 캡션에서 장소 추출, 취향에 맞는 코스 장소 고르기 |
 | Google (YouTube Data API) | YouTube 영상 ID | 영상 제목·설명 조회 |
 | TikTok (oEmbed) | TikTok 게시물 링크 | 게시물 설명 조회 |
 | HikerAPI | Instagram 게시물 코드 | 게시물 캡션·위치 태그 조회 |
 
 ## 4. 보관 기간
 
-- 저장한 게시물과 장소: 사용자가 지우거나 계정을 삭제할 때까지
+- 저장한 게시물과 장소, 코스와 후기: 사용자가 지우거나 계정을 삭제할 때까지
 - 분석 결과 캐시: 30일이 지나면 순차 삭제
 - 호출 제한 기록: 2일이 지나면 순차 삭제
 - 이용 기록: 180일이 지나면 순차 삭제
@@ -46,6 +56,8 @@ Life Curation(이하 "앱")은 영상 게시물에서 장소를 정리해 저장
 ## 5. 삭제 방법
 
 - 앱의 "내 장소"에서 게시물이나 장소를 지우면 바로 삭제됩니다. 게시물을 지우면 그 게시물의 장소와 썸네일도 함께 지웁니다.
+- 앱의 "코스"에서 코스를 지우면 그 코스의 후기도 함께 지웁니다. 공개한 코스는 공개를 해제하면 바로 다른 사용자에게 보이지 않습니다.
+- 다만 공개 중에 다른 회원(프리미엄)이 "내 코스로 가져오기"로 만든 사본은 그 회원의 코스이므로, 공개를 해제하거나 원래 코스를 지워도 남습니다. 사본에는 코스 이름·동네와 장소 이름·주소·좌표·지도 링크가 들어가고, 작성자 정보와 후기는 들어가지 않습니다.
 - 계정과 모든 데이터 삭제를 원하면 아래 이메일로 요청해 주세요. 확인 후 30일 안에 지웁니다.
 
 ## 6. 문의
@@ -58,4 +70,4 @@ Life Curation(이하 "앱")은 영상 게시물에서 장소를 정리해 저장
 
 ## Summary (English)
 
-Life Curation collects your Kakao account identifier and nickname (optional: profile image, email), the post links and captions you share, the places you save or edit, request logs, and a hashed IP address for rate limiting. It does not collect contacts, GPS location, photos, or advertising identifiers. Data is processed by Supabase (Seoul), Kakao, Anthropic, Google (YouTube Data API), TikTok oEmbed, and HikerAPI only as needed for each feature. Saved posts are kept until you delete them or your account; analysis cache is kept 30 days, and request logs are deleted progressively after 180 days. You can delete posts and places in the app, or request full account deletion at seonghun127@gmail.com.
+Life Curation collects your Kakao account identifier and nickname (optional: profile image, email), the post links and captions you share, the places you save or edit, the courses and reviews you save, request logs, and a hashed IP address for rate limiting. It does not collect contacts, photos, or advertising identifiers. GPS location is never sent to or stored on our servers: only when you start a course and allow location access, the app checks on your device whether you stay near a course place (150 m radius) to send a review reminder, and it stops when you end the course, mark it done, or after 12 hours. Data is processed by Supabase (Seoul), Kakao, Anthropic (captions, and course taste text with candidate place names), Google (YouTube Data API), TikTok oEmbed, and HikerAPI only as needed for each feature. Courses you choose to publish are shown to other signed-in users with an anonymous nickname, including each place's name, address, coordinates, category, and rating, plus the course title, area, transport, total distance, and publish time (no Kakao name, photo, date, or party size); review text is shown only if you choose, and editing it turns that off. Copies another member saved from your public course remain after you unpublish or delete it. We record when you accept the public course rules, reports you file, and authors you hide. Saved posts, courses, and reviews are kept until you delete them or your account; analysis cache is kept 30 days, and request logs are deleted progressively after 180 days. You can delete posts and places in the app, or request full account deletion at seonghun127@gmail.com.

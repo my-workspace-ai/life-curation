@@ -158,3 +158,32 @@ test('역할 변경 오류 문구', () => {
   assert.match(roleChangeErrorMessage({ code: '42501' }), /SQL Editor/);
   assert.equal(roleChangeErrorMessage({ message: 'boom' }), 'boom');
 });
+
+// ---- 공개 코스 신고 (admin_list_course_reports)
+import { formatReportReasons, toCourseReports } from '../adminData.ts';
+
+test('toCourseReports: 행 → 신고 목록 (bigint 문자열·누락 값 처리)', () => {
+  const rows = toCourseReports([
+    {
+      course_id: 'c1', title: '성수 코스', region: '서울 성동구', nickname: '조용한 여행자 #0001', is_public: true,
+      hidden_at: '2026-12-02T01:00:00Z', moderated_at: null, report_count: '3', open_report_count: 3,
+      reasons: ['spam', 'privacy'], last_reported_at: '2026-12-02T01:00:00Z',
+    },
+    { course_id: 'c2', title: null, report_count: 1, reasons: null },
+    { title: 'id 없음' },
+  ]);
+  assert.equal(rows.length, 2);
+  assert.deepEqual(rows[0], {
+    courseId: 'c1', title: '성수 코스', region: '서울 성동구', nickname: '조용한 여행자 #0001', isPublic: true,
+    hiddenAt: '2026-12-02T01:00:00Z', reportCount: 3, openReportCount: 3, reasons: ['spam', 'privacy'], lastReportedAt: '2026-12-02T01:00:00Z',
+  });
+  assert.equal(rows[1].title, '(제목 없음)');
+  assert.equal(rows[1].nickname, '익명');
+  assert.deepEqual(rows[1].reasons, []);
+  assert.deepEqual(toCourseReports(null), []);
+});
+
+test('formatReportReasons: 사유 코드 → 한국어', () => {
+  assert.equal(formatReportReasons(['spam', 'inappropriate', 'privacy', 'other']), '광고·도배, 부적절한 내용, 개인정보 노출, 기타');
+  assert.equal(formatReportReasons(['unknown']), 'unknown');
+});

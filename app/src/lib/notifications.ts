@@ -10,6 +10,7 @@ import * as Notifications from 'expo-notifications';
 
 import { backgroundShareStatusOf, notificationRouteOf, type BackgroundShareStatus, type NotificationPermission } from './backgroundShare';
 import { useSession } from './auth';
+import { courseNotificationRouteOf } from './courseVisit';
 import { authAvailable } from './supabase';
 
 // 앱을 보고 있을 때 도착한 알림도 배너로 보여 준다 (다른 공유가 끝났을 수 있다)
@@ -53,6 +54,17 @@ export async function enableShareNotifications(): Promise<NotificationPermission
   }
 }
 
+/** 알림 권한: 아직 묻지 않았으면 묻고, 거부했으면 그대로 둔다 (설정 앱을 열지 않는다). 코스 도착 알림용 */
+export async function ensureNotificationPermission(): Promise<NotificationPermission> {
+  const now = await readNotificationPermission();
+  if (now !== 'undetermined') return now;
+  try {
+    return permissionOf(await Notifications.requestPermissionsAsync({ ios: { allowAlert: true, allowSound: true, allowBadge: false } }));
+  } catch {
+    return now;
+  }
+}
+
 /** "공유하면 앱을 열지 않고 저장" 상태. 앱으로 돌아올 때마다 권한을 다시 읽는다 (설정 앱에서 바꿨을 수 있다) */
 export function useBackgroundShareStatus(): { status: BackgroundShareStatus | null; enable: () => Promise<void> } {
   const session = useSession();
@@ -89,7 +101,9 @@ export function useNotificationRouting(ready: boolean) {
     let alive = true;
     const open = (response: Notifications.NotificationResponse | null) => {
       if (!alive || !response) return;
-      const route = notificationRouteOf(response.notification.request.content.data);
+      const data = response.notification.request.content.data;
+      // 공유 결과 알림, 아니면 코스 도착 알림 (courseVisit)
+      const route = notificationRouteOf(data) ?? courseNotificationRouteOf(data);
       console.log(`[notification] open route=${route ?? 'none'}`);
       // 같은 응답을 다음 실행에 다시 처리하지 않게 비운다
       Notifications.clearLastNotificationResponse();

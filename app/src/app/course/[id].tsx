@@ -1,0 +1,544 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Stack, router, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { ActivityIndicator, Alert, Linking, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+
+import { Button } from '@/components/Button';
+import { CourseStopRow } from '@/components/CourseStopRow';
+import { Message } from '@/components/Message';
+import { ReviewEditor } from '@/components/ReviewEditor';
+import { useSession } from '@/lib/auth';
+import {
+  classifyCourseError,
+  describeCourseError,
+  selectCoursesWithFallback,
+  formatCourseDate,
+  ratingStars,
+  reviewProgress,
+  SAVE_STOP_REVIEW_RPC,
+  SET_COURSE_STATUS_RPC,
+  toReview,
+  toSavedCourses,
+  TRANSPORT_LABEL,
+  localDateString,
+  type SavedCourse,
+  type SavedCourseStop,
+} from '@/lib/course';
+import {
+  ACTIVATE_COURSE_RPC,
+  canActivate,
+  courseWatchSupported,
+  describeWatchStart,
+  formatUntil,
+  isActiveNow,
+  watchEndsAt,
+} from '@/lib/courseVisit';
+import { currentWatchCourseId, markStopReviewed, startCourseWatch, stopCourseWatch } from '@/lib/courseWatch';
+import { formatDistance } from '@/lib/nearby';
+import {
+  ACCEPT_COURSE_TERMS_RPC,
+  COURSE_TERMS_ACCEPTED_RPC,
+  isTermsRequired,
+  publishConfirm,
+  SET_COURSE_PUBLIC_RPC,
+  SET_REVIEW_BODY_PUBLIC_RPC,
+} from '@/lib/publicCourses';
+import { supabase } from '@/lib/supabase';
+import { fontSize, fontWeight, lineHeight, radius, spacing, type Colors } from '@/theme/tokens';
+import { useTheme, useThemedStyles } from '@/theme/useTheme';
+
+/**
+ * 코스 상세 (/course/[id]): 순서·직선 거리·지도 버튼, 장소별 후기(별점 1~5 + 글) 작성·수정,
+ * "다녀왔어요" 표시(rpc/set_course_status), 코스 삭제(courses 행 직접 삭제, 칸·후기는 cascade).
+ * 후기를 저장하면 그 칸이 저장 장소일 때 서버가 "가 봤어요"도 함께 표시한다 (rpc/save_stop_review).
+ * 2차: "오늘 이 코스로 가요"(rpc/activate_course) → 위치 "항상 허용"을 물어 기기 안 지오펜싱으로 도착을 감지하고 로컬 알림
+ * (lib/courseWatch). 거부하면 알림 없이 진행한다 (사용자 결정 2). 도착 알림을 누르면 ?review=<칸 id> 로 열려 후기 입력을 띄운다.
+ * Android 는 도착 감시를 하지 않는다 (수동 후기).
+ * 3차: 공개로 바꿀 때 노출 항목·직접 추가한 장소 경고와 (처음이면) 이용 규칙 동의를 확인한다 (rpc/accept_course_terms).
+ */
+export default function CourseDetailScreen() {
+  const params = useLocalSearchParams<{ id?: string; review?: string }>();
+  const courseId = typeof params.id === 'string' ? params.id : '';
+  const reviewParam = typeof params.review === 'string' ? params.review : null;
+  const reviewParamDone = useRef(false);
+  const session = useSession();
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
+
+  const [course, setCourse] = useState<SavedCourse | null | undefined>(undefined); // undefined = 읽는 중, null = 없음
+  const [error, setError] = useState<{ title: string; message: string } | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [editing, setEditing] = useState<string | null>(null); // 후기 입력 중인 칸 id (한 번에 하나)
+  const [reviewBusy, setReviewBusy] = useState(false);
+  const [reviewError, setReviewError] = useState<string | null>(null);
+  const [statusBusy, setStatusBusy] = useState(false);
+  // 이 기기에서 도착 감시 중인 코스 id (null = 감시 없음)
+  const [watchingId, setWatchingId] = useState<string | null>(null);
+  const [watchNotice, setWatchNotice] = useState<{ title: string; message: string; openSettings?: boolean } | null>(null);
+  const [publicBusy, setPublicBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    if (!supabase || !courseId) return;
+    const client = supabase;
+    const { data, error: e } = await selectCoursesWithFallback((select) =>
+      client.from('courses').select(select).eq('id', courseId).order('position', { referencedTable: 'course_stops', ascending: true }),
+    );
+    if (e) {
+      console.log(`[course] detail error=${e.message}`);
+      setError(describeCourseError(classifyCourseError(e)));
+      return;
+    }
+    setError(null);
+    setCourse(toSavedCourses(data)[0] ?? null);
+    setWatchingId(await currentWatchCourseId());
+  }, [courseId]);
+
+  // 도착 알림으로 열렸으면 그 칸의 후기 입력을 한 번 띄운다
+  useEffect(() => {
+    if (!course || !reviewParam || reviewParamDone.current) return;
+    reviewParamDone.current = true;
+    if (course.stops.some((s) => s.id === reviewParam)) setEditing(reviewParam);
+  }, [course, reviewParam]);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (session) void load();
+    }, [load, session]),
+  );
+
+  const onRefresh = async () => {
+    setRefreshing(true);
+    await load();
+    setRefreshing(false);
+  };
+
+  const saveReview = async (stop: SavedCourseStop, rating: number, body: string | null) => {
+    if (!supabase) return;
+    setReviewBusy(true);
+    setReviewError(null);
+    const { data, error: e } = await supabase.rpc(SAVE_STOP_REVIEW_RPC, { p_stop_id: stop.id, p_rating: rating, p_body: body });
+    setReviewBusy(false);
+    if (e) {
+      console.log(`[course] review error=${e.message}`);
+      setReviewError(describeCourseError(classifyCourseError(e)).title);
+      return;
+    }
+    const review = toReview(data) ?? { rating, body, visitedAt: null };
+    const stops = course ? course.stops.map((s) => (s.id === stop.id ? { ...s, review } : s)) : [];
+    setCourse((c) => (c ? { ...c, stops: c.stops.map((s) => (s.id === stop.id ? { ...s, review } : s)) } : c));
+    setEditing(null);
+    if (course && watchingId === course.id) {
+      await markStopReviewed(course.id, stop.id, stops);
+      setWatchingId(await currentWatchCourseId());
+    }
+  };
+
+  const activate = () => {
+    if (!course) return;
+    Alert.alert(
+      '오늘 이 코스로 가요',
+      courseWatchSupported(Platform.OS)
+        ? '코스 장소에 20분 넘게 머물면 "이용하셨나요?" 알림을 보내 드려요. 앱을 닫아 두어도 알림을 받으려면 위치 권한을 "항상 허용"으로 골라 주세요. 위치는 기기 안에서만 쓰고 서버로 보내지 않으며, 12시간이 지나면 멈춰요.'
+        : '이 기기에서는 도착 알림을 보내지 않아요. 다녀온 곳의 후기는 코스 화면에서 직접 쓸 수 있어요.',
+      [
+        { text: '취소', style: 'cancel' },
+        { text: '시작하기', onPress: () => void doActivate() },
+      ],
+    );
+  };
+
+  const doActivate = async () => {
+    if (!supabase || !course) return;
+    setStatusBusy(true);
+    setWatchNotice(null);
+    const { data, error: e } = await supabase.rpc(ACTIVATE_COURSE_RPC, { p_course_id: course.id });
+    if (e) {
+      setStatusBusy(false);
+      const kind = classifyCourseError(e);
+      const d = kind === 'bad_request'
+        ? { title: '오늘 날짜의 코스만 시작할 수 있어요', message: '코스 날짜를 확인해 주세요.' }
+        : describeCourseError(kind);
+      Alert.alert(d.title, d.message);
+      return;
+    }
+    const row = (Array.isArray(data) ? data[0] : data) as { activated_at?: unknown; course_date?: unknown } | null;
+    const activatedAt = typeof row?.activated_at === 'string' ? row.activated_at : new Date().toISOString();
+    const date = typeof row?.course_date === 'string' ? row.course_date : course.date;
+    const next: SavedCourse = { ...course, status: 'active', activatedAt, date };
+    setCourse(next);
+    const r = await startCourseWatch(next, activatedAt);
+    setWatchingId(await currentWatchCourseId());
+    setWatchNotice(describeWatchStart(r));
+    setStatusBusy(false);
+  };
+
+  const finish = async () => {
+    if (!supabase || !course) return;
+    setStatusBusy(true);
+    const { error: e } = await supabase.rpc(SET_COURSE_STATUS_RPC, { p_course_id: course.id, p_status: 'planned' });
+    if (watchingId === course.id) await stopCourseWatch();
+    setStatusBusy(false);
+    setWatchNotice(null);
+    setWatchingId(await currentWatchCourseId());
+    if (e) {
+      const d = describeCourseError(classifyCourseError(e));
+      Alert.alert(d.title, d.message);
+      return;
+    }
+    setCourse({ ...course, status: 'planned', activatedAt: null });
+  };
+
+  const toggleDone = async () => {
+    if (!supabase || !course) return;
+    setStatusBusy(true);
+    const next = course.status === 'done' ? 'planned' : 'done';
+    const { error: e } = await supabase.rpc(SET_COURSE_STATUS_RPC, { p_course_id: course.id, p_status: next });
+    if (!e && watchingId === course.id) {
+      await stopCourseWatch();
+      setWatchingId(null);
+    }
+    setStatusBusy(false);
+    if (e) {
+      const d = describeCourseError(classifyCourseError(e));
+      Alert.alert(d.title, d.message);
+      return;
+    }
+    setCourse({ ...course, status: next, activatedAt: null });
+  };
+
+  const applyPublic = async (value: boolean) => {
+    if (!supabase || !course) return;
+    const prev = course.isPublic;
+    setCourse((c) => (c ? { ...c, isPublic: value } : c));
+    const { error: e } = await supabase.rpc(SET_COURSE_PUBLIC_RPC, { p_course_id: course.id, p_public: value });
+    if (e) {
+      setCourse((c) => (c ? { ...c, isPublic: prev } : c));
+      const d = isTermsRequired(e)
+        ? { title: '이용 규칙 동의가 필요해요', message: '다시 공개를 켜서 이용 규칙에 동의해 주세요.' }
+        : describeCourseError(classifyCourseError(e));
+      Alert.alert(d.title, d.message);
+    }
+  };
+
+  // 공개 끄기는 바로, 켜기는 노출 항목·직접 추가한 장소·이용 규칙(처음 한 번)을 확인한 뒤에
+  const setPublic = async (value: boolean) => {
+    if (!supabase || !course || publicBusy) return;
+    if (!value) {
+      await applyPublic(false);
+      return;
+    }
+    const client = supabase;
+    setPublicBusy(true);
+    const placeIds = course.stops.map((s) => s.place_id).filter((id): id is string => typeof id === 'string');
+    const [terms, places] = await Promise.all([
+      client.rpc(COURSE_TERMS_ACCEPTED_RPC),
+      placeIds.length > 0 ? client.from('places').select('id, origin').in('id', placeIds) : Promise.resolve({ data: [], error: null }),
+    ]);
+    setPublicBusy(false);
+    if (terms.error) console.log(`[course] terms check error=${terms.error.message}`);
+    if (places.error) console.log(`[course] places origin error=${places.error.message}`);
+    const termsAccepted = !terms.error && typeof terms.data === 'string';
+    const userAdded = new Set(
+      (Array.isArray(places.data) ? (places.data as Array<{ id?: unknown; origin?: unknown }>) : [])
+        .filter((p) => p.origin === 'user' && typeof p.id === 'string')
+        .map((p) => p.id as string),
+    );
+    const c = publishConfirm({ stops: course.stops, userAddedPlaceIds: userAdded, termsAccepted });
+    Alert.alert(c.title, c.message, [
+      { text: '취소', style: 'cancel' },
+      {
+        text: c.confirmLabel,
+        onPress: async () => {
+          if (!termsAccepted) {
+            const { error: e } = await client.rpc(ACCEPT_COURSE_TERMS_RPC);
+            if (e) {
+              const d = describeCourseError(classifyCourseError(e));
+              Alert.alert(d.title, d.message);
+              return;
+            }
+          }
+          await applyPublic(true);
+        },
+      },
+    ]);
+  };
+
+  const setBodyPublic = async (stop: SavedCourseStop, value: boolean) => {
+    if (!supabase || !stop.review) return;
+    const update = (v: boolean) =>
+      setCourse((c) => (c ? { ...c, stops: c.stops.map((s) => (s.id === stop.id && s.review ? { ...s, review: { ...s.review, bodyPublic: v } } : s)) } : c));
+    update(value);
+    const { error: e } = await supabase.rpc(SET_REVIEW_BODY_PUBLIC_RPC, { p_stop_id: stop.id, p_public: value });
+    if (e) {
+      update(!value);
+      const d = describeCourseError(classifyCourseError(e));
+      Alert.alert(d.title, d.message);
+    }
+  };
+
+  const remove = () => {
+    if (!course) return;
+    Alert.alert('코스를 지울까요?', '장소별 후기도 함께 지워져요. 저장한 장소는 그대로 남아요.', [
+      { text: '취소', style: 'cancel' },
+      {
+        text: '지우기',
+        style: 'destructive',
+        onPress: async () => {
+          if (!supabase) return;
+          if (watchingId === course.id) await stopCourseWatch();
+          const { error: e } = await supabase.from('courses').delete().eq('id', course.id);
+          if (e) {
+            const d = describeCourseError(classifyCourseError(e));
+            Alert.alert(d.title, d.message);
+            return;
+          }
+          router.back();
+        },
+      },
+    ]);
+  };
+
+  if (!session) {
+    return (
+      <View style={[styles.flex, styles.padded]}>
+        {session === undefined ? (
+          <ActivityIndicator color={colors.accent} accessibilityLabel="로그인 상태 확인 중" />
+        ) : (
+          <Message title="로그인이 필요해요" body="내 장소 탭에서 카카오로 로그인해 주세요." />
+        )}
+      </View>
+    );
+  }
+
+  return (
+    <ScrollView
+      style={styles.flex}
+      contentContainerStyle={styles.padded}
+      keyboardShouldPersistTaps="handled"
+      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.accent} />}
+    >
+      <Stack.Screen options={{ title: course?.title ?? '코스' }} />
+      {error ? (
+        <Message tone="error" title={error.title} body={error.message}>
+          <Button label="다시 시도" variant="secondary" onPress={() => void load()} />
+        </Message>
+      ) : null}
+      {course === undefined && !error ? <ActivityIndicator color={colors.accent} accessibilityLabel="코스 불러오는 중" /> : null}
+      {course === null ? <Message title="코스를 찾을 수 없어요" body="이미 삭제됐을 수 있어요." /> : null}
+      {course ? (
+        <>
+          <Summary course={course} />
+          <ActivePanel
+            course={course}
+            watching={watchingId === course.id}
+            busy={statusBusy}
+            notice={watchNotice}
+            onActivate={activate}
+            onFinish={() => void finish()}
+          />
+          {course.stops.map((s, i) => (
+            <CourseStopRow key={s.id} stop={s} index={i + 1}>
+              {editing === s.id ? (
+                <ReviewEditor
+                  placeName={s.place_name}
+                  initial={s.review}
+                  busy={reviewBusy}
+                  error={reviewError}
+                  onSubmit={(rating, body) => void saveReview(s, rating, body)}
+                  onCancel={() => {
+                    setEditing(null);
+                    setReviewError(null);
+                  }}
+                />
+              ) : (
+                <ReviewView
+                  stop={s}
+                  coursePublic={course.isPublic}
+                  onBodyPublic={(v) => void setBodyPublic(s, v)}
+                  onEdit={() => {
+                    setReviewError(null);
+                    setEditing(s.id);
+                  }}
+                />
+              )}
+            </CourseStopRow>
+          ))}
+          <View style={styles.card}>
+            <View style={styles.switchRow}>
+              <Text style={styles.switchLabel}>다른 사람에게 공개</Text>
+              <Switch
+                value={course.isPublic}
+                disabled={publicBusy}
+                onValueChange={(v) => void setPublic(v)}
+                trackColor={{ true: colors.accent, false: colors.surfaceMuted }}
+                accessibilityLabel="이 코스를 다른 사람에게 공개"
+              />
+            </View>
+            <Text style={styles.meta}>
+              공개하면 코스 이름·동네·공개 시각과 장소 이름·주소·지도 위치·별점이 익명 닉네임으로 보여요. 날짜·인원과 후기 글은 보이지 않고, 글은 장소마다 따로 공개할 수 있어요. 후기 글을 고치면 글 공개가 꺼져요.
+            </Text>
+          </View>
+          <Button
+            label={statusBusy ? '바꾸는 중…' : course.status === 'done' ? '다녀오지 않은 코스로 되돌리기' : '이 코스 다녀왔어요'}
+            variant={course.status === 'done' ? 'secondary' : 'primary'}
+            onPress={() => void toggleDone()}
+            disabled={statusBusy}
+          />
+          <Pressable accessibilityRole="button" accessibilityLabel={`${course.title} 코스 삭제`} onPress={remove} style={styles.deleteButton}>
+            <Text style={styles.deleteText}>코스 삭제</Text>
+          </Pressable>
+        </>
+      ) : null}
+    </ScrollView>
+  );
+}
+
+function ActivePanel({
+  course,
+  watching,
+  busy,
+  notice,
+  onActivate,
+  onFinish,
+}: {
+  course: SavedCourse;
+  watching: boolean;
+  busy: boolean;
+  notice: { title: string; message: string; openSettings?: boolean } | null;
+  onActivate: () => void;
+  onFinish: () => void;
+}) {
+  const styles = useThemedStyles(makeStyles);
+  const noticeView = notice ? (
+    <>
+      <Text style={styles.meta}>{`${notice.title} · ${notice.message}`}</Text>
+      {notice.openSettings ? (
+        <Button label="설정 앱에서 위치 권한 바꾸기" variant="secondary" onPress={() => void Linking.openSettings()} />
+      ) : null}
+    </>
+  ) : null;
+  const now = new Date();
+  if (isActiveNow(course, now)) {
+    const end = watchEndsAt(course.activatedAt);
+    return (
+      <View style={[styles.card, styles.activeCard]} accessibilityRole="summary">
+        <Text style={styles.activeTitle}>코스 진행 중</Text>
+        <Text style={styles.muted}>
+          {watching
+            ? `${end ? formatUntil(end) : ''} 코스 장소에 20분 넘게 머물면 후기 알림을 보내요.`
+            : '이 기기에서는 도착 알림이 꺼져 있어요. 다녀온 곳의 후기는 아래에서 직접 쓸 수 있어요.'}
+        </Text>
+        {noticeView}
+        <Button label={busy ? '끝내는 중…' : '코스 끝내기'} variant="secondary" onPress={onFinish} disabled={busy} />
+      </View>
+    );
+  }
+  if (!canActivate(course, localDateString(now))) return null;
+  return (
+    <View style={styles.card}>
+      <Text style={styles.muted}>오늘 이 코스로 다녀오면, 장소에 도착한 뒤 후기 알림을 보내 드려요.</Text>
+      {noticeView}
+      <Button label={busy ? '시작하는 중…' : '오늘 이 코스로 가요'} onPress={onActivate} disabled={busy} />
+    </View>
+  );
+}
+
+function Summary({ course }: { course: SavedCourse }) {
+  const styles = useThemedStyles(makeStyles);
+  const date = formatCourseDate(course.date);
+  const distance = formatDistance(course.totalDistanceM);
+  const progress = reviewProgress(course);
+  const meta = [
+    date ?? '날짜 미정',
+    course.region,
+    TRANSPORT_LABEL[course.transport],
+    course.partySize ? `${course.partySize >= 5 ? '5명 이상' : `${course.partySize}명`}` : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  return (
+    <View style={styles.card}>
+      <Text style={styles.title} accessibilityRole="header">
+        {course.title}
+      </Text>
+      <Text style={styles.muted}>{meta}</Text>
+      <Text style={styles.meta}>
+        {`장소 ${course.stops.length}곳${distance ? ` · 총 ${distance} (직선 거리)` : ''} · 후기 ${progress.done}/${progress.total}`}
+        {course.status === 'done' ? ' · 다녀옴' : ''}
+      </Text>
+    </View>
+  );
+}
+
+function ReviewView({
+  stop,
+  coursePublic,
+  onBodyPublic,
+  onEdit,
+}: {
+  stop: SavedCourseStop;
+  coursePublic: boolean;
+  onBodyPublic: (value: boolean) => void;
+  onEdit: () => void;
+}) {
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
+  if (!stop.review) {
+    return (
+      <Button
+        label="후기 쓰기"
+        variant="secondary"
+        onPress={onEdit}
+        accessibilityLabel={`${stop.place_name} 후기 쓰기`}
+        accessibilityHint={stop.source === 'saved' ? '후기를 저장하면 내 장소에 가 봤어요로도 표시돼요' : undefined}
+      />
+    );
+  }
+  return (
+    <View style={styles.review}>
+      <Text style={styles.stars} accessibilityLabel={`별점 ${stop.review.rating}점`}>
+        {ratingStars(stop.review.rating)}
+      </Text>
+      {stop.review.body ? <Text style={styles.muted}>{stop.review.body}</Text> : null}
+      {coursePublic && stop.review.body ? (
+        <View style={styles.switchRow}>
+          <Text style={styles.meta}>후기 글도 공개</Text>
+          <Switch
+            value={stop.review.bodyPublic === true}
+            onValueChange={onBodyPublic}
+            trackColor={{ true: colors.accent, false: colors.surfaceMuted }}
+            accessibilityLabel={`${stop.place_name} 후기 글 공개`}
+          />
+        </View>
+      ) : null}
+      <Pressable accessibilityRole="button" accessibilityLabel={`${stop.place_name} 후기 고치기`} onPress={onEdit} hitSlop={spacing.sm}>
+        <Text style={styles.link}>후기 고치기</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+const makeStyles = (c: Colors) =>
+  StyleSheet.create({
+    flex: { flex: 1, backgroundColor: c.background },
+    padded: { padding: spacing.xl, gap: spacing.lg },
+    card: {
+      backgroundColor: c.surface,
+      borderRadius: radius.lg,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: c.border,
+      padding: spacing.xl,
+      gap: spacing.sm,
+    },
+    title: { fontSize: fontSize.title, lineHeight: lineHeight.title, fontWeight: fontWeight.bold, color: c.textPrimary },
+    muted: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textSecondary },
+    meta: { fontSize: fontSize.caption, color: c.textTertiary },
+    review: { gap: spacing.xs, backgroundColor: c.surfaceMuted, borderRadius: radius.md, padding: spacing.md },
+    stars: { fontSize: fontSize.bodyLarge, color: c.accent },
+    link: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.accentText },
+    activeCard: { borderColor: c.accent },
+    switchRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.md },
+    switchLabel: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.textPrimary },
+    activeTitle: { fontSize: fontSize.bodyLarge, fontWeight: fontWeight.bold, color: c.accentText },
+    deleteButton: { alignSelf: 'center', paddingVertical: spacing.md, paddingHorizontal: spacing.lg },
+    deleteText: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.danger },
+  });

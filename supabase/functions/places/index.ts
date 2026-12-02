@@ -20,6 +20,7 @@ Deno.serve((req: Request) =>
     supabaseUrl: Deno.env.get("SUPABASE_URL"),
     supabaseAnonKey: Deno.env.get("SUPABASE_ANON_KEY"),
     kakaoRestApiKey,
+    anthropicApiKey: Deno.env.get("ANTHROPIC_API_KEY") || undefined,
     store,
   })
 );

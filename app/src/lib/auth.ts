@@ -51,6 +51,7 @@ export async function signInWithKakao(): Promise<LoginResult> {
 /**
  * 이 기기에서만 로그아웃 (scope: 'local'). 서버 세션 폐기('global')는 하지 않는다:
  * 다른 기기 세션까지 끊지 않고, 서버 쪽 설정 문제로 auth 호출이 실패해도 기기 세션은 확실히 지운다.
+ * 코스 도착 감시는 courseWatch.ts 가 SIGNED_OUT 이벤트를 받아 끝낸다 (여기서 import 하면 notifications ↔ auth 순환 참조가 생긴다).
  */
 export async function signOut(): Promise<void> {
   if (!supabase) return;

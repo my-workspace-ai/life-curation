@@ -3,7 +3,16 @@ import { ActivityIndicator, Alert, Pressable, RefreshControl, ScrollView, StyleS
 
 import { Message } from '@/components/Message';
 import { useSession } from '@/lib/auth';
-import { USAGE_DAYS, USERS_PAGE, loadAdminDashboard, setUserRole, useIsSuperAdmin, type AdminDashboard } from '@/lib/admin';
+import {
+  USAGE_DAYS,
+  USERS_PAGE,
+  loadAdminDashboard,
+  loadCourseReports,
+  setCourseHidden,
+  setUserRole,
+  useIsSuperAdmin,
+  type AdminDashboard,
+} from '@/lib/admin';
 import {
   COST_RATES,
   PLAN_PRICES_KRW,
@@ -15,19 +24,29 @@ import {
   parsePercentInput,
   simulateRevenue,
 } from '@/lib/adminCost';
-import { ROLE_LABEL, formatMonthDay, nextRole, summarizeUsage, type AdminUser, type DailyUsage } from '@/lib/adminData';
+import {
+  ROLE_LABEL,
+  formatMonthDay,
+  formatReportReasons,
+  nextRole,
+  summarizeUsage,
+  type AdminUser,
+  type CourseReport,
+  type DailyUsage,
+} from '@/lib/adminData';
 import { fontSize, fontWeight, lineHeight, radius, spacing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
-type Tab = 'users' | 'usage' | 'money';
+type Tab = 'users' | 'usage' | 'money' | 'reports';
 const TABS: { id: Tab; label: string }[] = [
   { id: 'users', label: '회원' },
   { id: 'usage', label: '사용' },
   { id: 'money', label: '비용·수입' },
+  { id: 'reports', label: '신고' },
 ];
 
 /**
- * 관리자 화면 (최고 관리자만): 회원 목록 / 사용 현황 / 비용 추정·수입 시뮬레이션.
+ * 관리자 화면 (최고 관리자만): 회원 목록 / 사용 현황 / 비용 추정·수입 시뮬레이션 / 공개 코스 신고(숨기기·복구).
  * 데이터는 security definer RPC(admin_*)로만 읽고, DB가 매 호출마다 역할을 검사한다 (lib/admin.ts).
  */
 export default function AdminPage() {
@@ -60,16 +79,28 @@ function Dashboard({ myUserId }: { myUserId: string | null }) {
   const [data, setData] = useState<AdminDashboard | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [reports, setReports] = useState<CourseReport[] | null>(null);
+  const [reportsError, setReportsError] = useState<string | null>(null);
+
+  const loadReports = useCallback(async () => {
+    const r = await loadCourseReports();
+    if (r.ok) {
+      setReports(r.reports);
+      setReportsError(null);
+    } else {
+      setReportsError(r.message);
+    }
+  }, []);
 
   const load = useCallback(async () => {
-    const r = await loadAdminDashboard();
+    const [r] = await Promise.all([loadAdminDashboard(), loadReports()]);
     if (r.ok) {
       setData(r.data);
       setError(null);
     } else {
       setError(r.message);
     }
-  }, []);
+  }, [loadReports]);
 
   useEffect(() => {
     load();
@@ -104,9 +135,13 @@ function Dashboard({ myUserId }: { myUserId: string | null }) {
         })}
       </View>
 
-      {error ? <Message tone="error" title="관리자 데이터를 불러오지 못했어요" body={error} /> : null}
+      {tab === 'reports' ? (
+        <ReportsTab reports={reports} error={reportsError} onChanged={loadReports} />
+      ) : error ? (
+        <Message tone="error" title="관리자 데이터를 불러오지 못했어요" body={error} />
+      ) : null}
 
-      {data === null ? (
+      {tab === 'reports' ? null : data === null ? (
         error ? null : (
           <View style={styles.centerBlock}>
             <ActivityIndicator color={colors.accent} accessibilityLabel="불러오는 중" />
@@ -248,6 +283,92 @@ function UserRow({ user, editable, busy, onPress }: { user: AdminUser; editable:
         </Text>
       )}
     </Pressable>
+  );
+}
+
+// ---------------------------------------------------------------- 신고
+
+function ReportsTab({ reports, error, onChanged }: { reports: CourseReport[] | null; error: string | null; onChanged: () => Promise<void> }) {
+  const styles = useThemedStyles(makeStyles);
+  const { colors } = useTheme();
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  if (error) return <Message tone="error" title="신고 목록을 불러오지 못했어요" body={error} />;
+  if (reports === null) {
+    return (
+      <View style={styles.centerBlock}>
+        <ActivityIndicator color={colors.accent} accessibilityLabel="불러오는 중" />
+      </View>
+    );
+  }
+
+  const onPress = (r: CourseReport) => {
+    if (busyId) return;
+    const hide = r.hiddenAt === null;
+    Alert.alert(
+      hide ? `"${r.title}" 코스를 숨길까요?` : `"${r.title}" 코스를 다시 보이게 할까요?`,
+      hide
+        ? '다른 사람 코스 목록에서 바로 빠져요. 작성자의 내 코스에는 그대로 남아요.'
+        : '공개 상태면 다른 사람 코스 목록에 다시 나와요. 지금까지 받은 신고는 자동 숨김에 다시 세지 않아요.',
+      [
+        { text: '취소', style: 'cancel' },
+        {
+          text: hide ? '숨기기' : '복구',
+          style: hide ? 'destructive' : 'default',
+          onPress: async () => {
+            setBusyId(r.courseId);
+            const result = await setCourseHidden(r.courseId, hide);
+            if (result.ok) await onChanged();
+            else Alert.alert('처리하지 못했어요', result.message);
+            setBusyId(null);
+          },
+        },
+      ],
+    );
+  };
+
+  return (
+    <>
+      <Card>
+        {reports.length === 0 ? (
+          <Text style={styles.note}>신고 받은 코스가 없어요.</Text>
+        ) : (
+          reports.map((r) => (
+            <Pressable
+              key={r.courseId}
+              accessibilityRole="button"
+              accessibilityLabel={`${r.title}, 신고 ${r.reportCount}건, ${r.hiddenAt ? '숨김' : '보임'}`}
+              accessibilityHint={r.hiddenAt ? '코스를 다시 보이게 합니다' : '코스를 숨깁니다'}
+              disabled={busyId !== null}
+              onPress={() => onPress(r)}
+              style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+            >
+              <View style={styles.rowMain}>
+                <View style={styles.inline}>
+                  <Text style={styles.rowTitle} numberOfLines={1}>
+                    {r.title}
+                  </Text>
+                  <Text style={styles.tag}>{r.hiddenAt ? '숨김' : r.isPublic ? '공개 중' : '비공개'}</Text>
+                </View>
+                <Text style={styles.rowSub} numberOfLines={2}>
+                  {[r.nickname, r.region, formatReportReasons(r.reasons), formatMonthDay(r.lastReportedAt) ? `${formatMonthDay(r.lastReportedAt)} 신고` : null]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </Text>
+              </View>
+              {busyId === r.courseId ? (
+                <ActivityIndicator color={colors.accent} accessibilityLabel="처리 중" />
+              ) : (
+                <Text style={styles.rowValue}>{`신고 ${formatInt(r.reportCount)}${r.openReportCount !== r.reportCount ? ` (새 ${formatInt(r.openReportCount)})` : ''}`}</Text>
+              )}
+            </Pressable>
+          ))
+        )}
+      </Card>
+      <Text style={styles.note}>
+        코스를 누르면 숨기거나 다시 보이게 해요 · 서로 다른 3명이 신고하면 자동으로 숨겨요 · 처리한 뒤 들어온 신고만 다시 세요 · 최근 신고 순 · 최대 100개
+      </Text>
+    </>
   );
 }
 
