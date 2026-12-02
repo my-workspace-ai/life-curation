@@ -1,4 +1,5 @@
 // analyze 요청 기록 (analyze_events): 관리자 사용 현황·비용 추정 근거
+import { DEFAULT_RATE_LIMITS } from "../guard.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { handleAnalyze } from "../../analyze/handler.ts";
@@ -28,7 +29,7 @@ function setup(opts: { claude?: () => Response; limits?: AnalyzeDeps["limits"] }
     hikerapiKey: "hk-test",
     log: () => {},
     store,
-    limits: opts.limits ?? { ipPerHour: 100, ipPerDay: 100, globalPerDay: 100 },
+    limits: opts.limits ?? { ...DEFAULT_RATE_LIMITS, anonGlobalPerDay: 100, ipPerHour: 100, ipPerDay: 100, globalPerDay: 100, userPerHour: 100, userPerDay: 100 },
     // 호출마다 5ms씩 흐르는 시계 → duration_ms가 0보다 크다
     now: () => new Date((t += 5)),
     background: (p) => void pending.push(p),
@@ -88,7 +89,7 @@ test("LLM_FAILED여도 과금된 토큰은 기록한다", async () => {
 });
 
 test("한도 초과는 RATE_LIMITED로 기록, 외부 호출 0", async () => {
-  const { store, call } = setup({ limits: { ipPerHour: 1, ipPerDay: 100, globalPerDay: 100 } });
+  const { store, call } = setup({ limits: { ...DEFAULT_RATE_LIMITS, anonGlobalPerDay: 100, ipPerHour: 1, ipPerDay: 100, globalPerDay: 100, userPerHour: 1, userPerDay: 100 } });
   await call({ url: "https://youtube.com/shorts/aaaaaaaaaaa" });
   const res = await call({ url: "https://youtube.com/shorts/bbbbbbbbbbb" });
   assert.equal(res.status, 429);
@@ -156,4 +157,10 @@ test("PostgrestStore.insertEvent → POST /rest/v1/analyze_events (service_role 
   assert.equal(headers.apikey, "sb_secret_test");
   assert.equal(headers.Prefer, "return=minimal");
   assert.equal(JSON.parse(String(seen[0].init?.body)).outcome, "ok");
+});
+
+test("AUTH_INVALID는 기록하지 않는다 (위조 토큰으로 기록을 늘리지 못하게)", async () => {
+  const ev = new EventRecorder(() => 0);
+  ev.outcome = "AUTH_INVALID";
+  assert.equal(ev.toRow(), null);
 });

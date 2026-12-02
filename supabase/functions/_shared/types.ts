@@ -9,7 +9,9 @@ export type ErrorCode =
   | "CAPTION_FETCH_FAILED"
   | "LLM_FAILED"
   | "RATE_LIMITED"
-  | "AUTH_INVALID";
+  | "AUTH_INVALID"
+  /** 일시적으로 처리할 수 없음 (로그인 확인 불가, Instagram 수집 API 잔액 소진·호출 초과). 구버전 앱은 모르는 코드라 message와 "다시 시도"를 보여 준다 */
+  | "SERVICE_UNAVAILABLE";
 
 export const ERROR_STATUS: Record<ErrorCode, number> = {
   BAD_REQUEST: 400,
@@ -18,6 +20,7 @@ export const ERROR_STATUS: Record<ErrorCode, number> = {
   LLM_FAILED: 502,
   RATE_LIMITED: 429,
   AUTH_INVALID: 401,
+  SERVICE_UNAVAILABLE: 503,
 };
 
 export interface PlaceResult {
@@ -85,11 +88,14 @@ export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
 export class AnalyzeError extends Error {
   code: ErrorCode;
   detail: string | undefined;
-  constructor(code: ErrorCode, message: string, detail?: string) {
+  /** 이 시간(초) 동안 같은 외부 API를 다시 부르지 않는다. 호출 자체가 거절된 경우(HikerAPI 402·429)만 */
+  retryAfterSeconds: number | undefined;
+  constructor(code: ErrorCode, message: string, detail?: string, retryAfterSeconds?: number) {
     super(message);
     this.name = "AnalyzeError";
     this.code = code;
     this.detail = detail;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 

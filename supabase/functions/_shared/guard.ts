@@ -22,17 +22,30 @@ export const CACHE_VERSION = `v3:${CLAUDE_MODEL}`;
 
 /** 호출 한도. 캐시 적중·잘못된 요청은 세지 않고, 외부 호출(캡션 수집 + Claude)을 하는 요청만 센다. 0 이하 = 제한 없음 */
 export interface RateLimits {
-  /** IP당 1시간 (KST 정시 기준 고정 창) */
+  /** 로그인 회원당 1시간·하루 (IP와 관계없음) */
+  userPerHour: number;
+  userPerDay: number;
+  /** 비로그인 전체 하루: 비로그인 호출이 서비스 전체 한도를 다 쓰지 못하게 */
+  anonGlobalPerDay: number;
+  /** 비로그인 IP당 1시간 (KST 정시 기준 고정 창) */
   ipPerHour: number;
-  /** IP당 하루 (KST 자정 기준) */
+  /** 비로그인 IP당 하루 (KST 자정 기준) */
   ipPerDay: number;
-  /** 서비스 전체 하루 — IP를 바꿔 가며 부르는 경우의 비용 상한 */
+  /** 서비스 전체 하루 (회원 + 비로그인) — IP를 바꿔 가며 부르는 경우의 비용 상한 */
   globalPerDay: number;
 }
 
-export const DEFAULT_RATE_LIMITS: RateLimits = { ipPerHour: 10, ipPerDay: 30, globalPerDay: 150 };
+export const DEFAULT_RATE_LIMITS: RateLimits = {
+  userPerHour: 20,
+  userPerDay: 50,
+  anonGlobalPerDay: 30,
+  // 한 IP가 비로그인 전체(30)를 다 쓰지 못하게 하루 10, 1시간은 그 절반
+  ipPerHour: 5,
+  ipPerDay: 10,
+  globalPerDay: 150,
+};
 
-/** 환경변수(ANALYZE_LIMIT_IP_HOUR / ANALYZE_LIMIT_IP_DAY / ANALYZE_LIMIT_GLOBAL_DAY)로 덮어쓰기. 숫자가 아니면 기본값 */
+/** 환경변수(ANALYZE_LIMIT_IP_HOUR / ANALYZE_LIMIT_IP_DAY / ANALYZE_LIMIT_GLOBAL_DAY)로 덮어쓰기. 숫자가 아니면 기본값. 회원·비로그인 전체 한도는 한도 탭에서만 바꾼다 */
 export function rateLimitsFromEnv(get: (name: string) => string | undefined): RateLimits {
   const read = (name: string, fallback: number): number => {
     const raw = get(name)?.trim();
@@ -40,6 +53,7 @@ export function rateLimitsFromEnv(get: (name: string) => string | undefined): Ra
     return Number(raw);
   };
   return {
+    ...DEFAULT_RATE_LIMITS,
     ipPerHour: read("ANALYZE_LIMIT_IP_HOUR", DEFAULT_RATE_LIMITS.ipPerHour),
     ipPerDay: read("ANALYZE_LIMIT_IP_DAY", DEFAULT_RATE_LIMITS.ipPerDay),
     globalPerDay: read("ANALYZE_LIMIT_GLOBAL_DAY", DEFAULT_RATE_LIMITS.globalPerDay),
@@ -164,6 +178,42 @@ export async function writeCache(
   }
 }
 
+// ---------------------------------------------------------------- Instagram 잠시 막기 (HikerAPI 402·429)
+
+/**
+ * HikerAPI가 호출을 거절하면 잠시 Instagram 새 분석을 바로 503으로 답한다. 거절될 호출에 호출 한도(서비스 전체 포함)를 쓰지 않아 YouTube·TikTok에 영향이 없다.
+ * 인스턴스가 여러 개고 수명이 짧아 메모리 대신 analyze_cache 에 만료 시각이 있는 표시 행을 둔다 (게시물 키는 platform: 으로 시작해 겹치지 않는다).
+ */
+export const INSTAGRAM_BLOCK_KEY = "block:instagram";
+const INSTAGRAM_BLOCK_VERSION = "block:v1";
+/** 막혀 있는 동안의 Retry-After(초). 실제 남은 시간은 읽지 않는다 */
+export const INSTAGRAM_BLOCK_RETRY_AFTER_SECONDS = 60;
+export const INSTAGRAM_BLOCK_MESSAGE = "지금은 Instagram 게시물을 분석할 수 없어요. 게시물 문제는 아니니 나중에 다시 시도해 주세요.";
+
+/** 저장소 오류면 막지 않는다 (fail-open) */
+export async function isInstagramBlocked(store: AnalyzeStore, now: Date, log: Log): Promise<boolean> {
+  try {
+    return (await store.getCachedAnalysis(INSTAGRAM_BLOCK_KEY, INSTAGRAM_BLOCK_VERSION, now)) != null;
+  } catch (e) {
+    log(`[analyze] instagram_block=error op=read detail=${JSON.stringify(safeDetail(e))}`);
+    return false;
+  }
+}
+
+export async function blockInstagram(store: AnalyzeStore, seconds: number, now: Date, log: Log): Promise<void> {
+  try {
+    await store.putCachedAnalysis(INSTAGRAM_BLOCK_KEY, {
+      platform: "instagram",
+      version: INSTAGRAM_BLOCK_VERSION,
+      payload: { caption: "", thumbnailUrl: null, places: [] },
+      expiresAt: new Date(now.getTime() + seconds * 1000),
+    });
+    log(`[analyze] instagram_block=set seconds=${seconds}`);
+  } catch (e) {
+    log(`[analyze] instagram_block=error op=write detail=${JSON.stringify(safeDetail(e))}`);
+  }
+}
+
 // ---------------------------------------------------------------- 호출 제한
 
 /**
@@ -222,7 +272,7 @@ export async function hashBucket(bucket: string, salt?: string): Promise<string>
 
 const KST_OFFSET_MS = 9 * 3600 * 1000;
 
-export type LimitKind = "ip_hour" | "ip_day" | "global_day";
+export type LimitKind = "user_hour" | "user_day" | "ip_hour" | "ip_day" | "anon_global_day" | "global_day";
 
 export interface QuotaPlanItem extends QuotaRequest {
   kind: LimitKind;
@@ -230,20 +280,20 @@ export interface QuotaPlanItem extends QuotaRequest {
   retryAfterSeconds: number;
 }
 
-/**
- * 호출 한도를 세는 주체. 지금은 IP(해시)뿐이고, 로그인이 붙으면 이 함수만 바꿔
- * `user:<auth uid>`(로그인) / `ip:<해시>`(비로그인)로 나누면 된다. 카운터 키·SQL은 그대로.
- */
+/** 호출 한도를 세는 주체: 검증된 로그인 회원 `user:<auth uid>` / 비로그인 `ip:<해시>` */
 export interface QuotaSubject {
-  /** 카운터 키 접두사. 예: ip:<해시 32자> */
+  kind: "user" | "ip";
+  /** 카운터 키 접두사. 예: user:<uuid>, ip:<해시 32자> */
   id: string;
-  /** 로그용: 어디서 얻었는지 (cf-connecting-ip / x-forwarded-for / none …) */
+  /** 로그용: 어디서 얻었는지 (user / cf-connecting-ip / x-forwarded-for / none …) */
   source: string;
 }
 
-export async function rateLimitSubject(req: Request, salt?: string): Promise<QuotaSubject> {
+/** userId: 토큰 검증을 통과한 회원 id만 넘긴다 (서명하지 않은 payload의 sub를 넘기면 한도를 피할 수 있다) */
+export async function rateLimitSubject(req: Request, salt?: string, userId: string | null = null): Promise<QuotaSubject> {
+  if (userId) return { kind: "user", id: `user:${userId.toLowerCase()}`, source: "user" };
   const { ip, source } = clientIp(req);
-  return { id: `ip:${await hashBucket(ipBucket(ip), salt)}`, source };
+  return { kind: "ip", id: `ip:${await hashBucket(ipBucket(ip), salt)}`, source };
 }
 
 /** KST 고정 창: 시간·날짜 id와 다음 창까지 남은 초. 다른 한도(places 검색 등)도 같은 창을 쓴다 */
@@ -268,15 +318,25 @@ export function kstWindows(now: Date): KstWindows {
   };
 }
 
-/** 이번 요청이 올릴 카운터 목록 (KST 고정 창). 한도 0 이하는 뺀다. ip_* 한도는 주체(subject)별 한도다 */
-export function quotaPlan(subjectId: string, limits: RateLimits, now: Date): QuotaPlanItem[] {
+/** 이번 요청이 올릴 카운터 목록 (KST 고정 창). 한도 0 이하는 뺀다 */
+export function quotaPlan(subject: Pick<QuotaSubject, "kind" | "id">, limits: RateLimits, now: Date): QuotaPlanItem[] {
   const { hourId, dayId, untilNextHour, untilNextDay } = kstWindows(now);
   const plan: QuotaPlanItem[] = [
-    // 전체 한도를 먼저: 이미 다 썼으면 IP 카운터를 올리지 않는다 (어차피 트랜잭션으로 함께 롤백되지만 의미상 순서)
+    // 전체 한도를 먼저: 이미 다 썼으면 개별 카운터를 올리지 않는다 (어차피 트랜잭션으로 함께 롤백되지만 의미상 순서)
     { kind: "global_day", key: `global:d:${dayId}`, limit: limits.globalPerDay, ttlSeconds: 2 * 86400, retryAfterSeconds: untilNextDay },
-    { kind: "ip_day", key: `${subjectId}:d:${dayId}`, limit: limits.ipPerDay, ttlSeconds: 2 * 86400, retryAfterSeconds: untilNextDay },
-    { kind: "ip_hour", key: `${subjectId}:h:${hourId}`, limit: limits.ipPerHour, ttlSeconds: 2 * 3600, retryAfterSeconds: untilNextHour },
   ];
+  if (subject.kind === "user") {
+    plan.push(
+      { kind: "user_day", key: `${subject.id}:d:${dayId}`, limit: limits.userPerDay, ttlSeconds: 2 * 86400, retryAfterSeconds: untilNextDay },
+      { kind: "user_hour", key: `${subject.id}:h:${hourId}`, limit: limits.userPerHour, ttlSeconds: 2 * 3600, retryAfterSeconds: untilNextHour },
+    );
+  } else {
+    plan.push(
+      { kind: "anon_global_day", key: `anon-global:d:${dayId}`, limit: limits.anonGlobalPerDay, ttlSeconds: 2 * 86400, retryAfterSeconds: untilNextDay },
+      { kind: "ip_day", key: `${subject.id}:d:${dayId}`, limit: limits.ipPerDay, ttlSeconds: 2 * 86400, retryAfterSeconds: untilNextDay },
+      { kind: "ip_hour", key: `${subject.id}:h:${hourId}`, limit: limits.ipPerHour, ttlSeconds: 2 * 3600, retryAfterSeconds: untilNextHour },
+    );
+  }
   return plan.filter((p) => p.limit > 0);
 }
 
@@ -286,8 +346,12 @@ export type QuotaResult =
 
 export function limitMessage(kind: LimitKind, retryAfterSeconds: number): string {
   switch (kind) {
+    case "user_hour":
     case "ip_hour":
       return `요청이 너무 많아요. ${Math.max(1, Math.ceil(retryAfterSeconds / 60))}분 뒤에 다시 시도해 주세요`;
+    case "anon_global_day":
+      return "오늘 로그인 없이 쓸 수 있는 분석을 다 썼어요. 로그인하면 이어서 분석할 수 있어요";
+    case "user_day":
     case "ip_day":
       return "오늘 분석 한도를 다 썼어요. 내일 다시 시도해 주세요";
     case "global_day":
@@ -310,7 +374,7 @@ export async function consumeQuota(
   try {
     const subject = await getSubject();
     source = subject.source;
-    const plan = quotaPlan(subject.id, limits, now);
+    const plan = quotaPlan(subject, limits, now);
     if (plan.length === 0) return { ok: true };
     const hit = await store.consumeQuota(plan.map(({ key, limit, ttlSeconds }) => ({ key, limit, ttlSeconds })));
     const item = hit > 0 ? plan[hit - 1] : undefined;

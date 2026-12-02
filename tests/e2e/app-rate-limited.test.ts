@@ -1,4 +1,5 @@
 // QA E2E: 백엔드 429 RATE_LIMITED → 앱 analyzeClient.analyze() → describeFailure
+import { DEFAULT_RATE_LIMITS } from "../../supabase/functions/_shared/guard.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { handleAnalyze } from "../../supabase/functions/analyze/handler.ts";
@@ -25,7 +26,7 @@ test("429 RATE_LIMITED: 앱은 계약 실패로 받고 서버 메시지를 그�
       hikerapiKey: undefined,
       log: () => {},
       store,
-      limits: { ipPerHour: 0, ipPerDay: 1, globalPerDay: 0 },
+      limits: { ...DEFAULT_RATE_LIMITS, anonGlobalPerDay: 100, ipPerHour: 0, ipPerDay: 1, globalPerDay: 0, userPerHour: 0, userPerDay: 1 },
       now: () => new Date("2026-12-01T03:00:00Z"),
     })) as typeof fetch;
 

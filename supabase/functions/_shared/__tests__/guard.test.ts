@@ -73,32 +73,33 @@ test("hashBucket: 결정적, 32자 hex, IP 원문 미포함", async () => {
 
 test("quotaPlan: KST 창 키와 다음 창까지 남은 초", () => {
   // 2026-12-01T14:59:30Z = KST 2026-12-01 23:59:30
-  const plan = quotaPlan("ip:h", { ipPerHour: 10, ipPerDay: 30, globalPerDay: 150 }, new Date("2026-12-01T14:59:30Z"));
+  const plan = quotaPlan({ kind: "ip", id: "ip:h" }, { ...DEFAULT_RATE_LIMITS, anonGlobalPerDay: 100, ipPerHour: 10, ipPerDay: 30, globalPerDay: 150, userPerHour: 10, userPerDay: 30 }, new Date("2026-12-01T14:59:30Z"));
   assert.deepEqual(
     plan.map((p) => [p.kind, p.key, p.limit, p.retryAfterSeconds]),
     [
       ["global_day", "global:d:2026-12-01", 150, 30],
+      ["anon_global_day", "anon-global:d:2026-12-01", 100, 30],
       ["ip_day", "ip:h:d:2026-12-01", 30, 30],
       ["ip_hour", "ip:h:h:2026-12-01T23", 10, 30],
     ],
   );
   // KST 자정 직후 → 다음 날 키
-  const next = quotaPlan("ip:h", DEFAULT_RATE_LIMITS, new Date("2026-12-01T15:00:00Z"));
+  const next = quotaPlan({ kind: "ip", id: "ip:h" }, DEFAULT_RATE_LIMITS, new Date("2026-12-01T15:00:00Z"));
   assert.equal(next[0].key, "global:d:2026-12-02");
-  assert.equal(next[2].key, "ip:h:h:2026-12-02T00");
-  assert.equal(next[2].retryAfterSeconds, 3600);
+  assert.equal(next[3].key, "ip:h:h:2026-12-02T00");
+  assert.equal(next[3].retryAfterSeconds, 3600);
   assert.equal(next[0].retryAfterSeconds, 86400);
   assert.ok(plan.every((p) => p.ttlSeconds > 3600));
 });
 
 test("quotaPlan: 한도 0 이하는 제한 없음으로 뺀다", () => {
-  const plan = quotaPlan("ip:h", { ipPerHour: 0, ipPerDay: -1, globalPerDay: 5 }, new Date());
+  const plan = quotaPlan({ kind: "ip", id: "ip:h" }, { ...DEFAULT_RATE_LIMITS, anonGlobalPerDay: 0, ipPerHour: 0, ipPerDay: -1, globalPerDay: 5, userPerHour: 0, userPerDay: -1 }, new Date());
   assert.deepEqual(plan.map((p) => p.kind), ["global_day"]);
 });
 
 test("rateLimitsFromEnv: 정수만 덮어쓴다", () => {
   const env: Record<string, string> = { ANALYZE_LIMIT_IP_HOUR: "3", ANALYZE_LIMIT_IP_DAY: "abc", ANALYZE_LIMIT_GLOBAL_DAY: "0" };
-  assert.deepEqual(rateLimitsFromEnv((n) => env[n]), { ipPerHour: 3, ipPerDay: DEFAULT_RATE_LIMITS.ipPerDay, globalPerDay: 0 });
+  assert.deepEqual(rateLimitsFromEnv((n) => env[n]), { ...DEFAULT_RATE_LIMITS, ipPerHour: 3, ipPerDay: DEFAULT_RATE_LIMITS.ipPerDay, globalPerDay: 0 });
   assert.deepEqual(rateLimitsFromEnv(() => undefined), DEFAULT_RATE_LIMITS);
 });
 
@@ -165,7 +166,7 @@ test("readCache/writeCache: 저장소 오류는 삼키고 로그 (키 노출 없
 
 test("consumeQuota: 한도까지 허용, 넘으면 종류·메시지·Retry-After", async () => {
   const s = fakeStore();
-  const limits = { ipPerHour: 2, ipPerDay: 10, globalPerDay: 100 };
+  const limits = { ...DEFAULT_RATE_LIMITS, anonGlobalPerDay: 100, ipPerHour: 2, ipPerDay: 10, globalPerDay: 100, userPerHour: 2, userPerDay: 10 };
   const now = new Date("2026-12-01T01:10:00Z"); // KST 10:10
   const r = req({ "x-forwarded-for": "203.0.113.7" });
   const logs: string[] = [];
@@ -182,7 +183,7 @@ test("consumeQuota: 한도까지 허용, 넘으면 종류·메시지·Retry-Afte
 
 test("consumeQuota: 전체 일일 한도", async () => {
   const s = fakeStore();
-  const limits = { ipPerHour: 100, ipPerDay: 100, globalPerDay: 2 };
+  const limits = { ...DEFAULT_RATE_LIMITS, anonGlobalPerDay: 100, ipPerHour: 100, ipPerDay: 100, globalPerDay: 2, userPerHour: 100, userPerDay: 100 };
   const now = new Date();
   for (const ip of ["1.1.1.1", "2.2.2.2"]) assert.equal((await consumeQuota(s, () => rateLimitSubject(req({ "x-forwarded-for": ip })), limits, now, () => {})).ok, true);
   const res = await consumeQuota(s, () => rateLimitSubject(req({ "x-forwarded-for": "3.3.3.3" })), limits, now, () => {});
@@ -204,7 +205,10 @@ test("rateLimitSubject: ip:<해시> (IPv6는 /64가 같으면 같은 주체), �
   assert.match(a.id, /^ip:[0-9a-f]{32}$/);
   assert.equal(a.id, b.id);
   assert.equal(a.source, "cf-connecting-ip");
-  assert.deepEqual(quotaPlan(a.id, DEFAULT_RATE_LIMITS, new Date()).map((p) => p.key.startsWith(`${a.id}:`) || p.kind === "global_day"), [true, true, true]);
+  assert.deepEqual(quotaPlan(a, DEFAULT_RATE_LIMITS, new Date()).filter((p) => p.key.startsWith(`${a.id}:`)).map((p) => p.kind), ["ip_day", "ip_hour"]);
+  const u = await rateLimitSubject(req({ "cf-connecting-ip": "203.0.113.7" }), "salt", "ABCDEF01-2222-4333-8444-555555555555");
+  assert.deepEqual(u, { kind: "user", id: "user:abcdef01-2222-4333-8444-555555555555", source: "user" });
+  assert.deepEqual(quotaPlan(u, DEFAULT_RATE_LIMITS, new Date()).map((p) => [p.kind, p.limit]), [["global_day", 150], ["user_day", 50], ["user_hour", 20]]);
 });
 
 test("hashBucket: salt가 있으면 HMAC (salt마다 다르고, salt 없는 SHA-256과도 다름)", async () => {

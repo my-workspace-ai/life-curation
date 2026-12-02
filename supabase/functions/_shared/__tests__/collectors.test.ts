@@ -116,7 +116,7 @@ test("Instagram: 위치만 있음 / 캡션만 있음 / 둘 다 없음", () => {
 async function igError(handler: () => Response | Promise<Response>, opts: { apiKey?: string } = { apiKey: IG_KEY }) {
   const { fetch, calls } = fakeFetch([[/api\.hikerapi\.com/, handler]]);
   const err = await fetchInstagramPost(igInfo("https://www.instagram.com/reel/C9xYz_1AbC/"), { apiKey: opts.apiKey, fetch }).catch((e) => e);
-  assert.ok(isCaptionFail(err), String(err));
+  assert.ok(err instanceof AnalyzeError && ["CAPTION_FETCH_FAILED", "SERVICE_UNAVAILABLE"].includes(err.code), String(err));
   return { err: err as AnalyzeError, calls };
 }
 
@@ -129,11 +129,16 @@ test("Instagram: 키 없음 → 외부 호출 없이 실패", async () => {
 test("Instagram: 402 / 404 / 429 / 타임아웃 / 깨진 JSON", async () => {
   const insufficient = { state: false, error: "Top up your account at https://hikerapi.com/billing", exc_type: "InsufficientFunds" };
   const r402 = await igError(() => jsonResponse(insufficient, 402));
-  assert.equal(r402.err.message, "Instagram 수집 API 크레딧 부족");
+  assert.equal(r402.err.code, "SERVICE_UNAVAILABLE");
+  assert.ok(!/크레딧|API/.test(r402.err.message), "내부 사정은 응답에 싣지 않는다");
+  assert.match(r402.err.detail ?? "", /크레딧 부족/);
   assert.match(r402.err.detail ?? "", /InsufficientFunds/);
   assert.ok(!(r402.err.detail ?? "").includes("https://"));
   assert.equal((await igError(() => jsonResponse({ detail: "Not found" }, 404))).err.message, "Instagram 게시물을 찾을 수 없음 (비공개/삭제)");
-  assert.equal((await igError(() => new Response("rate limited", { status: 429 }))).err.message, "Instagram 수집 API HTTP 429");
+  const r429 = await igError(() => new Response("rate limited", { status: 429 }));
+  assert.equal(r429.err.code, "SERVICE_UNAVAILABLE");
+  assert.notEqual(r429.err.message, r402.err.message);
+  assert.equal((await igError(() => new Response("x", { status: 500 }))).err.code, "CAPTION_FETCH_FAILED");
   const timeout = await igError(() => {
     throw new DOMException("Signal timed out.", "TimeoutError");
   });

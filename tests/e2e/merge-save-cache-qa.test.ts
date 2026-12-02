@@ -1,6 +1,7 @@
 // QA E2E (독립 검증): 4단계 자동 저장 × 캐시·호출 제한 병합부 (handler.ts 순서)
 //   resolveUser(AUTH_INVALID) → findExisting → readCache → consumeQuota(429) → analyzeFresh → writeCache(백그라운드) → autoSave → 응답
 // 실행: node --experimental-strip-types --no-warnings --test tests/e2e/*.test.ts
+import { DEFAULT_RATE_LIMITS } from "../../supabase/functions/_shared/guard.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { handleAnalyze } from "../../supabase/functions/analyze/handler.ts";
@@ -95,7 +96,7 @@ function env(opts: { auth?: Handler; thumbnail?: Handler; limits?: AnalyzeDeps["
         supabaseUrl: SUPABASE_URL,
         supabaseAnonKey: SUPABASE_ANON,
         store,
-        limits: opts.limits ?? { ipPerHour: 10, ipPerDay: 30, globalPerDay: 150 },
+        limits: opts.limits ?? { ...DEFAULT_RATE_LIMITS, anonGlobalPerDay: 100, ipPerHour: 10, ipPerDay: 30, globalPerDay: 150, userPerHour: 10, userPerDay: 30 },
         now: opts.now ?? (() => new Date("2026-12-01T03:00:00Z")),
         log: (l) => logs.push(l),
         background: (p) => void pending.push(p),
@@ -128,7 +129,7 @@ test("병합: 비로그인이 채운 캐시를 로그인 사용자가 적중 →
 });
 
 test("병합: 저장분이 있으면 한도가 모두 소진돼도 200, 캐시·한도 저장소를 아예 부르지 않음, X-Analyze-Cache: saved", async () => {
-  const e = env({ limits: { ipPerHour: 1, ipPerDay: 1, globalPerDay: 1 } });
+  const e = env({ limits: { ...DEFAULT_RATE_LIMITS, anonGlobalPerDay: 100, ipPerHour: 1, ipPerDay: 1, globalPerDay: 1, userPerHour: 1, userPerDay: 1 } });
   const first = await e.run(SHORTS, `Bearer ${USER_TOKEN}`);
   assert.equal(first.body.saved.existing, false);
   // 다른 게시물로 한도 소진 확인
@@ -163,7 +164,7 @@ test("병합: 비로그인 응답은 구버전 계약 키 + thumbnailUrl·saved(
 test("병합: AUTH_INVALID 가 한도보다 먼저 — 한도 소진 상태에서도 401, 한도 카운터 그대로 → 앱은 로그아웃 후 비로그인 재시도에서 429", async () => {
   const e = env({
     auth: () => json({ code: 403, error_code: "bad_jwt", msg: "invalid JWT: token is expired" }, 403),
-    limits: { ipPerHour: 1, ipPerDay: 1, globalPerDay: 1 },
+    limits: { ...DEFAULT_RATE_LIMITS, anonGlobalPerDay: 100, ipPerHour: 1, ipPerDay: 1, globalPerDay: 1, userPerHour: 1, userPerDay: 1 },
   });
   await e.run("https://youtube.com/shorts/ZZZZZZZZZZZ"); // 한도 1 사용
   const counters = JSON.stringify([...e.store.counters]);
@@ -243,7 +244,7 @@ test("[중요] 같은 YouTube 영상을 /shorts/ID 와 youtu.be/ID 로 공유하
   assert.equal(e.posts.size, 1);
 });
 
-test("[중요] /auth/v1/user 가 게이트웨이 401 'Invalid API key'(서버 SUPABASE_ANON_KEY 문제)면 AUTH_INVALID 가 아니라 비로그인 처리 (전원 로그아웃 방지)", async () => {
+test("[중요] /auth/v1/user 가 게이트웨이 401 'Invalid API key'(서버 SUPABASE_ANON_KEY 문제)면 AUTH_INVALID 가 아니라 unavailable (전원 로그아웃 방지)", async () => {
   const v = await verifyUser(
     { token: USER_TOKEN, sub: UID },
     {
@@ -320,7 +321,7 @@ test("재검증: Instagram /reel/CODE 와 /p/CODE 도 같은 post_key → 두 �
   assert.equal(e.rpcCalls[0].p_post_key, "instagram:C9xYz_1AbC");
 });
 
-test("재검증: AUTH_INVALID 판별 — GoTrue 토큰 오류 코드만 invalid, 코드 없는 401·403 은 unavailable(비로그인)", async () => {
+test("재검증: AUTH_INVALID 판별 — GoTrue 토큰 오류 코드만 invalid, 코드 없는 401·403 은 unavailable", async () => {
   const cases: Array<[number, unknown, string]> = [
     [403, { code: 403, error_code: "bad_jwt", msg: "invalid JWT: token is expired" }, "invalid"],
     [403, { code: 403, error_code: "session_not_found", msg: "Session from session_id claim in JWT does not exist" }, "invalid"],
@@ -328,7 +329,7 @@ test("재검증: AUTH_INVALID 판별 — GoTrue 토큰 오류 코드만 invalid,
     [403, { code: 403, error_code: "user_not_found" }, "invalid"],
     [401, { message: "Invalid API key" }, "unavailable"],
     [403, { message: "Forbidden" }, "unavailable"],
-    // 구형 GoTrue 형식(error_code 없음)은 이제 비로그인 처리 — 호스티드 GoTrue는 error_code 를 준다 (실서버 확인 항목)
+    // 구형 GoTrue 형식(error_code 없음)은 unavailable — 호스티드 GoTrue는 error_code 를 준다 (실서버 확인 항목)
     [401, { code: 401, msg: "Invalid JWT" }, "unavailable"],
     [401, "not json", "unavailable"],
   ];

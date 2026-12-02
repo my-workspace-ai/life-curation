@@ -1,14 +1,17 @@
 /**
  * 관리자 한도 설정의 순수 함수 (Node 테스트용).
  * 서버: app_settings + admin_list_settings / admin_set_setting / admin_setting_history
- * (supabase/migrations/20261202180000_admin_insights.sql). Edge Function 읽기는 supabase/functions/_shared/settings.ts.
+ * (supabase/migrations/20261202180000_admin_insights.sql, 키 추가 20261202185000_user_rate_limits.sql). Edge Function 읽기는 supabase/functions/_shared/settings.ts.
  * SETTING_SPECS 는 SQL app_setting_specs()·서버 SETTING_SPECS 와 같아야 한다 (테스트가 셋을 비교).
  */
 
 export const SETTING_SPECS = {
   'analyze.global_per_day': { defaultValue: 150, min: 1, max: 500 },
-  'analyze.ip_per_hour': { defaultValue: 10, min: 1, max: 200 },
-  'analyze.ip_per_day': { defaultValue: 30, min: 1, max: 1000 },
+  'analyze.user_per_hour': { defaultValue: 20, min: 1, max: 200 },
+  'analyze.user_per_day': { defaultValue: 50, min: 1, max: 500 },
+  'analyze.anon_global_per_day': { defaultValue: 30, min: 1, max: 500 },
+  'analyze.ip_per_hour': { defaultValue: 5, min: 1, max: 200 },
+  'analyze.ip_per_day': { defaultValue: 10, min: 1, max: 1000 },
   'taste.global_per_day': { defaultValue: 100, min: 1, max: 2000 },
   'taste.user_per_day': { defaultValue: 10, min: 1, max: 100 },
   'places.search_per_hour': { defaultValue: 60, min: 1, max: 600 },
@@ -22,8 +25,11 @@ export type SettingKey = keyof typeof SETTING_SPECS;
 /** 화면 표시 순서·문구. 전체 한도(global)는 비용 상한이라 맨 위 */
 export const SETTING_META: Record<SettingKey, { label: string; group: string; unit: string }> = {
   'analyze.global_per_day': { label: '서비스 전체 하루 분석', group: '영상 분석', unit: '회/일' },
-  'analyze.ip_per_day': { label: 'IP당 하루 분석', group: '영상 분석', unit: '회/일' },
-  'analyze.ip_per_hour': { label: 'IP당 1시간 분석', group: '영상 분석', unit: '회/시간' },
+  'analyze.user_per_day': { label: '회원당 하루 분석', group: '영상 분석', unit: '회/일' },
+  'analyze.user_per_hour': { label: '회원당 1시간 분석', group: '영상 분석', unit: '회/시간' },
+  'analyze.anon_global_per_day': { label: '비로그인 전체 하루 분석', group: '영상 분석', unit: '회/일' },
+  'analyze.ip_per_day': { label: '비로그인 IP당 하루 분석', group: '영상 분석', unit: '회/일' },
+  'analyze.ip_per_hour': { label: '비로그인 IP당 1시간 분석', group: '영상 분석', unit: '회/시간' },
   'taste.global_per_day': { label: '서비스 전체 하루 취향 문장', group: '코스 취향 문장 (Claude)', unit: '회/일' },
   'taste.user_per_day': { label: '회원당 하루 취향 문장', group: '코스 취향 문장 (Claude)', unit: '회/일' },
   'places.search_per_day': { label: '회원당 하루 장소 검색·주변', group: '장소 검색 (카카오)', unit: '회/일' },
@@ -110,7 +116,7 @@ export interface LimitWarning {
 }
 
 /**
- * 상단 경고 목록. 서비스 전체 한도(global)는 다 쓰면 모든 회원이 막히므로 이 한도만 검사한다.
+ * 상단 경고 목록. 전체 한도(global)만 검사한다: 서비스 전체·취향 문장은 다 쓰면 모든 회원이, 비로그인 전체는 비로그인 호출이 모두 막힌다.
  * IP·회원 한 명의 한도는 그 사람만 막으므로 경고하지 않고 한도 탭에 사용량만 보여 준다.
  */
 export function limitWarnings(settings: readonly AdminSetting[], ratio = WARN_RATIO): LimitWarning[] {

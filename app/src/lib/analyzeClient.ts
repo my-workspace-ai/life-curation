@@ -11,7 +11,8 @@ export type AnalyzeErrorCode =
   | 'LLM_FAILED'
   | 'BAD_REQUEST'
   | 'RATE_LIMITED' // 429, 호출 한도 초과 (message에 언제 다시 할 수 있는지 들어 있음)
-  | 'AUTH_INVALID';
+  | 'AUTH_INVALID'
+  | 'SERVICE_UNAVAILABLE'; // 503, 일시적으로 처리할 수 없음 (message를 그대로 보여 준다)
 
 export interface AnalyzeRequest {
   url: string;
@@ -295,6 +296,7 @@ const ERROR_TITLE: Record<FailureCode, string> = {
   LLM_FAILED: '캡션을 분석하지 못했어요',
   RATE_LIMITED: '잠시 후 다시 시도해 주세요',
   AUTH_INVALID: '로그인이 만료됐어요. 다시 로그인해 주세요',
+  SERVICE_UNAVAILABLE: '분석하지 못했어요',
   CONFIG_MISSING: '앱 설정(Supabase 주소·키)이 비어 있어요',
   UNAUTHORIZED: '앱 설정(Supabase 키)을 확인하세요',
   TIMEOUT: '분석 시간이 너무 오래 걸렸어요',
@@ -313,6 +315,7 @@ const ERROR_HINT: Record<FailureCode, string | null> = {
   LLM_FAILED: '잠시 뒤 다시 시도해 주세요.',
   RATE_LIMITED: null,
   AUTH_INVALID: '내 장소에서 카카오로 다시 로그인해 주세요.',
+  SERVICE_UNAVAILABLE: null,
   CONFIG_MISSING: null,
   UNAUTHORIZED: null,
   TIMEOUT: '서버가 붐비고 있을 수 있어요. 잠시 뒤 다시 시도해 주세요.',

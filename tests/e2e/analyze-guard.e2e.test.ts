@@ -1,6 +1,7 @@
 // QA E2E: 캐시·호출 제한 (analyze-guard). 실제 PostgrestStore + 가짜 PostgREST(fetch)로 handleAnalyze 전체 경로를 본다.
 // 가짜 PostgREST의 analyze_consume_quota는 마이그레이션 SQL과 같은 의미(전부 아니면 전무, count < limit 일 때만 증가)로 흉내 낸다.
 // SQL 자체(권한·RLS·원자성·재적용)는 로컬 Postgres 16에서 따로 확인했다 (QA 보고서 참고).
+import { DEFAULT_RATE_LIMITS } from "../../supabase/functions/_shared/guard.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -102,7 +103,7 @@ function env(opts: { upstreams?: Upstreams; limits?: AnalyzeDeps["limits"]; now?
     hikerapiKey: HIKERAPI_KEY,
     log: (l) => logs.push(l),
     store,
-    limits: opts.limits ?? { ipPerHour: 100, ipPerDay: 100, globalPerDay: 100 },
+    limits: opts.limits ?? { ...DEFAULT_RATE_LIMITS, anonGlobalPerDay: 100, ipPerHour: 100, ipPerDay: 100, globalPerDay: 100, userPerHour: 100, userPerDay: 100 },
     now: () => now,
     // 캐시 쓰기는 응답 뒤 백그라운드로 돈다. 테스트에선 모아 두었다가 call()이 끝나기 전에 기다린다.
     background: (p) => {
@@ -220,7 +221,7 @@ test("캐시 저장 행: 지도 링크 없음, 플랫폼·버전·만료 30일, 
 // ---------------------------------------------------------------- 호출 한도
 
 test("캐시 적중은 한도를 쓰지 않는다: 한도 소진 뒤에도 캐시된 게시물은 200 hit", async () => {
-  const e = env({ limits: { ipPerHour: 1, ipPerDay: 100, globalPerDay: 100 } });
+  const e = env({ limits: { ...DEFAULT_RATE_LIMITS, anonGlobalPerDay: 100, ipPerHour: 1, ipPerDay: 100, globalPerDay: 100, userPerHour: 1, userPerDay: 100 } });
   assert.equal((await e.call(`https://youtube.com/shorts/${YT_ID}`)).res.status, 200);
   const other = await e.call("https://youtube.com/shorts/ZZZZZZZZZZZ");
   assert.equal(other.res.status, 429);
@@ -228,11 +229,11 @@ test("캐시 적중은 한도를 쓰지 않는다: 한도 소진 뒤에도 캐�
   assert.equal(again.res.status, 200);
   assert.equal(again.res.headers.get("x-analyze-cache"), "hit");
   const sum = [...e.pg.counters.values()].reduce((a, b) => a + b, 0);
-  assert.equal(sum, 3, "카운터 3개(global·ip_day·ip_hour)를 1번만 올림");
+  assert.equal(sum, 4, "카운터 4개(global·anon_global·ip_day·ip_hour)를 1번만 올림");
 });
 
 test("429 계약: RATE_LIMITED·platform·Retry-After·CORS 노출, 외부 호출 없음", async () => {
-  const e = env({ limits: { ipPerHour: 1, ipPerDay: 100, globalPerDay: 100 }, now: "2026-12-01T01:59:30Z" }); // KST 10:59:30
+  const e = env({ limits: { ...DEFAULT_RATE_LIMITS, anonGlobalPerDay: 100, ipPerHour: 1, ipPerDay: 100, globalPerDay: 100, userPerHour: 1, userPerDay: 100 }, now: "2026-12-01T01:59:30Z" }); // KST 10:59:30
   await e.call(`https://youtube.com/shorts/${YT_ID}`);
   const n = e.up.calls.length;
   const r = await e.call("https://www.tiktok.com/@a/video/123");
@@ -249,7 +250,7 @@ test("429 계약: RATE_LIMITED·platform·Retry-After·CORS 노출, 외부 호�
 });
 
 test("KST 자정 경계: 23:59:59 KST에 일일 한도 → Retry-After 1, 00:00 KST(15:00Z)에 새 창", async () => {
-  const e = env({ limits: { ipPerHour: 100, ipPerDay: 1, globalPerDay: 100 }, now: "2026-12-01T14:59:59Z" });
+  const e = env({ limits: { ...DEFAULT_RATE_LIMITS, anonGlobalPerDay: 100, ipPerHour: 100, ipPerDay: 1, globalPerDay: 100, userPerHour: 100, userPerDay: 1 }, now: "2026-12-01T14:59:59Z" });
   assert.equal((await e.call(`https://youtube.com/shorts/${YT_ID}`)).res.status, 200);
   const r = await e.call("https://youtube.com/shorts/ZZZZZZZZZZZ");
   assert.equal(r.res.status, 429);
@@ -258,7 +259,7 @@ test("KST 자정 경계: 23:59:59 KST에 일일 한도 → Retry-After 1, 00:00 
   e.setNow("2026-12-01T15:00:00Z");
   assert.equal((await e.call("https://youtube.com/shorts/ZZZZZZZZZZZ")).res.status, 200);
   // UTC 자정(KST 09:00)은 경계가 아니다
-  const e2 = env({ limits: { ipPerHour: 100, ipPerDay: 1, globalPerDay: 100 }, now: "2026-12-01T23:59:59Z" });
+  const e2 = env({ limits: { ...DEFAULT_RATE_LIMITS, anonGlobalPerDay: 100, ipPerHour: 100, ipPerDay: 1, globalPerDay: 100, userPerHour: 100, userPerDay: 1 }, now: "2026-12-01T23:59:59Z" });
   await e2.call(`https://youtube.com/shorts/${YT_ID}`);
   e2.setNow("2026-12-02T00:00:01Z");
   const r2 = await e2.call("https://youtube.com/shorts/ZZZZZZZZZZZ");
@@ -267,7 +268,7 @@ test("KST 자정 경계: 23:59:59 KST에 일일 한도 → Retry-After 1, 00:00 
 });
 
 test("전체 일일 한도: IP가 달라도 막히고 메시지는 서비스 전체 안내", async () => {
-  const e = env({ limits: { ipPerHour: 100, ipPerDay: 100, globalPerDay: 2 } });
+  const e = env({ limits: { ...DEFAULT_RATE_LIMITS, anonGlobalPerDay: 100, ipPerHour: 100, ipPerDay: 100, globalPerDay: 2, userPerHour: 100, userPerDay: 100 } });
   assert.equal((await e.call("https://youtube.com/shorts/AAAAAAAAAAA", { "cf-connecting-ip": "1.1.1.1" })).res.status, 200);
   assert.equal((await e.call("https://youtube.com/shorts/BBBBBBBBBBB", { "cf-connecting-ip": "2.2.2.2" })).res.status, 200);
   const r = await e.call("https://youtube.com/shorts/CCCCCCCCCCC", { "cf-connecting-ip": "3.3.3.3" });
@@ -276,7 +277,7 @@ test("전체 일일 한도: IP가 달라도 막히고 메시지는 서비스 전
 });
 
 test("cf-connecting-ip가 있으면 위조된 x-forwarded-for를 바꿔도 같은 주체로 센다", async () => {
-  const e = env({ limits: { ipPerHour: 1, ipPerDay: 100, globalPerDay: 100 } });
+  const e = env({ limits: { ...DEFAULT_RATE_LIMITS, anonGlobalPerDay: 100, ipPerHour: 1, ipPerDay: 100, globalPerDay: 100, userPerHour: 1, userPerDay: 100 } });
   assert.equal((await e.call("https://youtube.com/shorts/AAAAAAAAAAA", { "cf-connecting-ip": "1.1.1.1", "x-forwarded-for": "9.9.9.1" })).res.status, 200);
   const r = await e.call("https://youtube.com/shorts/BBBBBBBBBBB", { "cf-connecting-ip": "1.1.1.1", "x-forwarded-for": "9.9.9.2" });
   assert.equal(r.res.status, 429);
@@ -354,7 +355,7 @@ test("실패(CAPTION_FETCH_FAILED)는 캐시하지 않고 한도는 쓴다", asy
   const r = await e.call(`https://youtube.com/shorts/${YT_ID}`);
   assert.equal(r.res.status, 502);
   assert.equal(e.pg.cache.size, 0);
-  assert.equal(e.pg.counters.size, 3);
+  assert.equal(e.pg.counters.size, 4);
 });
 
 test("BAD_REQUEST·UNSUPPORTED_URL·OPTIONS는 저장소를 부르지 않는다", async () => {

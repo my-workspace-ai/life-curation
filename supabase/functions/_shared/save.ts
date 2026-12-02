@@ -3,6 +3,7 @@
 import { AUTH_TIMEOUT_MS, userTokenCandidate, verifyUser } from "./auth.ts";
 import { MIN_THUMBNAIL_STEP_MS, NO_DEADLINE, RPC_RESERVE_MS } from "./deadline.ts";
 import type { Deadline } from "./deadline.ts";
+import type { JwksSource } from "./jwt.ts";
 import { LOOKUP_TIMEOUT_MS, RPC_TIMEOUT_MS, findSavedPost, publicThumbnailUrl, saveAnalysis } from "./posts.ts";
 import type { SaveResult, SavedPost } from "./posts.ts";
 import { SaveStepError, normalizeSupabaseUrl } from "./supabase.ts";
@@ -20,11 +21,16 @@ export interface SaveDeps {
   log: (line: string) => void;
   /** 요청 전체 마감 (deadline.ts). 없으면 단계별 기본 타임아웃 */
   deadline?: Deadline;
+  /** 토큰 서명 키 (jwt.ts). 없으면 /auth/v1/user 로만 확인 */
+  jwks?: JwksSource | null;
+  nowMs?: () => number;
 }
 
 /** 검증된 로그인 사용자 세션 */
 export interface SaveSession {
   userId: string;
+  /** Supabase 익명 로그인 (가입 없이 계정을 무한히 만들 수 있어 호출 한도에서는 비로그인으로 센다) */
+  isAnonymous: boolean;
   ctx: SupabaseCtx;
   secrets: Array<string | undefined>;
   log: (line: string) => void;
@@ -35,7 +41,9 @@ export type ResolveUserResult =
   | { status: "anon" }
   | { status: "user"; session: SaveSession }
   /** 사용자 토큰으로 보이지만 검증 실패 → AUTH_INVALID 401 */
-  | { status: "invalid"; detail: string | undefined };
+  | { status: "invalid"; detail: string | undefined }
+  /** 사용자 토큰인데 지금은 확인할 수 없음 → SERVICE_UNAVAILABLE 503 (비로그인으로 바꾸면 저장이 조용히 빠진다) */
+  | { status: "unavailable" };
 
 function oneLine(s: string): string {
   return s.replace(/[\r\n]+/g, " ");
@@ -57,7 +65,7 @@ export function logSaveError(
 
 /**
  * Authorization 헤더 → 비로그인 / 로그인 사용자 / 검증 실패.
- * auth 서버 네트워크 오류·5xx, SUPABASE_URL·ANON_KEY 없음 → 비로그인(로그만).
+ * 토큰을 확인할 수 없으면(auth 서버 오류·호출 한도) unavailable. SUPABASE_URL·ANON_KEY 없음(저장 기능 꺼짐) → 비로그인(로그만).
  * `[analyze] user=<uuid>|anon` 로그를 남긴다.
  */
 export async function resolveUser(authorization: string | null, deps: SaveDeps): Promise<ResolveUserResult> {
@@ -79,22 +87,23 @@ export async function resolveUser(authorization: string | null, deps: SaveDeps):
   const deadline = deps.deadline ?? NO_DEADLINE;
   const authMs = deadline.budget(AUTH_TIMEOUT_MS);
   if (authMs === null) {
-    logSaveError(deps.log, secrets, new SaveStepError("auth", "시간 부족으로 토큰 확인 건너뜀 → 비로그인"), "auth");
-    return anon();
+    logSaveError(deps.log, secrets, new SaveStepError("auth", "시간 부족으로 토큰 확인 못 함"), "auth");
+    return { status: "unavailable" };
   }
-  const v = await verifyUser(candidate, { supabaseUrl, anonKey, fetch: deps.fetch, timeoutMs: authMs });
+  const v = await verifyUser(candidate, { supabaseUrl, anonKey, fetch: deps.fetch, timeoutMs: authMs, jwks: deps.jwks, nowMs: deps.nowMs });
   if (v.status === "invalid") {
     return { status: "invalid", detail: v.detail ? redact(`${v.message}: ${v.detail}`, secrets) : v.message };
   }
   if (v.status === "unavailable") {
     logSaveError(deps.log, secrets, new SaveStepError("auth", v.message, v.detail), "auth");
-    return anon();
+    return { status: "unavailable" };
   }
   deps.log(`[analyze] user=${v.userId}`);
   return {
     status: "user",
     session: {
       userId: v.userId,
+      isAnonymous: v.isAnonymous,
       ctx: { url: supabaseUrl, anonKey, token: candidate.token, fetch: deps.fetch },
       secrets,
       log: deps.log,

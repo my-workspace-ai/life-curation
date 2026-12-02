@@ -22,8 +22,8 @@ export interface AnalyzeEventRow {
   duration_ms: number;
 }
 
-/** 외부 호출이 없어 비용과 무관한 결과는 기록하지 않는다 (잘못된 요청 폭주로 테이블이 커지지 않게) */
-const SKIPPED_OUTCOMES: ReadonlySet<EventOutcome> = new Set<EventOutcome>(["BAD_REQUEST", "UNSUPPORTED_URL"]);
+/** 외부 호출이 없어 비용과 무관한 결과는 기록하지 않는다 (잘못된 요청·위조 토큰 폭주로 테이블이 커지지 않게) */
+const SKIPPED_OUTCOMES: ReadonlySet<EventOutcome> = new Set<EventOutcome>(["BAD_REQUEST", "UNSUPPORTED_URL", "AUTH_INVALID"]);
 
 /** 요청 하나를 처리하는 동안 핸들러가 채우는 기록. 응답 직전에 toRow()로 한 행을 만든다 */
 export class EventRecorder {

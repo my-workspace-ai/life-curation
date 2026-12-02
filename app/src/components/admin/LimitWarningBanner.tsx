@@ -28,7 +28,7 @@ export function LimitWarningBanner({ refreshKey, onPress }: { refreshKey: number
           {warningText(w)}
         </Text>
       ))}
-      <Text style={styles.warnBody}>한도를 다 쓰면 그날은 모든 회원이 막혀요. 한도 탭에서 값을 확인하세요.</Text>
+      <Text style={styles.warnBody}>다 쓴 한도의 기능은 내일까지 막혀요. 서비스 전체 한도는 모든 회원, 비로그인 한도는 로그인하지 않은 사람에게 적용돼요. 한도 탭에서 값을 확인하세요.</Text>
     </PressableScale>
   );
 }

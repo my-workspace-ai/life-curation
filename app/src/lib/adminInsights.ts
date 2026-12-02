@@ -183,6 +183,7 @@ export const PLATFORM_LABEL: Record<string, string> = { youtube: 'YouTube', inst
 export const FAILURE_CODE_LABEL: Record<string, string> = {
   CAPTION_FETCH_FAILED: '캡션을 못 가져옴',
   LLM_FAILED: 'Claude 분석 실패',
+  SERVICE_UNAVAILABLE: 'Instagram 수집 API 잔액·호출 초과',
 };
 
 /** 전체 합계 (플랫폼 합) */

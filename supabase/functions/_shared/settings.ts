@@ -1,5 +1,5 @@
 // 운영 설정(호출 한도) 읽기: DB app_settings(service_role만 읽기) → 짧은 메모리 캐시 → 코드 기본값.
-// 테이블·관리자 RPC: supabase/migrations/20261202180000_admin_insights.sql. 설계 근거: docs/product/admin.md 3절.
+// 테이블·관리자 RPC: supabase/migrations/20261202180000_admin_insights.sql, 키 추가 20261202185000_user_rate_limits.sql. 설계 근거: docs/product/admin.md 3절.
 // 원칙: 설정을 못 읽으면(테이블 없음·DB 장애·이상한 값) 코드 기본값(또는 환경변수 값)으로 동작한다 (fail-safe).
 import type { AnalyzeStore, RateLimits } from "./guard.ts";
 import type { TasteLimits } from "./courseTaste.ts";
@@ -8,8 +8,11 @@ import { safeDetail } from "./types.ts";
 /** 설정 키와 허용 범위. SQL public.app_setting_specs()와 앱 app/src/lib/adminSettings.ts 와 같아야 한다 (테스트가 셋을 비교) */
 export const SETTING_SPECS = {
   "analyze.global_per_day": { defaultValue: 150, min: 1, max: 500 },
-  "analyze.ip_per_hour": { defaultValue: 10, min: 1, max: 200 },
-  "analyze.ip_per_day": { defaultValue: 30, min: 1, max: 1000 },
+  "analyze.user_per_hour": { defaultValue: 20, min: 1, max: 200 },
+  "analyze.user_per_day": { defaultValue: 50, min: 1, max: 500 },
+  "analyze.anon_global_per_day": { defaultValue: 30, min: 1, max: 500 },
+  "analyze.ip_per_hour": { defaultValue: 5, min: 1, max: 200 },
+  "analyze.ip_per_day": { defaultValue: 10, min: 1, max: 1000 },
   "taste.global_per_day": { defaultValue: 100, min: 1, max: 2000 },
   "taste.user_per_day": { defaultValue: 10, min: 1, max: 100 },
   "places.search_per_hour": { defaultValue: 60, min: 1, max: 600 },
@@ -57,6 +60,9 @@ export function parseSettingRows(rows: unknown, prev: SettingValues = {}): Setti
 export function applyAnalyzeSettings(base: RateLimits, v: SettingValues): RateLimits {
   return {
     globalPerDay: v["analyze.global_per_day"] ?? base.globalPerDay,
+    userPerHour: v["analyze.user_per_hour"] ?? base.userPerHour,
+    userPerDay: v["analyze.user_per_day"] ?? base.userPerDay,
+    anonGlobalPerDay: v["analyze.anon_global_per_day"] ?? base.anonGlobalPerDay,
     ipPerHour: v["analyze.ip_per_hour"] ?? base.ipPerHour,
     ipPerDay: v["analyze.ip_per_day"] ?? base.ipPerDay,
   };
