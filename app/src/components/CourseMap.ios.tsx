@@ -19,19 +19,20 @@ import {
   type EdgePadding,
   type Viewport,
 } from '@/lib/courseMap';
+import { applyRoutes, NO_ROUTES } from '@/lib/walkRoute';
 import { courseMap, fontSize, fontWeight, radius, size, spacing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
 import type { CourseMapProps } from './CourseMapTypes';
 
 /**
- * 코스 지도 (iOS, Apple 지도): 번호 핀 + 순서대로 잇는 점선 곡선 + 방향 화살표. 설계: docs/product/course-map.md
+ * 코스 지도 (iOS, Apple 지도): 번호 핀 + 실제 도보 경로(실선) 또는 순서를 잇는 점선 곡선 + 방향 화살표. 설계: docs/product/course-map.md
  * - 저장한 곳은 채운 핀, 근처 추천은 테두리 핀. 겹치면 번호만 있는 핀으로 줄인다.
  * - 고르면 그 핀에 이름이 붙고 카메라가 다가간다. 고르지 않으면 코스 전체가 시트 위 영역에 들어온다.
  * - 위치 권한을 요청하지 않는다. 이미 허용돼 있을 때만 내 위치를 보여 준다.
  * - 회전·기울임을 막아 화살표 방향을 북쪽 고정으로 그린다.
  */
-export function CourseMap({ stops, selected = null, onSelect, coveredBottom = 0, preview = false }: CourseMapProps) {
+export function CourseMap({ stops, routes = NO_ROUTES, selected = null, onSelect, coveredBottom = 0, preview = false }: CourseMapProps) {
   const { scheme, colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const reduced = useReducedMotion();
@@ -42,7 +43,7 @@ export function CourseMap({ stops, selected = null, onSelect, coveredBottom = 0,
   const [showsUser, setShowsUser] = useState(false);
 
   const pins = useMemo(() => coursePins(stops), [stops]);
-  const legs = useMemo(() => courseLegs(stops), [stops]);
+  const legs = useMemo(() => applyRoutes(courseLegs(stops), routes), [stops, routes]);
   const padding = useMemo<EdgePadding>(() => {
     const edge = preview ? courseMap.previewEdge : courseMap.edge;
     return { top: edge.top, right: edge.side, left: edge.side, bottom: edge.bottom };
@@ -129,7 +130,7 @@ export function CourseMap({ stops, selected = null, onSelect, coveredBottom = 0,
         >
           {legs.flatMap((leg) => [
             <Polyline
-              key={`casing-${leg.from}-${scheme}`}
+              key={`casing-${leg.from}-${leg.real}-${scheme}`}
               coordinates={leg.coordinates}
               strokeColor={colors.surface}
               strokeWidth={courseMap.lineCasingWidth}
@@ -137,11 +138,11 @@ export function CourseMap({ stops, selected = null, onSelect, coveredBottom = 0,
               zIndex={1}
             />,
             <Polyline
-              key={`line-${leg.from}-${scheme}`}
+              key={`line-${leg.from}-${leg.real}-${scheme}`}
               coordinates={leg.coordinates}
               strokeColor={colors.accent}
               strokeWidth={courseMap.lineWidth}
-              lineDashPattern={[...courseMap.lineDash]}
+              lineDashPattern={leg.real ? undefined : [...courseMap.lineDash]}
               lineCap="round"
               zIndex={2}
             />,
@@ -149,7 +150,7 @@ export function CourseMap({ stops, selected = null, onSelect, coveredBottom = 0,
           {legs
             .filter((leg) => legArrowVisible(leg, overview, viewport))
             .map((leg) => (
-              <Marker key={`arrow-${leg.from}-${scheme}`} coordinate={leg.mid} zIndex={1} tappable={false} tracksViewChanges={false}>
+              <Marker key={`arrow-${leg.from}-${leg.real}-${scheme}`} coordinate={leg.mid} zIndex={1} tappable={false} tracksViewChanges={false}>
                 <View style={styles.arrow} accessible={false} importantForAccessibility="no-hide-descendants">
                   <Text style={[styles.arrowText, { transform: [{ rotate: `${leg.bearingDeg}deg` }] }]}>↑</Text>
                 </View>

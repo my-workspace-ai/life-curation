@@ -27,7 +27,7 @@ import {
   type SavedCourse,
   type SavedCourseStop,
 } from '@/lib/course';
-import { courseMapSupported, coursePins, courseTotalLabel, kakaoRouteUrl, sheetHeights, unmappedNotice, type SheetSnap } from '@/lib/courseMap';
+import { courseMapSupported, coursePins, kakaoRouteUrl, sheetHeights, unmappedNotice, type SheetSnap } from '@/lib/courseMap';
 import {
   ACTIVATE_COURSE_RPC,
   canActivate,
@@ -48,11 +48,14 @@ import {
   SET_REVIEW_BODY_PUBLIC_RPC,
 } from '@/lib/publicCourses';
 import { supabase } from '@/lib/supabase';
+import { useWalkRoutes } from '@/lib/useWalkRoutes';
+import { routeNotice, totalText, type WalkRoutes } from '@/lib/walkRoute';
 import { courseMap, duration, fontSize, fontWeight, lineHeight, radius, spacing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
 /**
  * 코스 상세 (/course/[id]): 위는 코스 지도(번호 핀·순서를 잇는 선), 아래는 시트에 칸 목록 (docs/product/course-map.md).
+ * 걷는 구간은 Apple 도보 경로를 받아 실선과 실제 시간으로 바꾼다 (lib/useWalkRoutes, 못 받으면 점선과 어림값).
  * 목록의 칸이나 핀을 누르면 서로 강조되고 카메라가 움직인다. 지도를 못 그리면(iOS 외·좌표 없음) 목록만 보여 준다.
  * 칸을 펼치면 지도 버튼과 장소별 후기(별점 1~5 + 글) 작성·수정,
  * "다녀왔어요" 표시(rpc/set_course_status), 코스 삭제(courses 행 직접 삭제, 칸·후기는 cascade).
@@ -89,6 +92,7 @@ export default function CourseDetailScreen() {
   const listRef = useRef<ScrollViewInstance>(null);
   const listTop = useRef(0);
   const rowTop = useRef(new Map<string, number>());
+  const routes = useWalkRoutes(course?.stops ?? null, course?.transport ?? 'walk');
   const heights = useMemo(() => sheetHeights(bodyHeight, courseMap.sheet), [bodyHeight]);
 
   const scrollToRow = useCallback((id: string) => {
@@ -379,6 +383,7 @@ export default function CourseDetailScreen() {
             previous={i > 0 ? course.stops[i - 1] : null}
             index={i}
             transport={course.transport}
+            routes={routes}
             selected={selectedId === s.id}
             onPress={() => select(selectedId === s.id ? null : s.id, 'list')}
             onLayout={(e) => {
@@ -413,7 +418,7 @@ export default function CourseDetailScreen() {
           </CourseTimelineRow>
         ))}
       </View>
-      <RouteFooter course={course} />
+      <RouteFooter course={course} routes={routes} />
       <ActivePanel
         course={course}
         watching={watchingId === course.id}
@@ -468,7 +473,7 @@ export default function CourseDetailScreen() {
         {status}
         {course ? (
           <Appear style={styles.stack}>
-            <Summary course={course} />
+            <Summary course={course} routes={routes} />
             {content}
           </Appear>
         ) : null}
@@ -485,11 +490,12 @@ export default function CourseDetailScreen() {
         <Appear style={styles.flex}>
           <CourseMap
             stops={course.stops}
+            routes={routes}
             selected={selectedIndex >= 0 ? selectedIndex : null}
             onSelect={(i) => select(i === null ? null : course.stops[i]?.id ?? null, 'map')}
             coveredBottom={covered}
           />
-          <CourseSheet heights={heights} snap={snap} onSnap={setSnap} header={<Summary course={course} titleInHeader />}>
+          <CourseSheet heights={heights} snap={snap} onSnap={setSnap} header={<Summary course={course} routes={routes} titleInHeader />}>
             <ScrollView
               ref={listRef}
               style={styles.sheetScroll}
@@ -509,16 +515,15 @@ export default function CourseDetailScreen() {
 }
 
 /** 코스 전체 길찾기와 안내. 지도에 없는 칸이 있으면 알려 준다 */
-function RouteFooter({ course }: { course: SavedCourse }) {
+function RouteFooter({ course, routes }: { course: SavedCourse; routes: WalkRoutes }) {
   const styles = useThemedStyles(makeStyles);
   const url = course.stops.length > 2 ? kakaoRouteUrl(course.stops, course.transport) : null;
   const missing = unmappedNotice(course.stops);
+  const notice = routeNotice(course.stops.length, routes.size);
   return (
     <View style={styles.footer}>
       {missing ? <Text style={styles.meta}>{missing}</Text> : null}
-      {course.stops.length > 1 ? (
-        <Text style={styles.meta}>지도의 선은 들르는 순서예요. 거리는 직선 거리, 시간은 어림값이니 실제 길은 길찾기로 확인해 주세요.</Text>
-      ) : null}
+      {notice ? <Text style={styles.meta}>{notice}</Text> : null}
       {url ? (
         <Button
           label="카카오맵에서 전체 길찾기"
@@ -582,10 +587,10 @@ function ActivePanel({
   );
 }
 
-function Summary({ course, titleInHeader = false }: { course: SavedCourse; /** 화면 헤더에 제목이 있어 시트에서는 뺀다 */ titleInHeader?: boolean }) {
+function Summary({ course, routes, titleInHeader = false }: { course: SavedCourse; routes: WalkRoutes; /** 화면 헤더에 제목이 있어 시트에서는 뺀다 */ titleInHeader?: boolean }) {
   const styles = useThemedStyles(makeStyles);
   const date = formatCourseDate(course.date);
-  const total = courseTotalLabel(course.stops.map((x) => x.leg_distance_m), course.transport);
+  const total = totalText(course.stops.map((x) => x.leg_distance_m), course.transport, routes);
   const progress = reviewProgress(course);
   const meta = [
     date ?? '날짜 미정',

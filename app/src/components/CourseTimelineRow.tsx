@@ -6,7 +6,8 @@ import { Button } from '@/components/Button';
 import { fadeEntering } from '@/components/Motion';
 import { PressableScale } from '@/components/PressableScale';
 import { ratingStars, SLOT_LABEL, type SavedCourseStop, type Transport } from '@/lib/course';
-import { isMappable, kakaoRouteUrl, legAccessibilityLabel, legLabel, legTransport } from '@/lib/courseMap';
+import { isMappable, kakaoRouteUrl, legAccessibilityLabel, legTransport } from '@/lib/courseMap';
+import { legRouteAccessibilityLabel, legText, type WalkRoutes } from '@/lib/walkRoute';
 import { courseMap, fontSize, fontWeight, lineHeight, radius, size, spacing, type Colors } from '@/theme/tokens';
 import { useThemedStyles } from '@/theme/useTheme';
 
@@ -17,13 +18,14 @@ function openMap(url: string) {
 /**
  * 코스 상세 목록의 한 칸. 지도 핀과 같은 번호 배지(저장한 곳 = 채움, 근처 추천 = 테두리)를 세로줄로 이어 순서를 보여 준다.
  * 누르면 고른 상태가 되고 지도가 그곳으로 움직이며, 지도 버튼과 후기(children)가 펼쳐진다.
- * 앞 칸과의 사이에는 직선 거리·걷는 시간과 카카오맵 길찾기를 둔다.
+ * 앞 칸과의 사이에는 거리·걷는 시간(경로를 받으면 실제 값, 아니면 직선 거리 어림)과 카카오맵 길찾기를 둔다.
  */
 export function CourseTimelineRow({
   stop,
   previous,
   index,
   transport,
+  routes,
   selected,
   onPress,
   onLayout,
@@ -33,6 +35,7 @@ export function CourseTimelineRow({
   previous: SavedCourseStop | null;
   index: number;
   transport: Transport;
+  routes: WalkRoutes;
   selected: boolean;
   onPress: () => void;
   onLayout?: (e: LayoutChangeEvent) => void;
@@ -41,7 +44,7 @@ export function CourseTimelineRow({
   const styles = useThemedStyles(makeStyles);
   const slot = SLOT_LABEL[stop.slot];
   const saved = stop.source === 'saved';
-  const leg = previous ? legLabel(stop.leg_distance_m, transport) : null;
+  const leg = previous ? legText(index, stop.leg_distance_m, transport, routes) : null;
   const route = previous && leg ? kakaoRouteUrl([previous, stop], legTransport(stop.leg_distance_m ?? 0, transport)) : null;
   const source = saved ? '저장한 곳' : '근처 추천';
 
@@ -52,7 +55,7 @@ export function CourseTimelineRow({
           <View style={styles.rail}>
             <View style={styles.railLine} />
           </View>
-          <Text style={styles.leg} accessibilityLabel={legAccessibilityLabel(stop.leg_distance_m, transport) ?? undefined}>
+          <Text style={styles.leg} accessibilityLabel={legRouteAccessibilityLabel(index, routes) ?? legAccessibilityLabel(stop.leg_distance_m, transport) ?? undefined}>
             {leg ?? '거리를 알 수 없어요'}
           </Text>
           {route ? (

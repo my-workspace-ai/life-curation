@@ -1,7 +1,10 @@
 import type { MapStop } from '@/lib/courseMap';
+import type { WalkRoutes } from '@/lib/walkRoute';
 
 export interface CourseMapProps {
   stops: readonly MapStop[];
+  /** 받은 실제 도보 경로 (실선). 없으면 순서를 잇는 점선 */
+  routes?: WalkRoutes;
   /** 고른 칸 순서 (0부터). null 이면 코스 전체 */
   selected?: number | null;
   onSelect?: (index: number | null) => void;
