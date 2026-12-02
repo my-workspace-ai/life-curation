@@ -20,6 +20,7 @@ import { supabase } from './supabase';
 
 const STATE_KEY = 'lc.friendPush';
 const INSTALL_KEY = 'lc.friendPush.installed';
+const OFF_KEY = 'lc.friendPush.off';
 const KEYCHAIN: SecureStore.SecureStoreOptions = { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY };
 
 const enabled = () => Platform.OS === 'ios' && supabase !== null;
@@ -52,6 +53,8 @@ const push = createFriendPush({
   },
   installed: async () => (await AsyncStorage.getItem(INSTALL_KEY)) !== null,
   markInstalled: () => AsyncStorage.setItem(INSTALL_KEY, '1'),
+  loadOff: () => AsyncStorage.getItem(OFF_KEY),
+  saveOff: (raw) => (raw === null ? AsyncStorage.removeItem(OFF_KEY) : AsyncStorage.setItem(OFF_KEY, raw)),
   register: friendsApi.registerPush,
   registered: friendsApi.pushRegistered,
   release: friendsApi.unregisterPush,

@@ -313,7 +313,8 @@ begin
         -- 상한은 마지막에 확인한다 (걸린 시간으로 상한 때문인지 알 수 없게). 계산하는 동안 숨기거나 고친 곳은 열지 않는다
         continue when v_old[i] or public.friend_was_revealed(p.id, r, v_after[i]) or public.friend_was_revealed(p.id, e, v_after[i])
           or public.friend_is_hidden(r) or public.friend_is_hidden(e) or not public.friend_is_analyzed(r) or not public.friend_is_analyzed(e)
-          or exists (select 1 from public.friend_matches x where x.pair_id = p.id and (x.place_a = v_a.id or x.place_b = v_bb.id))
+          or exists (select 1 from public.friend_matches x join public.places pa on pa.id = x.place_a join public.places pb on pb.id = x.place_b
+                      where x.pair_id = p.id and (x.place_a = v_a.id or x.place_b = v_bb.id))
           or public.friend_week_room(p.id) <= 0
           or public.friend_day_used(p_user, r.id, v_seen) >= public.friend_limit('day_reveal');
         insert into public.friend_matches (pair_id, place_a, place_b, week, source, saver, instant, shared_at)
@@ -485,6 +486,7 @@ begin
                       and pl.created_at > public.friend_now() - make_interval(days => public.friend_limit('save_days')) and pl.created_at < public.friend_evening_at(v_day))
      order by u.user_id
     on conflict do nothing;
+    perform public.friend_sweep(null, 10000);
   end if;
   update public.friend_alert_runs r set state = 'running', attempts = r.attempts + 1, started_at = public.friend_now()
    where r.day = v_day and r.user_id = (

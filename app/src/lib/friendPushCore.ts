@@ -30,6 +30,8 @@ export const PUSH_REFRESH_MS = 24 * 3_600_000;
 export const PUSH_RETRY_MS = 10 * 60_000;
 /** 토큰 요청의 제한 시간. 넘으면 줄을 비우고 다음 시도에 맡긴다 */
 export const TOKEN_TIMEOUT_MS = 10_000;
+/** 기기 알림 끄기의 제한 시간. 넘으면 기다리지 않고 나머지를 이어서 한다 */
+export const STOP_TIMEOUT_MS = 3_000;
 /** 요청 제한 시간(10초)이 지나도 서버가 처리할 수 있는 여유 */
 export const IN_FLIGHT_MS = 60_000;
 const KEY_RE = /^[0-9a-f]{64}$/;
@@ -94,8 +96,12 @@ export interface PushDeps {
   /** 이 설치에서 이미 실행했는지. 앱을 지우면 사라지는 저장소에 둔다 (키체인은 다시 설치해도 남는다) */
   installed: () => Promise<boolean>;
   markInstalled: () => Promise<void>;
+  /** 끄기를 마치지 못한 회원 목록. 키체인과 다른 저장소에 두어 키체인이 실패해도 남긴다 */
+  loadOff?: () => Promise<string | null>;
+  saveOff?: (raw: string | null) => Promise<void>;
   /** 테스트에서 줄인다 */
   tokenTimeoutMs?: number;
+  stopTimeoutMs?: number;
   register: (token: string, deviceKey: string) => Promise<Answer<boolean>>;
   registered: (deviceKey: string) => Promise<Answer<boolean>>;
   /** 세션이 없어도 기기 키만으로 해제한다 */
@@ -118,7 +124,14 @@ export function createFriendPush(deps: PushDeps) {
   const checkInstall = async () => {
     if (await deps.installed()) return;
     const s = parsePushState(await deps.load());
-    if (s.owner || s.on.length > 0) await deps.save(JSON.stringify({ ...retire(s, deps.now()), on: [] }));
+    if (s.owner || s.on.length > 0) {
+      try {
+        await deps.save(JSON.stringify({ ...retire(s, deps.now()), on: [] }));
+      } catch (e) {
+        await releaseNow(s);
+        throw e;
+      }
+    }
     await deps.markInstalled();
   };
   const load = async () => {
@@ -131,7 +144,66 @@ export function createFriendPush(deps: PushDeps) {
     }
     return parsePushState(await deps.load());
   };
-  const stop = () => deps.stopRemote().catch(() => undefined);
+  /** 다시 시도할 기록을 남기지 못할 때 지금 키를 한 번 해제한다 */
+  const releaseNow = async (s: PushState): Promise<void> => {
+    if (s.owner && s.key) await deps.release(s.key).catch(() => undefined);
+  };
+  /** 키체인 저장이 실패해 준비하지 못했으면 남아 있는 기록으로 해제한다 */
+  const releaseStored = async (): Promise<void> => {
+    try {
+      await releaseNow(parsePushState(await deps.load()));
+    } catch {
+      // 읽지 못하면 해제할 키를 알 수 없다
+    }
+  };
+
+  /** 응답이 없으면 제한 시간까지만 기다린다. 늦게 끝난 끄기가 그사이 다시 켠 기기 알림을 껐으면 다시 등록한다 */
+  const stop = async (): Promise<void> => {
+    let late = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stopping = deps.stopRemote().then(
+      () => {
+        if (!late) return;
+        void inOrder(async () => {
+          const uid = await deps.userId();
+          if (uid && (await load()).owner === uid) await register();
+        }).catch(() => undefined);
+      },
+      () => undefined,
+    );
+    const limit = new Promise<void>((done) => {
+      timer = setTimeout(() => {
+        late = true;
+        done();
+      }, deps.stopTimeoutMs ?? Math.min(STOP_TIMEOUT_MS, deps.tokenTimeoutMs ?? STOP_TIMEOUT_MS));
+    });
+    await Promise.race([stopping, limit]);
+    clearTimeout(timer);
+  };
+
+  /** 끄기를 마치지 못한 회원. 저장소가 실패해도 앱이 켜져 있는 동안은 기억한다 */
+  let off: Set<string> | null = null;
+  const pendingOff = async (): Promise<Set<string>> => {
+    if (off) return off;
+    let list: unknown = [];
+    try {
+      list = JSON.parse((await deps.loadOff?.()) ?? '[]');
+    } catch {
+      // 읽지 못하면 다음에 다시 읽도록 기억하지 않는다
+      return new Set();
+    }
+    off = new Set(Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string') : []);
+    return off;
+  };
+  const setOff = async (uid: string, pending: boolean): Promise<void> => {
+    const set = new Set(await pendingOff());
+    if (set.has(uid) === pending) return;
+    if (pending) set.add(uid);
+    else set.delete(uid);
+    off = set;
+    await deps.saveOff?.(set.size === 0 ? null : JSON.stringify([...set].slice(-MAX_LIST))).catch(() => undefined);
+  };
+
   const save = async (s: PushState): Promise<PushState> => {
     await deps.save(JSON.stringify(s));
     return s;
@@ -154,19 +226,23 @@ export function createFriendPush(deps: PushDeps) {
     return { s: out, blocked: next.some((x) => !x.released) };
   };
 
-  /** 저장한 뒤 기기의 원격 알림을 끄고 서버에서 해제한다. 오프라인이면 다음 연결 때 다시 시도한다 */
+  /** 저장한 뒤 서버 해제를 먼저 요청하고 기기의 원격 알림을 끈다. 오프라인이면 다음 연결 때 다시 시도한다 */
   const drop = async (s: PushState): Promise<PushState> => {
     const out = retire(s, deps.now());
+    let stopped: Promise<void> | null = null;
     try {
       await save(out);
+      const flushed = flush(out);
+      stopped = stop();
+      return (await flushed).s;
     } catch (e) {
-      // 다시 시도할 기록을 남기지 못하면 지금 한 번 해제한다
-      if (s.owner && s.key) await deps.release(s.key).catch(() => undefined);
+      const released = releaseNow(s);
+      stopped ??= stop();
+      await released;
       throw e;
     } finally {
-      await stop();
+      await stopped;
     }
-    return (await flush(out)).s;
   };
 
   /** 응답이 없는 토큰 요청이 뒤의 해제를 막지 않게 한다. 늦게 온 응답이 기기 알림을 다시 켰으면 끈다 */
@@ -205,7 +281,7 @@ export function createFriendPush(deps: PushDeps) {
     const begun = signOuts;
     const uid = await deps.userId();
     let s = await load();
-    if (!uid || !s.on.includes(uid) || !(await deps.allowed())) return false;
+    if (!uid || !s.on.includes(uid) || (await pendingOff()).has(uid) || !(await deps.allowed())) return false;
     if (s.owner && s.owner !== uid) s = await drop(s);
     const flushed = await flush(s);
     s = flushed.s;
@@ -255,6 +331,7 @@ export function createFriendPush(deps: PushDeps) {
         if (!uid) return false;
         const s = await load();
         await save({ ...s, on: [...s.on.filter((x) => x !== uid), uid].slice(-MAX_LIST) });
+        await setOff(uid, false);
         let ok = false;
         try {
           ok = await register();
@@ -270,8 +347,14 @@ export function createFriendPush(deps: PushDeps) {
       inOrder(async () => {
         try {
           const uid = await deps.userId();
+          // 키체인 저장이 실패해도 자동으로 다시 등록하지 않게 먼저 기록한다
+          if (uid) await setOff(uid, true);
           const s = await load();
           await drop({ ...s, on: s.on.filter((x) => x !== uid) });
+          if (uid) await setOff(uid, false);
+        } catch (e) {
+          await releaseStored();
+          throw e;
         } finally {
           await stop();
         }
@@ -286,6 +369,9 @@ export function createFriendPush(deps: PushDeps) {
           try {
             const s = await load();
             if (s.owner) await drop(s);
+          } catch (e) {
+            await releaseStored();
+            throw e;
           } finally {
             // 앞의 등록이 그사이 다시 켰을 수 있다
             await stop();
@@ -300,6 +386,10 @@ export function createFriendPush(deps: PushDeps) {
         if (uid === undefined) return;
         let s = await load();
         if (s.owner && s.owner !== uid) s = await drop(s);
+        if (uid && (await pendingOff()).has(uid)) {
+          s = await drop({ ...s, on: s.on.filter((x) => x !== uid) });
+          await setOff(uid, false);
+        }
         s = (await flush(s)).s;
         if (uid && registerDue(s, uid, deps.now())) await register();
       }),

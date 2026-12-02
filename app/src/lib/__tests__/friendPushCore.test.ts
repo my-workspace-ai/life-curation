@@ -122,7 +122,7 @@ test('오프라인 로그아웃: 기기 알림을 끄고 다음 연결 때 세�
   assert.equal(w.remote, false);
   w.online = true;
   await next.housekeep();
-  assert.equal(w.row, null);
+  assert.deepEqual([w.row], [null]);
   w.now += IN_FLIGHT_MS;
   await next.housekeep();
   assert.deepEqual(state().stale, []);
@@ -150,7 +150,7 @@ test('등록 응답을 잃은 뒤 로그아웃해도 기기 키로 해제한다'
   assert.equal(await push.isOn(), false);
   w.uid = null;
   await restart().housekeep();
-  assert.equal(w.row, null);
+  assert.deepEqual([w.row], [null]);
 });
 
 test('처음 켤 때 응답을 잃으면 켜지지 않고 서버에 남은 등록도 지운다', async () => {
@@ -174,7 +174,7 @@ test('등록 중 앱이 꺼지면 다음 실행에서 앞 회원의 등록을 �
   assert.equal(w.row?.user, A);
   w.uid = B;
   await restart().housekeep();
-  assert.equal(w.row, null);
+  assert.deepEqual([w.row], [null]);
 });
 
 test('등록 중 로그아웃하거나 계정이 바뀌면 해제한다', async () => {
@@ -305,4 +305,65 @@ test('저장한 상태가 깨져도 기본값', () => {
   const s = parsePushState(JSON.stringify({ key: 'a'.repeat(64), owner: A, confirmed: true, at: 'x', on: [A, 3, ''], stale: [{ key: 'z' }, { key: 'b'.repeat(64), until: 5 }] }));
   assert.deepEqual(s, { key: 'a'.repeat(64), owner: A, confirmed: true, at: 0, on: [A], stale: [{ key: 'b'.repeat(64), until: 5, released: false }] });
   assert.equal(registerDue(s, B, 1), false);
+});
+
+const soon = <T>(work: Promise<T>) => Promise.race([work.then((v) => v as T | 'hang', (e: unknown) => { throw e; }), new Promise<'hang'>((r) => setTimeout(() => r('hang'), 1_000))]);
+
+test('기기 알림 끄기가 응답하지 않아도 서버에서 해제하고 다음 작업이 이어진다', async () => {
+  let hang = false;
+  const resumes: (() => void)[] = [];
+  const { w, push } = world({
+    stopTimeoutMs: 30,
+    stopRemote: () => (hang ? new Promise<void>((r) => resumes.push(() => { w.remote = false; r(); })) : Promise.resolve(void (w.remote = false))),
+  });
+  await push.turnOn();
+  hang = true;
+  assert.notEqual(await soon(push.beforeSignOut()), 'hang');
+  assert.deepEqual([w.row], [null]);
+  assert.equal(await soon(push.verify()), false);
+  hang = false;
+  // 늦게 끝난 끄기가 그사이 다시 켠 기기 알림을 끄면 다시 등록한다
+  assert.equal(await soon(push.turnOn()), true);
+  resumes.forEach((r) => r());
+  await new Promise((r) => setTimeout(r, 20));
+  await push.verify();
+  assert.deepEqual([w.remote, w.row?.user, await push.isOn()], [true, A, true]);
+});
+
+test('재설치 확인 중 키체인 저장이 실패해도 로그아웃과 끄기가 서버에서 해제한다', async () => {
+  for (const act of ['beforeSignOut', 'turnOff'] as const) {
+    const { w, push, restart } = world();
+    await push.turnOn();
+    w.installed = false;
+    w.saveFails = true;
+    await restart()[act]().catch(() => undefined);
+    assert.deepEqual([w.row, w.remote, w.installed], [null, false, false], act);
+  }
+});
+
+test('끄기가 키체인과 서버 모두 실패하면 자동으로 다시 등록하지 않고 다음에 끈다', async () => {
+  for (const reopen of [false, true]) {
+    let mark: string | null = null;
+    const { w, push, restart } = world({ loadOff: async () => mark, saveOff: async (v) => { mark = v; } });
+    await push.turnOn();
+    w.saveFails = true;
+    w.online = false;
+    await push.turnOff().catch(() => undefined);
+    w.online = true;
+    w.now += PUSH_REFRESH_MS + 1;
+    const next = reopen ? restart() : push;
+    const before = w.tokens;
+    await next.housekeep().catch(() => undefined);
+    await next.verify().catch(() => undefined);
+    assert.equal(w.tokens, before);
+    w.saveFails = false;
+    await next.housekeep();
+    w.now += PUSH_REFRESH_MS + 1;
+    await next.housekeep();
+    assert.deepEqual([w.row, w.remote, w.tokens, await next.isOn()], [null, false, before, false]);
+    assert.equal(await next.turnOn(), true);
+    w.now += PUSH_REFRESH_MS + 1;
+    await next.housekeep();
+    assert.equal(w.tokens, before + 2);
+  }
 });

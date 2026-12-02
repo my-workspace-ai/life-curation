@@ -43,8 +43,11 @@ create table public.friend_pairs (
   name_a text,                                     -- 끊긴 때의 이름. 그 뒤에 바꾼 이름을 상대에게 보이지 않는다
   name_b text,
   last_batch_week date,                            -- 마지막으로 비교한 주의 월요일 (한국 시간)
-  batch_try_week date,                             -- 시간 안에 끝내지 못한 비교의 주와 시도한 수. 같은 주에 계속 반복하지 않는다
+  batch_try_week date,                             -- 시간 안에 끝내지 못한 비교의 주, 시도한 수, 마지막 시도 시각. 끝내면 비운다
   batch_tries smallint not null default 0,
+  batch_tried_at timestamptz,
+  batch_used_a smallint not null default 0,        -- 끝내지 못한 비교에서 이미 비교에 넣은 수. 첫 비교는 주가 바뀌거나 다시 연결해도 이어서 센다
+  batch_used_b smallint not null default 0,
   seen_a date,                                     -- 각자 겹친 곳을 마지막으로 연 주. 겹친 수는 이 주까지 열린 것만 센다
   seen_b date,
   alert_off_a boolean not null default false,      -- 각자 이 친구의 겹침 알림을 끈다 (상대에게 보이지 않는다)
@@ -76,10 +79,11 @@ create table public.friend_hidden_places (
   check (lat is null or (lat between -90 and 90 and lng between -180 and 180)) -- NaN·Infinity도 거절한다
 );
 
--- 이 연결에서 비교에 넣은 장소와 그때의 이름 키 (키가 같은 장소만 같은 가게인지 판정한다)
+-- 이 연결에서 비교에 넣은 장소와 그때의 이름 키 (키가 같은 장소만 같은 가게인지 판정한다).
+-- 장소 id는 외래 키가 아니다. 두 회원의 삭제와 탈퇴가 같은 행을 다른 순서로 잠가 교착하기 때문이다. 장소를 지우면 friend_place_changed가 지운다
 create table public.friend_compared (
   pair_id uuid not null references public.friend_pairs (id) on delete cascade,
-  place_id uuid not null references public.places (id) on delete cascade,
+  place_id uuid not null,
   user_id uuid not null references auth.users (id) on delete cascade,
   k text not null,                                 -- friend_name_key(이름)
   b text not null,                                 -- friend_name_key(friend_base_name(이름))
@@ -87,11 +91,23 @@ create table public.friend_compared (
 );
 create index friend_compared_place_idx on public.friend_compared (place_id);
 
--- 드러난 겹친 곳. 어느 한쪽이 장소를 지우면 함께 지워진다
+-- 이름 키가 같은 쌍의 판정 결과. 같은 쌍을 매주 다시 판정하지 않는다
+create table public.friend_judged (
+  pair_id uuid not null references public.friend_pairs (id) on delete cascade,
+  place_a uuid not null,
+  place_b uuid not null,
+  same boolean not null,
+  seen date,                                       -- 숨겼거나 고쳐서 열지 못한 것을 확인한 주. 다음에는 뒤로 미룬다
+  primary key (pair_id, place_a, place_b)
+);
+create index friend_judged_a_idx on public.friend_judged (place_a);
+create index friend_judged_b_idx on public.friend_judged (place_b);
+
+-- 드러난 겹친 곳. 어느 한쪽이 장소를 지우면 함께 지운다 (friend_place_changed). 조회는 항상 places와 조인한다
 create table public.friend_matches (
   pair_id uuid not null references public.friend_pairs (id) on delete cascade,
-  place_a uuid not null references public.places (id) on delete cascade,
-  place_b uuid not null references public.places (id) on delete cascade,
+  place_a uuid not null,
+  place_b uuid not null,
   week date not null,                              -- 열린 주의 월요일
   source text not null default 'batch' check (source in ('batch', 'save')),
   saver uuid,                                      -- source = 'save'일 때 나중에 저장한 회원
@@ -134,7 +150,7 @@ create table public.friend_place_evidence (hash bytea primary key);
 do $$
 declare t text;
 begin
-  foreach t in array array['friend_profiles', 'friend_invites', 'friend_pairs', 'friend_blocks', 'friend_hidden_places', 'friend_compared', 'friend_matches', 'friend_reveals', 'friend_place_evidence'] loop
+  foreach t in array array['friend_profiles', 'friend_invites', 'friend_pairs', 'friend_blocks', 'friend_hidden_places', 'friend_compared', 'friend_judged', 'friend_matches', 'friend_reveals', 'friend_place_evidence'] loop
     execute format('alter table public.%I enable row level security', t);
     execute format('revoke all on table public.%I from public, anon, authenticated, service_role', t);
   end loop;
@@ -288,7 +304,8 @@ create function public.friend_limit(p text) returns integer language sql immutab
     when 'day_reveal' then 3        -- 저장할 때 하루에 열리는 곳 (저장한 회원마다). 저녁 알림에 적는 수의 상한이기도 하다
     when 'batch_compare' then 5     -- 주 1회 비교: 회원마다 한 주에 새로 비교하는 곳
     when 'batch_scan' then 300      -- 한 번의 비교에서 회원마다 살펴보는 곳 (같은 가게라 건너뛴 저장도 센다)
-    when 'batch_tries' then 3       -- 시간 안에 끝내지 못한 비교를 한 주에 시도하는 수. 마지막 시도는 끝난 곳까지만 기록한다
+    when 'batch_tries' then 3       -- 시간 안에 끝내지 못한 비교를 한 주에 시도하는 수. 마지막 시도는 판정을 마친 곳을 열고 그 주를 끝낸다. 첫 비교는 끝낼 때까지 이어서 한다
+    when 'batch_gap' then 10        -- 다음 시도까지의 간격(분). 시도할 때마다 늘어 60분까지
     when 'save_compare' then 15     -- 저장할 때: 연결마다 회원이 한 주에 비교하는 곳
     when 'save_days' then 3         -- 저장한 지 이 일수 안의 곳만 저장할 때 비교
     when 'instant_off_days' then 28 -- 바로 보고 감춘 적이 있으면 이 일수 동안 저녁에 함께 본다
@@ -408,14 +425,24 @@ create function public.friend_mark_evaded(p_user uuid, p_pair uuid, p_all boolea
      and (p_all or exists (select 1 from public.places pl where pl.id = r.saver_place and public.friend_is_hidden(pl)))
 $$;
 
--- 친구에게 보인 뒤의 삭제와 수정은 기록하지 않는다. 장소의 삭제와 수정은 이 트리거의 실패와 관계없이 처리한다.
--- 이미 잠긴 행은 다른 요청이 감춘 것으로 기록하는 중이다
+-- 지운 장소의 비교 기록과 겹친 곳을 지우고 감춘 기록을 남긴다. 친구에게 보인 뒤의 삭제와 수정은 감춘 것으로 기록하지 않는다.
+-- 장소의 삭제와 수정은 이 트리거의 실패와 관계없이 처리한다. 다른 트랜잭션이 잠근 행은 기다리지 않는다 (그 트랜잭션도 지우거나 감춘 것으로 기록하는 중이다).
+-- 남은 행은 friend_sweep이 지운다. 탈퇴하는 회원의 행은 연결과 함께 지워지므로 여기서 잠그지 않는다
 create function public.friend_place_changed() returns trigger language plpgsql security definer set search_path = '' as $$
 begin
+  if not exists (select 1 from auth.users u where u.id = old.user_id) then return null; end if;
   update public.friend_reveals r set evaded = true
    where r.id in (select x.id from public.friend_reveals x
                    where x.saver_place = old.id and x.instant and not x.evaded and x.shared_at > public.friend_now()
                      and exists (select 1 from public.friend_pairs f where f.id = x.pair_id) for update of x skip locked);
+  if tg_op = 'DELETE' then
+    delete from public.friend_matches m using (select x.pair_id, x.place_a, x.place_b from public.friend_matches x where x.place_a = old.id or x.place_b = old.id for update skip locked) y
+     where m.pair_id = y.pair_id and m.place_a = y.place_a and m.place_b = y.place_b;
+    delete from public.friend_judged m using (select x.pair_id, x.place_a, x.place_b from public.friend_judged x where x.place_a = old.id or x.place_b = old.id for update skip locked) y
+     where m.pair_id = y.pair_id and m.place_a = y.place_a and m.place_b = y.place_b;
+    delete from public.friend_compared c using (select x.pair_id from public.friend_compared x where x.place_id = old.id for update skip locked) y
+     where c.pair_id = y.pair_id and c.place_id = old.id;
+  end if;
   return null;
 exception when others then
   raise warning 'friend_place_changed: %', sqlstate;
@@ -427,6 +454,44 @@ create trigger friend_place_deleted after delete on public.places
 create trigger friend_place_edited after update on public.places
   for each row when ((old.place_name, old.address, old.lat, old.lng, old.origin) is distinct from (new.place_name, new.address, new.lat, new.lng, new.origin))
   execute function public.friend_place_changed();
+
+-- 탈퇴를 차례로 처리한다. 연결을 공유한 회원들이 동시에 탈퇴하면 연결, 초대, 차단 행을 서로 다른 순서로 잠근다.
+-- friend_profiles는 이 파일의 다른 테이블보다 먼저 만들어 탈퇴할 때 먼저 지워진다
+create function public.friend_profile_deleted() returns trigger language plpgsql security definer set search_path = '' as $$
+begin
+  perform pg_advisory_xact_lock(hashtextextended('friend_withdraw', 0));
+  return old;
+end;
+$$;
+create trigger friend_profile_deleted before delete on public.friend_profiles
+  for each row execute function public.friend_profile_deleted();
+
+-- 지운 장소나 끊긴 연결에 남은 기록을 지운다 (건너뛴 삭제, 취소된 삭제). p_pair가 있으면 그 연결만. 잠긴 행은 다음에 지운다
+create function public.friend_sweep(p_pair uuid, p_limit integer) returns void language plpgsql security definer set search_path = '' as $$
+begin
+  delete from public.friend_matches m using (
+    select x.pair_id, x.place_a, x.place_b from public.friend_matches x
+     where (p_pair is null or x.pair_id = p_pair)
+       and (not exists (select 1 from public.places pl where pl.id = x.place_a) or not exists (select 1 from public.places pl where pl.id = x.place_b)
+            or exists (select 1 from public.friend_pairs f where f.id = x.pair_id and not f.active))
+     limit p_limit for update of x skip locked) y
+   where m.pair_id = y.pair_id and m.place_a = y.place_a and m.place_b = y.place_b;
+  delete from public.friend_judged m using (
+    select x.pair_id, x.place_a, x.place_b from public.friend_judged x
+     where (p_pair is null or x.pair_id = p_pair)
+       and (not exists (select 1 from public.places pl where pl.id = x.place_a) or not exists (select 1 from public.places pl where pl.id = x.place_b)
+            or exists (select 1 from public.friend_pairs f where f.id = x.pair_id and not f.active))
+     limit p_limit for update of x skip locked) y
+   where m.pair_id = y.pair_id and m.place_a = y.place_a and m.place_b = y.place_b;
+  delete from public.friend_compared c using (
+    select x.pair_id, x.place_id from public.friend_compared x
+     where (p_pair is null or x.pair_id = p_pair)
+       and (not exists (select 1 from public.places pl where pl.id = x.place_id)
+            or exists (select 1 from public.friend_pairs f where f.id = x.pair_id and not f.active))
+     limit p_limit for update of x skip locked) y
+   where c.pair_id = y.pair_id and c.place_id = y.place_id;
+end;
+$$;
 
 -- 이번 주에 열린 곳 수와 주 상한. 연결한 주는 첫 공개를 포함해 10곳이다
 create function public.friend_week_room(p_pair uuid) returns integer language sql stable security definer set search_path = '' as $$
@@ -441,20 +506,27 @@ begin
 end;
 $$;
 
--- 이번 주 비교를 한 번 실행하고 새로 열린 장소 id(양쪽)를 돌려준다. 잠금 없이 2초 안에 계산하고 기록할 때만 연결 행을 잠근다.
+-- 이번 주 비교를 실행하고 새로 열린 장소 id(양쪽)를 돌려준다. 잠금 없이 2초 안에 계산하고 기록할 때만 연결 행을 잠근다.
+-- 시간 안에 끝내지 못해도 비교에 넣은 장소와 판정한 쌍을 기록해 다음 시도에서 이어서 한다. 단계마다 최소한의 양은 시간이 지나도 처리해 진행이 멈추지 않게 한다.
 -- 양쪽이 동시에 불러도 잠근 뒤 last_batch_week를 다시 확인해 한 번만 기록한다. 잠긴 행을 기다리지 않는다
 create function public.friend_run_batch(p_pair uuid) returns uuid[] language plpgsql security definer set search_path = '' as $$
 declare
   v_week constant date := public.friend_week();
-  v_deadline constant timestamptz := clock_timestamp() + interval '2 seconds';
+  v_now constant timestamptz := public.friend_now();
+  v_begun constant timestamptz := clock_timestamp();
   v_cap constant integer := public.friend_limit('candidates');
   p public.friend_pairs;
   v_first boolean;
+  v_try integer;              -- 앞서 끝내지 못한 시도의 수
+  v_last boolean;             -- 끝내지 못해도 판정을 마친 곳을 연다
   v_cutoff timestamptz;
+  v_until timestamptz;
   v_user uuid;
   v_room integer;
   v_scan integer;
-  v_ok boolean := true;
+  v_n integer;
+  v_ok boolean := true;       -- 모두 끝냈다
+  v_judged boolean := false;  -- 비교할 쌍의 판정을 모두 마쳤다
   v_pool public.places[];
   v_ks text[];
   v_bs text[];
@@ -465,112 +537,170 @@ declare
   v_users uuid[] := '{}';
   v_k text[] := '{}';
   v_b text[] := '{}';
-  v_hit_a uuid[] := '{}';     -- 같은 가게로 판정한 쌍
+  v_todo_a uuid[] := '{}';    -- 아직 판정하지 않은 쌍
+  v_todo_b uuid[] := '{}';
+  v_new_a uuid[] := '{}';     -- 이번에 판정한 쌍
+  v_new_b uuid[] := '{}';
+  v_same boolean[] := '{}';
+  v_same_a uuid[] := '{}';    -- 같은 가게인 쌍 (앞에서 판정한 것 포함)
+  v_same_b uuid[] := '{}';
+  v_hit_a uuid[] := '{}';     -- 열 수 있는 쌍
   v_hit_b uuid[] := '{}';
   v_good uuid[] := '{}';
   v_bad uuid[] := '{}';
   v_new uuid[] := '{}';
   v_a public.places;
   v_b_row public.places;
+  v_id uuid;
   r record;
   i integer;
 begin
+  -- 연결마다 동시에 한 번만 계산한다
+  if not exists (select 1 from public.friend_pairs f where f.id = p_pair and f.active and (f.last_batch_week is null or f.last_batch_week < v_week))
+     or not pg_try_advisory_xact_lock(hashtextextended('friend_batch:' || p_pair::text, 0)) then return v_new; end if;
   select * into p from public.friend_pairs f where f.id = p_pair and f.active and (f.last_batch_week is null or f.last_batch_week < v_week);
   if not found or not public.friend_is_active(p.user_a) or not public.friend_is_active(p.user_b)
-     or public.friend_is_paused(p.user_a) or public.friend_is_paused(p.user_b) then
+     or public.friend_is_paused(p.user_a) or public.friend_is_paused(p.user_b)
+     or (p.batch_tried_at <= v_now and p.batch_tried_at > v_now - make_interval(mins => public.friend_limit('batch_gap') * least(greatest(p.batch_tries, 1), 6))) then
     return v_new;
   end if;
-  -- 연결마다 동시에 한 번만 계산한다
-  if not pg_try_advisory_xact_lock(hashtextextended('friend_batch:' || p_pair::text, 0)) then return v_new; end if;
   v_first := p.last_batch_week is null;
+  v_try := case when v_first or p.batch_try_week = v_week then p.batch_tries else 0 end;
+  v_last := v_try + 1 >= public.friend_limit('batch_tries');
   v_cutoff := case when v_first then p.requested_at else v_week::timestamp at time zone 'Asia/Seoul' end;
 
   -- 1. 잠금 없이 계산
   begin
-    <<calc>>
-    begin
-      foreach v_user in array array[p.user_a, p.user_b] loop
-        v_room := public.friend_limit(case when v_first then 'first_compare' else 'batch_compare' end);
-        v_scan := public.friend_limit('batch_scan');
-        v_pool := array(
-          select pl::public.places from public.friend_pool(v_user) pl
-           where pl.created_at < v_cutoff
-             -- 저장할 때의 비교가 아직 볼 수 있는 저장은 남겨 둔다 (일요일 저녁 저장을 월요일 조회가 먼저 가져가지 않게)
-             and (v_first or pl.created_at <= p.connected_at or pl.created_at <= public.friend_now() - make_interval(days => public.friend_limit('save_days')))
-             and pl.visited_at is null and (pl.ends_on is null or pl.ends_on >= (now() at time zone 'Asia/Seoul')::date)
-             and not exists (select 1 from public.friend_compared c where c.pair_id = p.id and c.place_id = pl.id)
-           order by pl.created_at, pl.id);
-        v_ks := '{}'; v_bs := '{}';
-        foreach e in array v_pool loop
-          if clock_timestamp() > v_deadline then v_ok := false; exit calc; end if;
-          v_ks := v_ks || public.friend_name_key(e.place_name);
-          v_bs := v_bs || public.friend_name_key(public.friend_base_name(e.place_name));
-        end loop;
-        -- 새 이름부터 확인한다 (같은 가게를 여러 번 저장한 행이 앞에 쌓여도 새 이름이 밀리지 않게)
-        for r in
-          select n.o, n.k, n.b from unnest(v_ks, v_bs) with ordinality n (k, b, o)
-           order by exists (select 1 from public.friend_compared c where c.pair_id = p.id and c.user_id = v_user and (c.k = n.k or c.b = n.b)), n.o
-        loop
-          exit when v_room = 0 or v_scan = 0;
-          if clock_timestamp() > v_deadline then v_ok := false; exit calc; end if;
-          e := v_pool[r.o];
-          continue when public.friend_is_hidden(e);
-          v_scan := v_scan - 1;
-          -- 이름 키가 같은 주변의 비교한 곳만 판정한다. 같은 가게를 또 저장한 행은 비교한 수에 세지 않는다
-          v_near := array(
-            select pl::public.places from (
-              select c.place_id from public.friend_compared c where c.pair_id = p.id and c.user_id = v_user and (c.k = r.k or c.b = r.b)
-              union all
-              select n.id from unnest(v_ids, v_users, v_k, v_b) n (id, u, k, b) where n.u = v_user and (n.k = r.k or n.b = r.b)) y
-              join public.places pl on pl.id = y.place_id
-             where pl.origin = 'ai'
-               -- case라야 범위를 확인하기 전에 빼지 않는다
-               and case when pl.lat between -90 and 90 and pl.lng between -180 and 180 then abs(pl.lat - e.lat) < 0.0008 and abs(pl.lng - e.lng) < 0.0012 else false end
-             limit v_cap + 1);
-          continue when cardinality(v_near) > v_cap;
-          continue when exists (select 1 from unnest(v_near) n where public.friend_same_place(n.place_name, n.address, n.lat, n.lng, e.place_name, e.address, e.lat, e.lng));
-          v_ids := v_ids || e.id; v_users := v_users || v_user; v_k := v_k || r.k; v_b := v_b || r.b;
-          v_room := v_room - 1;
-        end loop;
+    -- 1-1. 비교에 넣을 장소. 회원마다 0.5초
+    foreach v_user in array array[p.user_a, p.user_b] loop
+      v_until := v_begun + case when v_user = p.user_a then interval '500 milliseconds' else interval '1 second' end;
+      v_room := public.friend_limit(case when v_first then 'first_compare' else 'batch_compare' end)
+        - case when v_try = 0 then 0 when v_user = p.user_a then p.batch_used_a else p.batch_used_b end;
+      continue when v_room <= 0;
+      v_scan := public.friend_limit('batch_scan');
+      v_pool := array(
+        select pl::public.places from public.friend_pool(v_user) pl
+         where pl.created_at < v_cutoff
+           -- 저장할 때의 비교가 아직 볼 수 있는 저장은 남겨 둔다 (일요일 저녁 저장을 월요일 조회가 먼저 가져가지 않게)
+           and (v_first or pl.created_at <= p.connected_at or pl.created_at <= v_now - make_interval(days => public.friend_limit('save_days')))
+           and pl.visited_at is null and (pl.ends_on is null or pl.ends_on >= (now() at time zone 'Asia/Seoul')::date)
+           and not exists (select 1 from public.friend_compared c where c.pair_id = p.id and c.place_id = pl.id)
+         -- 다시 시도할 때는 섞는다 (숨긴 곳이나 같은 가게만 확인하다가 매번 같은 곳에서 멈추지 않게)
+         order by case when v_try > 0 then random() end, pl.created_at, pl.id);
+      v_ks := '{}'; v_bs := '{}';
+      foreach e in array v_pool loop
+        if cardinality(v_bs) >= 20 and clock_timestamp() > v_until - interval '250 milliseconds' then v_ok := false; exit; end if;
+        v_ks := v_ks || public.friend_name_key(e.place_name);
+        v_bs := v_bs || public.friend_name_key(public.friend_base_name(e.place_name));
       end loop;
-
-      -- 이름 키가 같고 가까운 쌍만 판정한다. 한 곳에 걸린 쌍이 상한을 넘으면 애매한 것으로 처리한다
+      -- 새 이름부터 확인한다 (같은 가게를 여러 번 저장한 행이 앞에 쌓여도 새 이름이 밀리지 않게)
+      v_n := 0;
       for r in
-        with c as materialized (
-               select c.place_id as id, c.user_id, c.k, c.b from public.friend_compared c where c.pair_id = p.id
-               union all select n.id, n.u, n.k, n.b from unnest(v_ids, v_users, v_k, v_b) n (id, u, k, b)),
-             cp as materialized (
-               select c.*, pl.lat, pl.lng from c join public.places pl on pl.id = c.id and pl.user_id = c.user_id
-                where pl.origin = 'ai' and pl.lat between -90 and 90 and pl.lng between -180 and 180),
-             -- 한 회원에게 같은 이름이 너무 많으면 애매하다 (쌍이 수백만으로 늘지 않게)
-             many as materialized (select cp.k from cp group by cp.user_id, cp.k having count(*) > v_cap * 10),
-             manyb as materialized (select cp.b from cp group by cp.user_id, cp.b having count(*) > v_cap * 10),
-             m as materialized (
-               select a.id as a_id, o.id as b_id from cp a join cp o on o.k = a.k
-                where a.user_id = p.user_a and o.user_id = p.user_b and abs(a.lat - o.lat) < 0.0008 and abs(a.lng - o.lng) < 0.0012
-                  and not exists (select 1 from many g where g.k = a.k)
-               union
-               select a.id, o.id from cp a join cp o on o.b = a.b
-                where a.user_id = p.user_a and o.user_id = p.user_b and abs(a.lat - o.lat) < 0.0008 and abs(a.lng - o.lng) < 0.0012
-                  and not exists (select 1 from manyb g where g.b = a.b)),
-             n as (select m.*, count(*) over (partition by m.a_id) as na, count(*) over (partition by m.b_id) as nb from m)
-        select n.a_id, n.b_id from n where n.na <= v_cap and n.nb <= v_cap order by n.a_id, n.b_id
+        select n.o, n.k, n.b from unnest(v_ks, v_bs) with ordinality n (k, b, o)
+         order by exists (select 1 from public.friend_compared c where c.pair_id = p.id and c.user_id = v_user and (c.k = n.k or c.b = n.b)), n.o
       loop
-        if clock_timestamp() > v_deadline then v_ok := false; v_hit_a := '{}'; v_hit_b := '{}'; exit calc; end if;
-        select * into e from public.places pl where pl.id = r.a_id;
-        select * into x from public.places pl where pl.id = r.b_id;
-        continue when not public.friend_same_place(e.place_name, e.address, e.lat, e.lng, x.place_name, x.address, x.lat, x.lng);
-        foreach v_a in array array[e, x] loop
-          if not v_a.id = any (v_good) and not v_a.id = any (v_bad) then
-            if public.friend_is_analyzed(v_a) and not public.friend_is_hidden(v_a) then v_good := v_good || v_a.id; else v_bad := v_bad || v_a.id; end if;
+        exit when v_room = 0 or v_scan = 0;
+        if v_n >= 2 and clock_timestamp() > v_until then v_ok := false; exit; end if;
+        v_n := v_n + 1;
+        e := v_pool[r.o];
+        continue when public.friend_is_hidden(e);
+        v_scan := v_scan - 1;
+        -- 이름 키가 같은 주변의 비교한 곳만 판정한다. 같은 가게를 또 저장한 행은 비교한 수에 세지 않는다
+        v_near := array(
+          select pl::public.places from (
+            select c.place_id from public.friend_compared c where c.pair_id = p.id and c.user_id = v_user and (c.k = r.k or c.b = r.b)
+            union all
+            select n.id from unnest(v_ids, v_users, v_k, v_b) n (id, u, k, b) where n.u = v_user and (n.k = r.k or n.b = r.b)) y
+            join public.places pl on pl.id = y.place_id
+           where pl.origin = 'ai'
+             -- case라야 범위를 확인하기 전에 빼지 않는다
+             and case when pl.lat between -90 and 90 and pl.lng between -180 and 180 then abs(pl.lat - e.lat) < 0.0008 and abs(pl.lng - e.lng) < 0.0012 else false end
+           limit v_cap + 1);
+        continue when cardinality(v_near) > v_cap;
+        continue when exists (select 1 from unnest(v_near) n where public.friend_same_place(n.place_name, n.address, n.lat, n.lng, e.place_name, e.address, e.lat, e.lng));
+        v_ids := v_ids || e.id; v_users := v_users || v_user; v_k := v_k || r.k; v_b := v_b || r.b;
+        v_room := v_room - 1;
+      end loop;
+    end loop;
+
+    -- 1-2. 이름 키가 같고 가까운 쌍 중 아직 판정하지 않은 것만 판정한다. 한 곳에 걸린 쌍이 상한을 넘으면 애매한 것으로 처리한다
+    with c as materialized (
+           select c.place_id as id, c.user_id, c.k, c.b from public.friend_compared c where c.pair_id = p.id
+           union all select n.id, n.u, n.k, n.b from unnest(v_ids, v_users, v_k, v_b) n (id, u, k, b)),
+         cp as materialized (
+           select c.*, pl.lat, pl.lng from c join public.places pl on pl.id = c.id and pl.user_id = c.user_id
+            where pl.origin = 'ai' and pl.lat between -90 and 90 and pl.lng between -180 and 180),
+         -- 한 회원에게 같은 이름이 너무 많으면 애매하다 (쌍이 수백만으로 늘지 않게)
+         many as materialized (select cp.k from cp group by cp.user_id, cp.k having count(*) > v_cap * 10),
+         manyb as materialized (select cp.b from cp group by cp.user_id, cp.b having count(*) > v_cap * 10),
+         m as materialized (
+           select a.id as a_id, o.id as b_id from cp a join cp o on o.k = a.k
+            where a.user_id = p.user_a and o.user_id = p.user_b and abs(a.lat - o.lat) < 0.0008 and abs(a.lng - o.lng) < 0.0012
+              and not exists (select 1 from many g where g.k = a.k)
+           union
+           select a.id, o.id from cp a join cp o on o.b = a.b
+            where a.user_id = p.user_a and o.user_id = p.user_b and abs(a.lat - o.lat) < 0.0008 and abs(a.lng - o.lng) < 0.0012
+              and not exists (select 1 from manyb g where g.b = a.b)),
+         n as (select m.*, count(*) over (partition by m.a_id) as na, count(*) over (partition by m.b_id) as nb from m),
+         w as (select n.a_id, n.b_id, case when f.pair_id is not null then true else j.same end as same
+                 from n
+                 left join public.friend_judged j on j.pair_id = p.id and j.place_a = n.a_id and j.place_b = n.b_id
+                 left join public.friend_matches f on f.pair_id = p.id and f.place_a = n.a_id and f.place_b = n.b_id
+                where n.na <= v_cap and n.nb <= v_cap)
+    select coalesce(array_agg(w.a_id order by w.a_id, w.b_id) filter (where w.same is null), '{}'),
+           coalesce(array_agg(w.b_id order by w.a_id, w.b_id) filter (where w.same is null), '{}'),
+           coalesce(array_agg(w.a_id order by w.a_id, w.b_id) filter (where w.same), '{}'),
+           coalesce(array_agg(w.b_id order by w.a_id, w.b_id) filter (where w.same), '{}')
+      into v_todo_a, v_todo_b, v_same_a, v_same_b from w;
+    v_until := v_begun + interval '1800 milliseconds';
+    for i in 1 .. cardinality(v_todo_a) loop
+      if i > 20 and clock_timestamp() > v_until then v_ok := false; exit; end if;
+      select * into e from public.places pl where pl.id = v_todo_a[i];
+      select * into x from public.places pl where pl.id = v_todo_b[i];
+      v_same := v_same || coalesce(public.friend_same_place(e.place_name, e.address, e.lat, e.lng, x.place_name, x.address, x.lat, x.lng), false);
+      if v_same[i] then v_same_a := v_same_a || e.id; v_same_b := v_same_b || x.id; end if;
+    end loop;
+    v_judged := v_ok;
+
+    -- 1-3. 열 수 있는 쌍. 판정하지 않은 쌍이 남은 곳은 열지 않는다. 숨겼거나 고친 곳은 빼고 상대의 여러 곳과 맞으면 애매하다
+    if v_judged or v_last then
+      v_until := v_begun + interval '2 seconds';
+      v_n := 0;
+      for r in
+        with h as materialized (select h.a_id, h.b_id from unnest(v_same_a, v_same_b) h (a_id, b_id)),
+             open as materialized (select m.place_a, m.place_b from public.friend_matches m where m.pair_id = p.id),
+             wait as materialized (select t.a_id, t.b_id from unnest(v_todo_a, v_todo_b) with ordinality t (a_id, b_id, o) where t.o > cardinality(v_same))
+        select h.a_id, h.b_id,
+               array(select y.b_id from h y where y.a_id = h.a_id and y.b_id <> h.b_id) as other_b,
+               array(select y.a_id from h y where y.b_id = h.b_id and y.a_id <> h.a_id) as other_a
+          from h join public.places a on a.id = h.a_id join public.places b on b.id = h.b_id
+          left join public.friend_judged j on j.pair_id = p.id and j.place_a = h.a_id and j.place_b = h.b_id
+         where not exists (select 1 from open o where o.place_a = h.a_id) and not exists (select 1 from open o where o.place_b = h.b_id)
+           and not exists (select 1 from wait y where y.a_id = h.a_id) and not exists (select 1 from wait y where y.b_id = h.b_id)
+         order by j.seen nulls first, greatest(a.created_at, b.created_at), h.a_id, h.b_id
+      loop
+        exit when cardinality(v_hit_a) >= public.friend_limit(case when v_first then 'first_reveal' else 'batch_reveal' end) + v_cap;
+        if v_n >= 5 and clock_timestamp() > v_until then v_ok := false; exit; end if;
+        v_n := v_n + 1;
+        foreach v_id in array array[r.a_id, r.b_id] || r.other_a || r.other_b loop
+          exit when r.a_id = any (v_bad) or r.b_id = any (v_bad);
+          if not v_id = any (v_good) and not v_id = any (v_bad) then
+            select * into e from public.places pl where pl.id = v_id;
+            if found and public.friend_is_analyzed(e) and not public.friend_is_hidden(e) then v_good := v_good || v_id; else v_bad := v_bad || v_id; end if;
           end if;
         end loop;
-        if e.id = any (v_good) and x.id = any (v_good) then v_hit_a := v_hit_a || e.id; v_hit_b := v_hit_b || x.id; end if;
+        if r.a_id = any (v_good) and r.b_id = any (v_good) and not (r.other_a || r.other_b) && v_good then
+          v_hit_a := v_hit_a || r.a_id; v_hit_b := v_hit_b || r.b_id;
+        end if;
       end loop;
-    end calc;
+      -- 열 수 있는 만큼 찾았으면 나머지를 확인하지 못해도 끝낸 것이다
+      v_ok := v_ok or (v_judged and cardinality(v_hit_b) >= public.friend_limit(case when v_first then 'first_reveal' else 'batch_reveal' end));
+    end if;
   exception when query_canceled or others then
     if sqlstate <> '57014' then raise warning 'friend_run_batch: %', sqlstate; end if;
-    v_ok := false; v_hit_a := '{}'; v_hit_b := '{}';
+    v_ok := false;
+    -- 판정 도중이면 열지 않는다. 다음 시도에서 이어서 한다
+    if not v_judged then v_hit_a := '{}'; v_hit_b := '{}'; end if;
   end;
 
   -- 2. 기록. 회원 → 연결 순서로 잠근다
@@ -582,44 +712,55 @@ begin
        or public.friend_is_paused(p.user_a) or public.friend_is_paused(p.user_b) then
       return v_new;
     end if;
-    -- 시간 안에 끝내지 못했으면 시도한 수를 남긴다. 마지막 시도면 이번 주를 끝낸다
-    i := case when p.batch_try_week = v_week then p.batch_tries else 0 end + 1;
-    if not v_ok and i < public.friend_limit('batch_tries') then
-      update public.friend_pairs f set batch_try_week = v_week, batch_tries = i where f.id = p.id;
-      return v_new;
-    end if;
-    for i in 1 .. cardinality(v_ids) loop
+    perform public.friend_sweep(p.id, 1000);
+    if v_try = 0 then p.batch_used_a := 0; p.batch_used_b := 0; end if;
+    for i in 1 .. cardinality(v_b) loop
       -- 지우는 중이거나 이미 지운 장소는 건너뛴다
       perform 1 from public.places pl where pl.id = v_ids[i] for key share skip locked;
       continue when not found;
       insert into public.friend_compared (pair_id, place_id, user_id, k, b) values (p.id, v_ids[i], v_users[i], v_k[i], v_b[i]) on conflict do nothing;
+      if v_users[i] = p.user_a then p.batch_used_a := p.batch_used_a + 1; else p.batch_used_b := p.batch_used_b + 1; end if;
     end loop;
-    -- 첫 비교가 늦게 실행돼도 그 주에 저장으로 열린 곳을 더해 첫 상한을 넘지 않는다
-    v_room := case when v_first then public.friend_limit('first_reveal') - (select count(*)::integer from public.friend_reveals f where f.pair_id = p.id and f.week = v_week)
-                   else least(public.friend_limit('batch_reveal'), public.friend_week_room(p.id)) end;
-    for r in
-      with m as materialized (select * from unnest(v_hit_a, v_hit_b) h (a_id, b_id)),
-           u as (select m.*, count(*) over (partition by m.a_id) as na, count(*) over (partition by m.b_id) as nb from m)
-      select u.a_id, u.b_id from u
-        join public.places a on a.id = u.a_id join public.places b on b.id = u.b_id
-       where u.na = 1 and u.nb = 1   -- 상대의 여러 곳과 맞으면 애매하다
-         and not exists (select 1 from public.friend_matches f where f.pair_id = p.id and (f.place_a = u.a_id or f.place_b = u.b_id))
-       order by greatest(a.created_at, b.created_at), u.a_id
-       limit greatest(0, v_room) + v_cap
-    loop
-      exit when v_room <= 0;
-      select * into v_a from public.places pl where pl.id = r.a_id for key share skip locked;
-      continue when not found;
-      select * into v_b_row from public.places pl where pl.id = r.b_id for key share skip locked;
-      continue when not found;
-      -- 계산하는 동안 숨기거나 고친 곳은 열지 않는다
-      continue when public.friend_is_hidden(v_a) or public.friend_is_hidden(v_b_row) or not public.friend_is_analyzed(v_a) or not public.friend_is_analyzed(v_b_row);
-      v_room := v_room - 1;
-      insert into public.friend_matches (pair_id, place_a, place_b, week, shared_at) values (p.id, r.a_id, r.b_id, v_week, public.friend_now());
-      perform public.friend_add_reveal(p.id, case when v_first then 'first' else 'batch' end, v_a, v_b_row, null, false, null);
-      v_new := v_new || r.a_id || r.b_id;
-    end loop;
-    update public.friend_pairs f set last_batch_week = v_week where f.id = p.id;
+    insert into public.friend_judged (pair_id, place_a, place_b, same)
+    select p.id, t.a_id, t.b_id, t.same from unnest(v_todo_a, v_todo_b, v_same) t (a_id, b_id, same)
+     where t.same is not null
+       and exists (select 1 from public.friend_compared c where c.pair_id = p.id and c.place_id = t.a_id)
+       and exists (select 1 from public.friend_compared c where c.pair_id = p.id and c.place_id = t.b_id)
+    on conflict do nothing;
+    update public.friend_judged j set seen = v_week
+      from (select y.place_a, y.place_b from public.friend_judged y where y.pair_id = p.id and y.same and (y.place_a = any (v_bad) or y.place_b = any (v_bad)) for update skip locked) y
+     where j.pair_id = p.id and j.place_a = y.place_a and j.place_b = y.place_b;
+    if v_ok or v_last or (v_first and v_judged) then
+      -- 첫 공개는 여러 번에 나눠 열어도 10곳이고 그 주에 저장으로 열린 곳을 더해 10곳을 넘지 않는다
+      v_room := case when v_first then public.friend_limit('first_reveal')
+                       - (select count(*)::integer from public.friend_reveals f where f.pair_id = p.id and (f.week = v_week or f.kind = 'first'))
+                     else least(public.friend_limit('batch_reveal'), public.friend_week_room(p.id)) end;
+      for r in
+        select h.a_id, h.b_id from unnest(v_hit_a, v_hit_b) h (a_id, b_id)
+          join public.places a on a.id = h.a_id join public.places b on b.id = h.b_id
+         where not exists (select 1 from public.friend_matches f where f.pair_id = p.id and (f.place_a = h.a_id or f.place_b = h.b_id))
+         order by greatest(a.created_at, b.created_at), h.a_id
+      loop
+        exit when v_room <= 0;
+        select * into v_a from public.places pl where pl.id = r.a_id for key share skip locked;
+        continue when not found;
+        select * into v_b_row from public.places pl where pl.id = r.b_id for key share skip locked;
+        continue when not found;
+        -- 계산하는 동안 숨기거나 고친 곳은 열지 않는다
+        continue when public.friend_is_hidden(v_a) or public.friend_is_hidden(v_b_row) or not public.friend_is_analyzed(v_a) or not public.friend_is_analyzed(v_b_row);
+        v_room := v_room - 1;
+        insert into public.friend_matches (pair_id, place_a, place_b, week, shared_at) values (p.id, r.a_id, r.b_id, v_week, public.friend_now());
+        perform public.friend_add_reveal(p.id, case when v_first then 'first' else 'batch' end, v_a, v_b_row, null, false, null);
+        v_new := v_new || r.a_id || r.b_id;
+      end loop;
+    end if;
+    if v_ok or (v_last and not v_first) then
+      update public.friend_pairs f set last_batch_week = v_week, batch_try_week = null, batch_tries = 0, batch_tried_at = null, batch_used_a = 0, batch_used_b = 0 where f.id = p.id;
+    else
+      -- 끝내지 못했다. 다음 시도에서 이어서 한다
+      update public.friend_pairs f set batch_try_week = v_week, batch_tries = least(v_try + 1, 1000), batch_tried_at = v_now,
+             batch_used_a = p.batch_used_a, batch_used_b = p.batch_used_b where f.id = p.id;
+    end if;
   exception when query_canceled or others then
     if sqlstate not in ('57014', '55P03') then raise warning 'friend_run_batch: %', sqlstate; end if;
     return '{}';
@@ -628,10 +769,12 @@ begin
 end;
 $$;
 
--- 장소를 지우는 중인 행은 건너뛴다 (장소 삭제와 교착하지 않게). 삭제가 취소돼 남은 행은 끊긴 연결에서 보이지 않고 다시 연결할 때 지운다
+-- 장소를 지우는 중인 행은 건너뛴다 (장소 삭제와 교착하지 않게). 삭제가 취소돼 남은 행은 끊긴 연결에서 보이지 않고 friend_sweep이나 다시 연결할 때 지운다
 create function public.friend_clear_pair(p_pair uuid) returns void language plpgsql security definer set search_path = '' as $$
 begin
   delete from public.friend_matches f using (select m.place_a, m.place_b from public.friend_matches m where m.pair_id = p_pair for update skip locked) x
+   where f.pair_id = p_pair and f.place_a = x.place_a and f.place_b = x.place_b;
+  delete from public.friend_judged f using (select m.place_a, m.place_b from public.friend_judged m where m.pair_id = p_pair for update skip locked) x
    where f.pair_id = p_pair and f.place_a = x.place_a and f.place_b = x.place_b;
   delete from public.friend_compared f using (select c.place_id from public.friend_compared c where c.pair_id = p_pair for update skip locked) x
    where f.pair_id = p_pair and f.place_id = x.place_id;
@@ -711,6 +854,7 @@ begin
     v_code := v_code || substr('0123456789ABCDEFGHJKMNPQRSTVWXYZ', 1 + get_byte(v_bytes, i) % 32, 1);
   end loop;
   insert into public.friend_invites (inviter_id, code_hash, expires_at) values (v_uid, public.friend_code_hash(v_code), v_exp) returning id into v_id;
+  perform public.friend_sweep(null, 1000);
   return jsonb_build_object('id', v_id, 'code', v_code, 'expires_at', v_exp);
 end;
 $$;
@@ -887,6 +1031,7 @@ declare
   v_keys text[];
 begin
   if p_excluded is null then raise exception 'BAD_REQUEST' using errcode = '22023'; end if;
+  perform public.friend_lock_users(v_uid, v_uid);
   select * into r from public.places pl where pl.id = p_place_id and pl.user_id = v_uid;
   if not found then raise exception 'NOT_FOUND' using errcode = 'P0002'; end if;
   if not public.friend_valid_point(r.lat, r.lng) then r.lat := null; r.lng := null; end if;

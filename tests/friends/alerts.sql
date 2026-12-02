@@ -631,6 +631,35 @@ set role service_role;
 select public.friend_alert_prepare(), public.friend_alert_claim(10), public.friend_alert_tickets();
 do $$ begin perform t.fails('발송 역할도 토큰 표를 직접 읽을 수 없다', 'select * from public.friend_push_tokens', '42501'); end $$;
 reset role;
+-- 건너뛴 삭제로 남은 기록: 보이지 않고, 새 공개를 막지 않고, 지워진다
+do $$
+declare p uuid; q uuid; v uuid;
+begin
+  perform t.clean();
+  p := t.pair(1, 2);
+  perform t.old(2, '온량', 37.5);
+  v := t.put(1, '온량', 37.5);
+  insert into public.friend_matches (pair_id, place_a, place_b, week, shared_at) values (p, v, t.uid(901), public.friend_week(), public.friend_now());
+  insert into public.friend_judged (pair_id, place_a, place_b, same) values (p, v, t.uid(901), true);
+  insert into public.friend_compared (pair_id, place_id, user_id, k, b) values (p, t.uid(901), t.uid(2), '온량', '온량');
+  perform t.eq('지운 장소의 남은 겹친 곳은 보이지 않는다', t.names(1, p), '{}'::text[]);
+  perform t.eq('지운 장소의 남은 겹친 곳은 수에 세지 않는다', (public.friend_state() #>> '{friends,0,overlap_count}')::integer, 0);
+  perform t.eq('지운 장소의 남은 겹친 곳이 새 안내를 막지 않는다', t.notice(1), array['친구2:온량']);
+  perform t.login(1); perform public.friend_create_invite();
+  perform t.eq('지운 장소의 남은 기록을 지운다', (select count(*) from public.friend_matches where place_b = t.uid(901)) + (select count(*) from public.friend_judged where place_b = t.uid(901)) + (select count(*) from public.friend_compared where place_id = t.uid(901)), 0::bigint);
+  perform t.eq('살아 있는 겹친 곳은 남긴다', (select count(*) from public.friend_matches), 1::bigint);
+  update public.friend_pairs set active = false, ended_at = now();
+  perform public.friend_sweep(null, 1000);
+  perform t.eq('끊긴 연결에 남은 기록을 지운다', (select count(*) from public.friend_matches) + (select count(*) from public.friend_judged) + (select count(*) from public.friend_compared), 0::bigint);
+  update public.friend_pairs set active = true, ended_at = null;
+  insert into public.friend_compared (pair_id, place_id, user_id, k, b) values (p, t.uid(901), t.uid(2), '온량', '온량');
+  perform t.at('2026-12-08 10:00'); perform t.names(1, p);
+  perform t.eq('주 1회 비교가 그 연결에 남은 기록을 지운다', (select count(*) from public.friend_compared where place_id = t.uid(901)), 0::bigint);
+  delete from auth.users where id = t.uid(2);
+  perform t.eq('탈퇴하면 판정 기록까지 지워진다', (select count(*) from public.friend_judged) + (select count(*) from public.friend_compared) + (select count(*) from public.friend_reveals), 0::bigint);
+  perform t.eq('서버 역할도 판정 기록을 읽지 못한다', has_table_privilege('service_role', 'public.friend_judged', 'select'), false);
+  perform t.eq('정리 함수를 부를 수 없다', has_function_privilege('authenticated', 'public.friend_sweep(uuid, integer)', 'execute'), false);
+end $$;
 select t.clean();
 \o
 \echo 알림 시나리오 통과

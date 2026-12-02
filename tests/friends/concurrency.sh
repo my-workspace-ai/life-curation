@@ -240,29 +240,57 @@ for kind in C N S D; do
   t0=$(now_ms); sql -At -c "$(login 2)" -c "select public.friend_overlaps('$pid')" >/dev/null; t1=$(now_ms)
   echo "ok 주 1회 비교 $kind: 처음 ${first}ms, 끝난 뒤 $((t1 - t0))ms, 시도 $(q "select batch_tries from public.friend_pairs where id = '$pid'")"
 done
-# 계산을 일부러 느리게 해도(숨김 확인마다 0.1초) 2초에 멈추고 시도를 기록하며 세 번이면 이번 주를 끝낸다. 계산하는 동안 잠금이 없다
-batch_setup D
-sql -c "update public.friend_pairs set last_batch_week = null, requested_at = now() where user_a = t.uid(1)" >/dev/null
+# 계산을 일부러 느리게 해도(숨김 확인마다 0.1초) 2초 남짓에 멈추고 끝난 곳까지 남긴다. 첫 비교는 끝낼 때까지 첫 비교이고 10분 안에는 다시 계산하지 않는다
+now_at() { printf "select set_config('t.now', '%s+09', false)" "$1"; }
+look() { sql -At -c "set client_min_messages = error" -c "$(now_at "$1")" -c "$(login 1)" -c "select public.friend_overlaps('$pid')" 2>&1 | tail -1; }
+progress() { q "select coalesce(last_batch_week::text, '-') || ' ' || batch_tries || ' ' || (select count(*) from public.friend_compared c where c.pair_id = f.id) || ' ' || (select count(*) from public.friend_matches m where m.pair_id = f.id) from public.friend_pairs f where f.id = '$pid'"; }
+first_setup() {
+  batch_setup D
+  sql -o /dev/null -c "$(now_at '2026-12-02 10:00')" -c "delete from public.posts where user_id in (t.uid(1), t.uid(2))" -c "update public.friend_pairs set last_batch_week = null, requested_at = now() where user_a = t.uid(1)" \
+    -c "select t.heap2(n, 100, '가게나라#호', 3e-3, '45 days', 'a') from unnest(array[1, 2]) n"
+}
+first_setup
 hidden=$(sql -At -c "select pg_get_functiondef('public.friend_is_hidden(public.places)'::regprocedure)")
-sql -c "create or replace function public.friend_is_hidden(p public.places) returns boolean language plpgsql stable security definer set search_path = '' as 'begin perform pg_sleep(0.1); return false; end'" >/dev/null
-tries=""
-for k in 1 2 3 4; do
-  sql -At -c "set client_min_messages = error" -c "$(login 1)" -c "select public.friend_overlaps('$pid')" >"$tmp/slow" 2>&1 & slow=$!
-  sleep 1
-  out=$(sql -At -c "set lock_timeout = '300ms'" -c "$(login 2)" -c "select public.friend_set_alert('$pid', true)" 2>&1 | tail -1)
-  case "$out" in *ERROR*) echo "계산하는 동안 연결이 잠김: $out"; exit 1 ;; esac
-  wait $slow
-  if grep -q ERROR "$tmp/slow"; then echo "느린 주 1회 비교 오류"; cat "$tmp/slow"; exit 1; fi
-  tries="$tries $(q "select batch_tries || case when last_batch_week is null then '' else '끝' end from public.friend_pairs where id = '$pid'")"
-done
+slow_hidden="create or replace function public.friend_is_hidden(p public.places) returns boolean language plpgsql stable security definer set search_path = '' as 'begin perform pg_sleep(0.1); return false; end'"
+sql -c "$slow_hidden" >/dev/null
+look '2026-12-02 10:00' >"$tmp/slow" & slow=$!
+sleep 1
+out=$(sql -At -c "set lock_timeout = '300ms'" -c "$(login 2)" -c "select public.friend_set_alert('$pid', true)" 2>&1 | tail -1)
+case "$out" in *ERROR*) echo "계산하는 동안 연결이 잠김: $out"; exit 1 ;; esac
+wait $slow
+if grep -q ERROR "$tmp/slow"; then echo "느린 주 1회 비교 오류"; cat "$tmp/slow"; exit 1; fi
+set -- $(progress); n=$3
+[ "$1 $2" = "- 1" ] && [ "$n" -ge 4 ] || { echo "느린 첫 비교의 진행이 남지 않음: $*"; exit 1; }
+look '2026-12-02 10:05' >/dev/null; set -- $(progress); [ "$2 $3" = "1 $n" ] || { echo "10분 안에 다시 계산함: $*"; exit 1; }
+look '2026-12-02 10:11' >/dev/null; look '2026-12-02 10:40' >/dev/null; look '2026-12-02 11:30' >/dev/null; set -- $(progress)
+[ "$1 $2" = "- 4" ] && [ "$3" -gt "$n" ] || { echo "첫 비교의 진행이 쌓이지 않음: $*"; exit 1; }
 sql -c "$hidden" >/dev/null
-[ "$tries" = " 1 2 2끝 2끝" ] || { echo "느린 비교의 시도 기록이 다름:$tries"; exit 1; }
-echo "ok 느린 주 1회 비교는 세 번까지 ($tries )"
+look '2026-12-02 14:00' >/dev/null; set -- $(progress)
+[ "$3 $4" = "200 10" ] && [ "$1" = 2026-11-30 ] || { echo "회복한 뒤의 첫 비교가 다름: $*"; exit 1; }
+look '2026-12-08 10:00' >/dev/null; set -- $(progress); [ "$4" = 12 ] || { echo "다음 주 공개가 다름: $*"; exit 1; }
+echo "ok 느린 첫 비교는 진행을 남기고 회복하면 100곳, 10곳 공개"
+# 회복하지 않아도 진행이 쌓여 첫 비교가 끝난다
+first_setup; sql -c "$slow_hidden" >/dev/null
+for k in $(seq 1 45); do look "2026-12-$(printf %02d $((2 + k / 12))) $(printf %02d $((k % 12 * 2))):00" >/dev/null; set -- $(progress); [ "$1" = - ] || break; done
+sql -c "$hidden" >/dev/null
+[ "$1" != - ] && [ "$3 $4" = "200 10" ] || { echo "느린 첫 비교가 끝나지 않음: $*"; exit 1; }
+echo "ok 계속 느려도 첫 비교가 끝난다 (시도 $k)"
+# 이미 비교한 곳이 많은 연결: 판정이 느려도(한 쌍에 5ms, 1,000쌍) 판정한 쌍을 다시 판정하지 않아 열린다
+first_setup
+sql -o /dev/null -c "update public.friend_pairs set last_batch_week = '2026-11-23' where id = '$pid'" -c "delete from public.posts where user_id in (t.uid(1), t.uid(2))" \
+  -c "select t.heap2(n, 1000, '가게나라#호', 3e-3, '45 days', 'c') from unnest(array[1, 2]) n" \
+  -c "insert into public.friend_compared (pair_id, place_id, user_id) select '$pid', id, user_id from public.places where user_id in (t.uid(1), t.uid(2))"
+same=$(sql -At -c "select pg_get_functiondef(oid) from pg_proc where proname = 'friend_same_place'")
+sql -c "alter function public.friend_same_place rename to friend_same_place_fast" -c "create function public.friend_same_place(p_name1 text, p_addr1 text, p_lat1 double precision, p_lng1 double precision, p_name2 text, p_addr2 text, p_lat2 double precision, p_lng2 double precision) returns boolean language plpgsql volatile set search_path = '' as 'begin perform pg_sleep(0.005); return public.friend_same_place_fast(\$1, \$2, \$3, \$4, \$5, \$6, \$7, \$8); end'" >/dev/null
+for d in 02 08 15 22 29; do for h in 10 11 13; do look "2026-12-$d $h:00" >/dev/null; done; done; set -- $(progress)
+sql -c "drop function public.friend_same_place" -c "alter function public.friend_same_place_fast rename to friend_same_place" >/dev/null
+[ "$4" -ge 4 ] || { echo "비교한 곳이 많은 느린 연결이 열리지 않음: $*"; exit 1; }
+echo "ok 비교한 곳이 많은 느린 연결도 열린다 ($4곳)"
 # 동시에 같은 연결의 비교를 여러 번 불러도 계산은 하나뿐이고, 계산하는 동안 피해자의 요청이 잠금을 기다리지 않는다
 attack() { # 공격자의 반복 조회. 같은 주에 계속 계산하도록 시도 수를 되돌린다 (실제 공격보다 강하다)
   touch "$tmp/go"
   for k in 1 2 3 4 5 6; do ( while [ -e "$tmp/go" ]; do sql -At -c "$(login 1)" -c "select public.friend_overlaps('$pid')" >>"$tmp/attack" 2>&1 || true; done ) & done
-  ( while [ -e "$tmp/go" ]; do sql -c "update public.friend_pairs set last_batch_week = public.friend_week() - 7, batch_tries = 0 where id = '$pid'" >/dev/null 2>&1 || true; sleep 0.2; done ) &
+  ( while [ -e "$tmp/go" ]; do sql -c "update public.friend_pairs set last_batch_week = public.friend_week() - 7, batch_tries = 0, batch_tried_at = null where id = '$pid'" >/dev/null 2>&1 || true; sleep 0.2; done ) &
   sleep 1
 }
 stop() { rm -f "$tmp/go"; wait; }
@@ -308,6 +336,55 @@ for k in 1 2 3 4 5; do
   [ "$(q "select bool_and(evaded) from public.friend_reveals where instant")" = t ] || { echo "감춘 기록이 없음"; exit 1; }
 done
 echo "ok 장소 삭제와 연결 끊기 동시 실행"
+# 10-5. 두 회원의 장소 삭제와 탈퇴: 교착이 없고 지운 장소의 기록과 탈퇴한 회원의 기록이 남지 않는다
+sql -o /dev/null -c "alter system set deadlock_timeout = '100ms'" -c "select pg_reload_conf()"
+sql -o /dev/null <<'X7'
+create function t.both(cnt integer) returns void language plpgsql as $f$
+declare f uuid;
+begin
+  perform t.reset();
+  insert into auth.users (id, created_at) select t.uid(n), now() from generate_series(1, 2) n;
+  insert into public.friend_profiles (user_id, nickname) select t.uid(n), '가' from generate_series(1, 2) n;
+  insert into public.friend_pairs (user_a, user_b, requested_at, accepted_at, connected_at) values (t.uid(1), t.uid(2), now(), now(), now() - interval '1 day') returning id into f;
+  perform t.heap2(n, cnt, '가게나라#호', 3e-3, '45 days', 'a') from generate_series(1, 2) n;
+  insert into public.friend_compared (pair_id, place_id, user_id) select f, id, user_id from public.places;
+  insert into public.friend_matches (pair_id, place_a, place_b, week, source, saver, shared_at)
+  select f, a.id, b.id, public.friend_week(), 'save', t.uid(1 + (random() < 0.5)::integer), now() + interval '1 day' from public.places a join public.places b on b.place_name = a.place_name and b.user_id = t.uid(2) where a.user_id = t.uid(1);
+  insert into public.friend_reveals (pair_id, kind, day, week, place_a, place_b, saver, saver_place, instant, shared_at, keys, lat, lng)
+  select f, 'save', current_date, m.week, m.place_a, m.place_b, m.saver, case when m.saver = t.uid(1) then m.place_a else m.place_b end, true, m.shared_at, '{}', 0, 0 from public.friend_matches m;
+end $f$;
+X7
+left() { q "select (select count(*) from public.friend_compared c where not exists (select 1 from public.places p where p.id = c.place_id)) + (select count(*) from public.friend_matches m where not exists (select 1 from public.places p where p.id = m.place_a) or not exists (select 1 from public.places p where p.id = m.place_b)) + (select count(*) from public.friend_reveals r where not exists (select 1 from public.friend_pairs p where p.id = r.pair_id)) + (select count(*) from public.friend_profiles f where not exists (select 1 from auth.users u where u.id = f.user_id))"; }
+# 오류를 빠짐없이 본다 (q는 마지막 줄만 남긴다)
+all_lines() { sql -At -c "set client_min_messages = error" -c "$1" 2>&1 || true; }
+race() { # 이름, 두 문장
+  local bad=0 k
+  for k in $(seq 1 25); do
+    sql -o /dev/null -c "select t.both(200)"
+    pid=$(q "select id from public.friend_pairs")
+    all_lines "$(login 1) ${2//PID/$pid}" >"$tmp/w1" & all_lines "$(login 2) ${3//PID/$pid}" >"$tmp/w2" & wait
+    if grep -q 'ERROR\|deadlock' "$tmp/w1" "$tmp/w2"; then bad=$((bad + 1)); cat "$tmp/w1" "$tmp/w2" | grep ERROR | head -1; fi
+    [ "$(left)" = 0 ] || { echo "$1: 지운 장소나 회원의 기록이 남음 $(left)"; exit 1; }
+  done
+  [ "$bad" = 0 ] || { echo "$1: 교착 $bad/25"; exit 1; }
+  echo "ok $1 25회 교착 0"
+}
+mine1="delete from public.posts where user_id = t.uid(1)"; mine2="delete from public.posts where user_id = t.uid(2)"
+race "전체 삭제 + 탈퇴" "$mine1" "delete from auth.users where id = t.uid(2)"
+race "서로 전체 삭제" "$mine1" "$mine2"
+race "서로 반대 순서로 삭제" "do \$\$ declare x uuid; begin for x in select id from public.places where user_id = t.uid(1) order by created_at loop delete from public.places where id = x; end loop; end \$\$" "do \$\$ declare x uuid; begin for x in select id from public.places where user_id = t.uid(2) order by created_at desc loop delete from public.places where id = x; end loop; end \$\$"
+race "서로 탈퇴" "delete from auth.users where id = t.uid(1)" "delete from auth.users where id = t.uid(2)"
+race "전체 삭제 + 끊기" "$mine1" "select public.friend_disconnect('PID')"
+race "전체 삭제 + 차단" "$mine1" "select public.friend_block('PID', null)"
+race "비교 + 전체 삭제" "select public.friend_overlaps('PID')" "$mine2"
+race "비교 + 탈퇴" "do \$\$ begin perform public.friend_overlaps('PID'); exception when sqlstate 'P0002' then null; end \$\$" "delete from auth.users where id = t.uid(2)"
+# 숨기기와 같은 회원의 탈퇴 (숨긴 행을 먼저 잠그면 교착한다)
+for k in 1 2 3 4 5 6 7 8 9 10; do
+  sql -o /dev/null -c "select t.both(30)" -c "insert into public.friend_hidden_places (user_id, key, lat, lng) select distinct user_id, k, lat, lng from public.places, unnest(public.friend_hide_keys(place_name)) k where user_id = t.uid(1)"
+  all_lines "$(login 1) do \$\$ declare x uuid; begin for x in select id from public.places where user_id = t.uid(1) loop perform public.friend_set_place_excluded(x, true); end loop; exception when foreign_key_violation or sqlstate 'P0002' or insufficient_privilege then null; end \$\$" >"$tmp/w1" & all_lines "delete from auth.users where id = t.uid(1)" >"$tmp/w2" & wait
+  if grep -q deadlock "$tmp/w1" "$tmp/w2"; then echo "숨기기와 탈퇴 교착"; cat "$tmp/w1" "$tmp/w2"; exit 1; fi
+done
+echo "ok 숨기기와 탈퇴 동시 실행"
 rm -r "$tmp"
 # 11. 오류를 삼키는 함수 안에서도 교착·시간 초과·중복 키가 없었다 (서버 로그로 확인)
 if docker logs "$cid" 2>&1 | grep -E 'deadlock detected|friend_compare_saves:|friend_run_batch:|friend_place_changed:|friend_alert_compare:'; then echo "삼킨 오류가 있음"; exit 1; fi
