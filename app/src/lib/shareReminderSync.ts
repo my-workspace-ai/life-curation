@@ -8,6 +8,7 @@ import { Platform } from 'react-native';
 import shareConstants from '../../plugins/share-extension/constants.json';
 import { loadForgottenReminders } from './forgottenReminder';
 import { markReminderShown } from './reminderLogStorage';
+import { enqueueReminderShown, flushReminderOutbox } from './reminderOutboxStorage';
 import { sharedKeychain } from './sharedKeychain';
 import { buildShareReminderStore, consumedReminders, parseShareReminderStore, serializeShareReminderStore, SHARE_REMINDER_MAX } from './shareReminder';
 import { supabase } from './supabase';
@@ -34,7 +35,12 @@ export async function absorbShareReminderUsage(): Promise<void> {
     const userId = await currentUserId();
     if (!userId) return;
     const store = parseShareReminderStore(await sharedKeychain.getItem(KEY));
-    for (const { placeId, at } of consumedReminders(store, userId)) await markReminderShown(placeId, at);
+    const consumed = consumedReminders(store, userId);
+    for (const { placeId, at } of consumed) await markReminderShown(placeId, at);
+    // 관리자 지표용 서버 기록 (알림을 보낸 시각 기준). 키체인 값을 새로 쓰기 전에 대기열에 저장하고,
+    // 전송은 기다리지 않는다. 실패한 기록은 다음 동기화 때 다시 보낸다
+    await enqueueReminderShown(consumed.map(({ placeId, at }) => ({ userId, placeId, at: at.getTime() })));
+    void flushReminderOutbox(userId);
   } catch (e) {
     console.log(`[share-reminder] absorb error=${String(e)}`);
   }

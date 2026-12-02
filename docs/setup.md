@@ -165,13 +165,14 @@ npx expo run:ios --device <UDID> --configuration Release
 - VIP: 최고 관리자는 앱 관리자 화면 "회원" 탭에서 회원을 눌러 VIP를 지정하거나 해제한다(`admin_set_user_role`, 마이그레이션 `20261202100000_admin_vip_role.sql`). VIP는 가격 정책이 도입되면 최고 등급 플랜을 결제 없이 쓴다. 지금은 `my_plan()`이 VIP·최고 관리자에게 `premium`을 돌려주는 것까지만 한다. 앱에서는 일반 ↔ VIP만 바꿀 수 있고 본인과 최고 관리자의 역할은 바꿀 수 없다.
 - 사용 현황·비용은 `analyze_events` 기록으로 계산한다. 기록은 이 마이그레이션과 함수를 배포한 뒤부터 쌓인다. URL·캡션·IP는 저장하지 않고 180일 뒤 지운다.
 - 비용 단가(환율 ₩1,400, Haiku 5.5 입력 $0.10·출력 $0.50 / 100만 토큰, HikerAPI 무료 100회)는 `app/src/lib/adminCost.ts`의 `COST_RATES`에 있다. HikerAPI 호출당 단가를 정하면 `hikerapiUsdPerCall`에 넣고 앱을 다시 빌드한다. 정하기 전에는 비용이 "₩—"로 나온다.
+- 지표·한도·실패 탭(마이그레이션 `20261202180000_admin_insights.sql`, 함수 `admin`): `supabase db push --linked` → `analyze`·`places`·`admin` 함수 배포(병합 시 CI 자동) → 앱 새 빌드 순서로 반영한다. 새 secret은 없다(`admin`은 analyze와 같은 `HIKERAPI_KEY`를 사용한다). 한도는 관리자 화면 "한도" 탭에서 바꾸고, 바꾼 값은 1분 안에 함수에 적용된다. 지표 정의와 판단 근거는 `docs/product/admin.md`에 있다.
 
 ## 7. (선택) `redesign/expo-supabase`에 병합되면 자동 배포
 GitHub 저장소 → Settings → Secrets and variables → Actions 에 추가:
 - `SUPABASE_ACCESS_TOKEN`: Supabase 대시보드 → Account → Access Tokens에서 발급
 - `SUPABASE_PROJECT_REF`: 1단계 프로젝트의 ref
 
-추가하면 `.github/workflows/ci.yml`이 **`redesign/expo-supabase`** push(병합) 때 테스트 통과 후 `analyze`를 자동 배포한다. 없으면 테스트만 돈다.
+추가하면 `.github/workflows/ci.yml`이 **`redesign/expo-supabase`** push(병합) 때 테스트 통과 후 `analyze`·`places`·`admin`을 자동 배포한다. 없으면 테스트만 돈다.
 - `main`은 재설계 이전 구버전이라 배포하지 않는다.
 - DB 마이그레이션이 들어간 변경은 **병합 전에** 마이그레이션을 먼저 적용한다(`supabase db push`). 함수가 먼저 배포돼도 분석은 되지만, 테이블이 생길 때까지 캐시·호출 제한·저장이 조용히 꺼진다(로그 `cache=error`·`quota=error`·`save_error=`).
 - 수동 배포: GitHub → Actions → ci → Run workflow → 브랜치 `redesign/expo-supabase` 선택.
@@ -193,7 +194,7 @@ GitHub 저장소 → Settings → Secrets and variables → Actions 에 추가:
 `analyze`는 인증 없는 공개 주소라, 앱에서 주소와 키를 꺼내면 누구나 호출해 Claude·YouTube·HikerAPI 사용량을 소모시킬 수 있다.
 - **적용됨 (로그인 없이):** 같은 게시물 결과 캐시(30일) + 호출 제한(IP당 시간 10·하루 30, 서비스 전체 하루 150). 마이그레이션 적용 후 동작한다 (4단계).
   전체 한도 150회/일 = 최악의 경우 월 약 4,500회 외부 분석. Claude Haiku 5.5($0.10/$0.50 per MTok, 호출당 약 $0.0006)로는 월 $3 안팎이고,
-  나머지 예산은 HikerAPI(Instagram 몫, 요금제에 따라 다름)에 남긴다. 지인 베타 사용량이 늘면 `ANALYZE_LIMIT_GLOBAL_DAY`로 올린다.
+  나머지 예산은 HikerAPI(Instagram 몫, 요금제에 따라 다름)에 남긴다. 지인 베타 사용량이 늘면 관리자 화면 "한도" 탭에서 올린다(최대 500회/일, 근거는 `docs/product/admin.md` 3절). 한도 탭 값이 환경변수 `ANALYZE_LIMIT_*`보다 우선하고, 한도 탭이 기본값 상태일 때만 환경변수가 적용된다. 환경변수 값은 한도 탭에 보이지 않으므로 설정하지 않는다.
 - 알려진 한계(전체 한도가 실패 요청도 셈, 공유 링크 캐시 중복, 동시 요청 미병합 등)는 `supabase/functions/analyze/README.md` "알려진 한계".
 - **남은 일:** IP 헤더는 위조될 수 있고 여러 IP를 쓰는 공격은 전체 한도로만 막힌다 (그때는 정상 사용자도 그날 막힘). 카카오 로그인이 생겼으니 로그인 사용자 단위 한도(`rateLimitSubject`만 바꾸면 됨)나 로그인 필수로 바꾸는 것을 베타 전에 정한다.
 - App Store에 낼 때는 카카오 로그인이 있으면 **Sign in with Apple**도 넣어야 하고(가이드라인 4.8, 유료 개발자 계정 필요), 계정을 만들 수 있으면 **앱 안 계정 삭제** 기능도 필요하다 (5.1.1(v)).

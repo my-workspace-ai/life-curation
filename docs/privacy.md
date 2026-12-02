@@ -13,6 +13,7 @@ Life Curation(이하 "앱")은 영상 게시물에서 장소를 정리해 저장
 | 저장한 장소 | 장소 이름·주소·카테고리·메뉴·좌표, 직접 추가하거나 고친 내용 | 로그인한 상태로 분석하거나 장소를 편집할 때 |
 | 코스와 후기 | 코스 이름·동네·날짜·인원·이동수단, 코스에 넣은 장소, 장소별 별점과 후기 글 | 코스를 저장하거나 후기를 쓸 때 |
 | 이용 기록 | 요청 시각, 플랫폼, 처리 결과, 찾은 장소 수 | 분석을 요청할 때 |
+| 알림 이용 기록 | 다시 보여 준 저장 장소, 보여 준 경로(결과 화면·공유 완료 알림), 시각, 코스 도착 알림을 연 코스 장소와 시각 | 로그인한 상태로 잊은 장소 알림을 보거나 코스 도착 알림을 열 때 |
 | 접속 정보 | IP 주소의 해시값(원래 IP는 저장하지 않음) | 분석을 요청할 때 (과도한 호출 제한용) |
 
 앱은 연락처, 사진첩, 광고 식별자를 수집하지 않습니다.
@@ -32,6 +33,8 @@ Life Curation(이하 "앱")은 영상 게시물에서 장소를 정리해 저장
 - 장소 검색과 좌표 보강으로 지도 링크를 만듭니다.
 - 같은 게시물을 다시 분석할 때 저장된 결과를 돌려주고, 과도한 호출을 제한합니다.
 - 서비스 장애를 확인하고 이용 현황을 집계합니다.
+- 저장한 장소가 실제 방문으로 이어지는지, 잊은 장소 알림과 코스 도착 알림이 방문과 후기로 이어지는지 집계합니다.
+- 분석이 실패하거나 장소·위치를 찾지 못한 게시물을 관리자가 확인해 분석 품질을 고칩니다. 이때 관리자는 이미 저장된 게시물의 링크와 캡션 앞부분, AI가 찾은 장소 이름·주소만 확인하며, 누가 저장했는지와 직접 추가한 장소는 확인하지 않습니다.
 
 ## 3. 처리를 맡기는 곳
 
@@ -51,7 +54,7 @@ Life Curation(이하 "앱")은 영상 게시물에서 장소를 정리해 저장
 - 저장한 게시물과 장소, 코스와 후기: 사용자가 지우거나 계정을 삭제할 때까지
 - 분석 결과 캐시: 30일이 지나면 순차 삭제
 - 호출 제한 기록: 2일이 지나면 순차 삭제
-- 이용 기록: 180일이 지나면 순차 삭제
+- 이용 기록, 알림 이용 기록: 180일이 지나면 순차 삭제 (알림 이용 기록은 해당 장소나 코스를 지우면 함께 삭제)
 
 ## 5. 삭제 방법
 
@@ -70,4 +73,4 @@ Life Curation(이하 "앱")은 영상 게시물에서 장소를 정리해 저장
 
 ## Summary (English)
 
-Life Curation collects your Kakao account identifier and nickname (optional: profile image, email), the post links and captions you share, the places you save or edit, the courses and reviews you save, request logs, and a hashed IP address for rate limiting. It does not collect contacts, photos, or advertising identifiers. GPS location is never sent to or stored on our servers: only when you start a course and allow location access, the app checks on your device whether you stay near a course place (150 m radius) to send a review reminder, and it stops when you end the course, mark it done, or after 12 hours. Data is processed by Supabase (Seoul), Kakao, Anthropic (captions, and course taste text with candidate place names), Google (YouTube Data API), TikTok oEmbed, and HikerAPI only as needed for each feature. Courses you choose to publish are shown to other signed-in users with an anonymous nickname, including each place's name, address, coordinates, category, and rating, plus the course title, area, transport, total distance, and publish time (no Kakao name, photo, date, or party size); review text is shown only if you choose, and editing it turns that off. Copies another member saved from your public course remain after you unpublish or delete it. We record when you accept the public course rules, reports you file, and authors you hide. Saved posts, courses, and reviews are kept until you delete them or your account; analysis cache is kept 30 days, and request logs are deleted progressively after 180 days. You can delete posts and places in the app, or request full account deletion at seonghun127@gmail.com.
+Life Curation collects your Kakao account identifier and nickname (optional: profile image, email), the post links and captions you share, the places you save or edit, the courses and reviews you save, request logs, records of which saved places were resurfaced to you (and where) and of course arrival notifications you opened, and a hashed IP address for rate limiting. It does not collect contacts, photos, or advertising identifiers. GPS location is never sent to or stored on our servers: only when you start a course and allow location access, the app checks on your device whether you stay near a course place (150 m radius) to send a review reminder, and it stops when you end the course, mark it done, or after 12 hours. Data is processed by Supabase (Seoul), Kakao, Anthropic (captions, and course taste text with candidate place names), Google (YouTube Data API), TikTok oEmbed, and HikerAPI only as needed for each feature. Courses you choose to publish are shown to other signed-in users with an anonymous nickname, including each place's name, address, coordinates, category, and rating, plus the course title, area, transport, total distance, and publish time (no Kakao name, photo, date, or party size); review text is shown only if you choose, and editing it turns that off. Copies another member saved from your public course remain after you unpublish or delete it. We record when you accept the public course rules, reports you file, and authors you hide. To measure whether saved places lead to visits and to improve analysis quality, the administrator may review saved post links, the start of captions, and AI-extracted place names and addresses without seeing who saved them; places you add yourself are not reviewed. Saved posts, courses, and reviews are kept until you delete them or your account; analysis cache is kept 30 days, and request logs and notification records are deleted progressively after 180 days. You can delete posts and places in the app, or request full account deletion at seonghun127@gmail.com.

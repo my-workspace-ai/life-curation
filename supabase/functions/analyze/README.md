@@ -95,8 +95,9 @@ supabase functions deploy analyze --no-verify-jwt
 - **순서: `db push` → `functions deploy`.** 테이블 없이 새 함수가 먼저 뜨면 캐시·한도 호출이 실패해 로그에 `cache=error`·`quota=error`가 남고,
   분석은 한도 없이 계속된다 (fail-open).
 - `SUPABASE_URL`·`SUPABASE_SERVICE_ROLE_KEY`는 Supabase가 Edge Function에 자동으로 넣어 준다. **secrets set 할 필요 없고, 앱에는 절대 넣지 않는다.**
-- 한도 조정(선택): `supabase secrets set ANALYZE_LIMIT_IP_HOUR=10 ANALYZE_LIMIT_IP_DAY=30 ANALYZE_LIMIT_GLOBAL_DAY=150`
-  (0 = 그 한도 끔). 바꾼 뒤 함수가 새 값을 읽도록 `supabase functions deploy analyze --no-verify-jwt`를 다시 한다.
+- 한도 조정: 앱 관리자 화면 "한도" 탭에서 바꾼다(1분 안에 적용, 재배포 불필요). 적용 순서는 한도 탭 값(`app_settings`) > 환경변수
+  `ANALYZE_LIMIT_IP_HOUR`·`ANALYZE_LIMIT_IP_DAY`·`ANALYZE_LIMIT_GLOBAL_DAY` > 코드 기본값이다. 환경변수는 한도 탭에 보이지 않고 0이면 그 한도가 꺼지므로
+  설정하지 않는다. 이미 있으면 `supabase secrets unset`으로 지우고 함수를 다시 배포한다.
 
 ### 배포 후 확인
 ```bash

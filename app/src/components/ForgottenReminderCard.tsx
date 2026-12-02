@@ -10,6 +10,7 @@ import { PLATFORM_LABEL } from '@/lib/analyzeClient';
 import { fadeStage } from '@/lib/fading';
 import { deadlineBadge } from '@/lib/placeDeadline';
 import type { ForgottenReminder } from '@/lib/forgottenReminder';
+import { logReminderShown } from '@/lib/reminderEvents';
 import { markReminderShown } from '@/lib/reminderLogStorage';
 import { fontSize, fontWeight, lineHeight, reminderCard, spacing, type Colors } from '@/theme/tokens';
 import { useThemedStyles } from '@/theme/useTheme';
@@ -32,7 +33,10 @@ export function ForgottenReminderCard({ reminder, onOpenPlace, recordShown = tru
   const { copy } = reminder;
 
   useEffect(() => {
-    if (recordShown) void markReminderShown(c.placeId);
+    if (!recordShown) return;
+    void markReminderShown(c.placeId);
+    // 관리자 지표(리마인드 → 방문)용 서버 기록. 같은 날 같은 장소는 서버가 한 번만 기록한다
+    void logReminderShown(c.placeId, 'result');
   }, [recordShown, c.placeId]);
 
   const platform = c.platform ? PLATFORM_LABEL[c.platform] : null;

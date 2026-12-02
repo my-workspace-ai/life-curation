@@ -15,9 +15,11 @@ import {
   arrangeSaved, centroid, fillAnchor, legDistances, neighbors, normalizeSlots, pickFill,
 } from "../_shared/course.ts";
 import type { CourseCandidate, CourseSlot, LatLng, Transport } from "../_shared/course.ts";
-import { applyTaste, normalizeTaste, withoutAvoided } from "../_shared/courseTaste.ts";
+import { DEFAULT_TASTE_LIMITS, applyTaste, normalizeTaste, withoutAvoided } from "../_shared/courseTaste.ts";
 import { tasteEventRow } from "../_shared/events.ts";
 import type { TasteLimits } from "../_shared/courseTaste.ts";
+import { applySearchSettings, applyTasteSettings, readSettings } from "../_shared/settings.ts";
+import type { SettingsSource } from "../_shared/settings.ts";
 import type { MapLinks } from "../_shared/maps.ts";
 import { RPC_TIMEOUT_MS, SAVE_LIMITS } from "../_shared/posts.ts";
 import { authHeaders, normalizeSupabaseUrl } from "../_shared/supabase.ts";
@@ -85,6 +87,8 @@ export interface PlacesDeps {
   searchLimits?: SearchLimits;
   /** course 전용 한도 (기본 시간 10회·하루 30회). search 버킷도 함께 1 쓴다 */
   courseLimits?: SearchLimits;
+  /** 관리자가 바꾼 한도 (app_settings, _shared/settings.ts). 값이 있으면 위 세 한도보다 우선. 못 읽으면 위 값 그대로 */
+  settings?: SettingsSource | null;
   now?: () => Date;
   log?: (line: string) => void;
 }
@@ -429,14 +433,21 @@ async function consumeSearchQuota(store: AnalyzeStore, plan: SearchQuotaItem[], 
 async function consumeUserQuota(deps: PlacesDeps, userId: string, log: (l: string) => void): Promise<void> {
   if (!deps.store) return;
   const now = (deps.now ?? (() => new Date()))();
-  await consumeSearchQuota(deps.store, searchQuotaPlan(userId, deps.searchLimits ?? DEFAULT_SEARCH_LIMITS, now), log);
+  const v = await readSettings(deps.settings);
+  await consumeSearchQuota(deps.store, searchQuotaPlan(userId, applySearchSettings(deps.searchLimits ?? DEFAULT_SEARCH_LIMITS, v, "search"), now), log);
 }
 
 /** course 한도: course 전용 + search 공통 버킷을 함께 1씩 쓴다 */
 async function consumeCourseQuota(deps: PlacesDeps, userId: string, log: (l: string) => void): Promise<void> {
   if (!deps.store) return;
   const now = (deps.now ?? (() => new Date()))();
-  const plan = courseQuotaPlan(userId, deps.courseLimits ?? DEFAULT_COURSE_LIMITS, deps.searchLimits ?? DEFAULT_SEARCH_LIMITS, now);
+  const v = await readSettings(deps.settings);
+  const plan = courseQuotaPlan(
+    userId,
+    applySearchSettings(deps.courseLimits ?? DEFAULT_COURSE_LIMITS, v, "course"),
+    applySearchSettings(deps.searchLimits ?? DEFAULT_SEARCH_LIMITS, v, "search"),
+    now,
+  );
   await consumeSearchQuota(deps.store, plan, log);
 }
 
@@ -728,7 +739,8 @@ async function course(body: Record<string, unknown>, deps: PlacesDeps, log: (l: 
     const now = (deps.now ?? (() => new Date()))();
     const startedMs = Date.now();
     const t = await applyTaste(userId, req.taste, candidates, {
-      apiKey: deps.anthropicApiKey, fetch: deps.fetch, store: deps.store, limits: deps.tasteLimits, now,
+      apiKey: deps.anthropicApiKey, fetch: deps.fetch, store: deps.store,
+      limits: applyTasteSettings(deps.tasteLimits ?? DEFAULT_TASTE_LIMITS, await readSettings(deps.settings)), now,
     });
     // Claude 토큰을 관리자 비용 화면(analyze_events)에 남긴다. 기록 실패는 로그만 (코스 응답은 막지 않는다)
     const usage = t.usage;

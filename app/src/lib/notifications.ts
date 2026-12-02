@@ -10,7 +10,9 @@ import * as Notifications from 'expo-notifications';
 
 import { backgroundShareStatusOf, notificationRouteOf, type BackgroundShareStatus, type NotificationPermission } from './backgroundShare';
 import { useSession } from './auth';
+import { courseArrivalStopOf } from './adminInsights';
 import { courseNotificationRouteOf } from './courseVisit';
+import { logCourseArrivalOpened } from './reminderEvents';
 import { authAvailable } from './supabase';
 
 // 앱을 보고 있을 때 도착한 알림도 배너로 보여 준다 (다른 공유가 끝났을 수 있다)
@@ -106,6 +108,9 @@ export function useNotificationRouting(ready: boolean) {
       // "잊은 곳 보기" 버튼이면 리마인드 장소의 게시물로 (backgroundShare.notificationRouteOf)
       const route = notificationRouteOf(data, response.actionIdentifier) ?? courseNotificationRouteOf(data);
       console.log(`[notification] open route=${route ?? 'none'}`);
+      // 코스 도착 알림을 열었으면 관리자 코스 퍼널용으로 서버에 남긴다 (실패해도 이동은 그대로)
+      const arrivalStop = courseArrivalStopOf(data);
+      if (arrivalStop) void logCourseArrivalOpened(arrivalStop);
       // 같은 응답을 다음 실행에 다시 처리하지 않게 비운다
       Notifications.clearLastNotificationResponse();
       if (route) router.push(route as never);

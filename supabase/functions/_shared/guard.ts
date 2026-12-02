@@ -81,6 +81,8 @@ export interface AnalyzeStore {
   consumeQuota(requests: QuotaRequest[]): Promise<number>;
   /** 요청 기록 한 행 추가 (_shared/events.ts). 없으면 기록하지 않는다 */
   insertEvent?(row: AnalyzeEventRow): Promise<void>;
+  /** 운영 설정 행 (app_settings). 없으면 코드 기본값만 사용한다 (_shared/settings.ts) */
+  readSettings?(): Promise<unknown>;
 }
 
 // ---------------------------------------------------------------- 캐시

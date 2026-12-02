@@ -2,6 +2,7 @@
 import { handleAnalyze } from "./handler.ts";
 import { rateLimitsFromEnv } from "../_shared/guard.ts";
 import { createPostgrestStore } from "../_shared/store.ts";
+import { settingsFromStore } from "../_shared/settings.ts";
 
 const fetchFn = (input: string, init?: RequestInit) => fetch(input, init);
 
@@ -14,6 +15,8 @@ const store = createPostgrestStore({
 });
 if (!store) console.log("[analyze] store=off (SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY 없음) → 캐시·호출 제한 꺼짐");
 const limits = rateLimitsFromEnv((name) => Deno.env.get(name));
+// 관리자 화면에서 바꾼 한도 (app_settings). 60초 캐시, 못 읽으면 위 limits 그대로
+const settings = settingsFromStore(store, (line) => console.log(line));
 if (!Deno.env.get("KAKAO_REST_API_KEY")) console.log("[analyze] warn=KAKAO_REST_API_KEY 없음 → 좌표 보강 꺼짐");
 const ipSalt = Deno.env.get("ANALYZE_IP_SALT") || undefined;
 if (store && !ipSalt) {
@@ -29,6 +32,7 @@ Deno.serve((req: Request) =>
     kakaoRestApiKey: Deno.env.get("KAKAO_REST_API_KEY") || undefined,
     store,
     limits,
+    settings,
     ipSalt,
     // Edge Functions에 자동 주입. 없으면 저장만 끄고 분석은 그대로
     supabaseUrl: Deno.env.get("SUPABASE_URL"),

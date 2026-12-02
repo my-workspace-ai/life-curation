@@ -18,6 +18,8 @@ import type { CollectedPost, ErrorCode, FetchLike, LocatedPlace, Place, Platform
 import { autoSave, findExisting, resolveUser } from "../_shared/save.ts";
 import type { SaveResult } from "../_shared/posts.ts";
 import { EventRecorder, recordEvent } from "../_shared/events.ts";
+import { applyAnalyzeSettings, readSettings } from "../_shared/settings.ts";
+import type { SettingsSource } from "../_shared/settings.ts";
 
 export interface AnalyzeDeps {
   fetch: FetchLike;
@@ -32,8 +34,10 @@ export interface AnalyzeDeps {
   log?: (line: string) => void;
   /** 결과 캐시 + 호출 제한 저장소 (_shared/store.ts). 없으면 둘 다 끈다 */
   store?: AnalyzeStore | null;
-  /** 호출 한도 (기본 DEFAULT_RATE_LIMITS) */
+  /** 호출 한도 (기본 DEFAULT_RATE_LIMITS). settings에 값이 있으면 그 값이 우선 */
   limits?: RateLimits;
+  /** 관리자가 바꾼 한도 (app_settings, _shared/settings.ts). 없거나 못 읽으면 limits 그대로 */
+  settings?: SettingsSource | null;
   now?: () => Date;
   /** IP 해시용 HMAC 키 (ANALYZE_IP_SALT). 없으면 SHA-256 */
   ipSalt?: string;
@@ -239,7 +243,8 @@ async function runAnalyze(
       }
     }
     if (!outcome) {
-      const quota = await consumeQuota(store, () => rateLimitSubject(req, deps.ipSalt), deps.limits ?? DEFAULT_RATE_LIMITS, now(), log);
+      const limits = applyAnalyzeSettings(deps.limits ?? DEFAULT_RATE_LIMITS, await readSettings(deps.settings));
+      const quota = await consumeQuota(store, () => rateLimitSubject(req, deps.ipSalt), limits, now(), log);
       if (!quota.ok) return fail("RATE_LIMITED", quota.message, undefined, { "Retry-After": String(quota.retryAfterSeconds) });
     }
   }

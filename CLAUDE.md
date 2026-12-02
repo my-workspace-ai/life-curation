@@ -38,6 +38,7 @@
   - **운영 반영 대기**: `ANALYZE_IP_SALT` secret → `supabase db push`(두 마이그레이션) → 함수 배포(CI 자동). 카카오·Supabase Auth 설정, 실기기 검증 미완.
   - 백엔드 미배포 상태면 실기기 앱은 구버전 서버(`result`만)도 1개짜리 `places`로 처리한다.
   - **관리자 화면** (2026-12-02, 코드 완료·운영 미배포): 앱 `/admin`(탭: 회원 / 사용 / 비용·수입). 회원 역할 `user_profiles.role`(`user`|`super_admin`, 가입 트리거 + backfill, 변경은 SQL Editor만). 최고 관리자에게만 "내 장소"에 "관리자" 링크. 데이터는 security definer RPC `admin_overview`·`admin_list_users`·`admin_daily_usage`·`admin_month_usage`로만 읽고 각 함수가 `is_super_admin()`을 검사(일반 회원 42501). 요청 기록 `analyze_events`(요청당 1행, service_role만, URL·캡션·IP 없음, BAD_REQUEST·UNSUPPORTED_URL 제외, 180일 정리): Claude 토큰·HikerAPI 호출·YouTube unit·캐시·결과. 비용 단가는 `app/src/lib/adminCost.ts` `COST_RATES`(HikerAPI 단가 미정 → "₩—"). 수입은 가안 가격 × 화면 입력 전환율 × 30일 활성 회원 시뮬레이션(저장 안 함). 마이그레이션 `20261202090000_admin.sql`, 지정 절차 `docs/setup.md` 6-2. **운영 반영 완료**(2026-12-02: db push·analyze 배포·super_admin 1명 지정).
+  - **관리자 화면 고도화** (2026-12-02, 코드 완료·운영 미배포): 탭 지표(첫 탭) / 한도 / 실패 추가, 상단 80% 한도 경고. 지표는 `admin_core_metrics()`(저장 → 가 봤어요, 방문까지 일수, 주간 활성, 리마인드 → 방문, 코스 퍼널, 최고 관리자 데이터 제외). 리마인드 노출·코스 도착 알림 열람은 `reminder_events`(본인 것만 `log_reminder_shown`·`log_course_arrival_opened` RPC, 180일). 한도 9개는 `app_settings`(service_role만 읽기, `admin_set_setting`으로 범위 검증·이력)로 옮기고 `_shared/settings.ts`가 60초 캐시로 읽음(실패 시 코드 기본값). HikerAPI 잔액은 새 함수 `admin`이 `/sys/balance`로 조회(실패 시 요청 기록 추정). 실패 탭은 `admin_failure_insights()`(회원 식별자 없이, AI 장소만). 새 탭 코드는 `app/src/components/admin/`. 마이그레이션 `20261202180000_admin_insights.sql`, 설계 `docs/product/admin.md`.
   - **VIP 역할** (2026-12-02): `user` < `vip` < `super_admin`. 최고 관리자가 앱 "회원" 탭에서 일반 ↔ VIP 지정·해제(`admin_set_user_role`, 본인·최고 관리자 대상 불가, `role_updated_at/by` 기록). VIP = 가격 정책 도입 뒤 최고 등급 플랜 무료. 연결점 `my_plan()`(VIP·최고 관리자 `premium`, 나머지 `free`). 회원 목록 이메일은 `auth.users.email`이 비면 카카오 identity 이메일을 가려서 표시. 마이그레이션 `20261202100000_admin_vip_role.sql`.
 
 ### POC 실기기 검증 결과 (2026-12-01)
@@ -143,9 +144,10 @@ places (
 │       └── theme/                ← tokens.ts (라이트·다크), useTheme.ts
 ├── supabase/
 │   ├── config.toml               ← [functions.analyze] verify_jwt = false
-│   ├── migrations/               ← 캐시·호출 제한(090000), posts·places·thumbnails(100000), posts·places 권한(110000), 관리자(20261202090000: user_profiles·analyze_events·admin_* RPC), VIP 역할(20261202100000). 새 테이블은 GRANT를 직접 적는다 (기본 권한 없음)
+│   ├── migrations/               ← 캐시·호출 제한(090000), posts·places·thumbnails(100000), posts·places 권한(110000), 관리자(20261202090000: user_profiles·analyze_events·admin_* RPC), VIP 역할(20261202100000), 관리자 고도화(20261202180000: app_settings·reminder_events·지표·실패 RPC). 새 테이블은 GRANT를 직접 적는다 (기본 권한 없음)
 │   └── functions/
 │       ├── analyze/              ← index.ts(진입점), handler.ts, README.md
+│       ├── admin/                ← 관리자 전용(HikerAPI 잔액). 사용자 토큰으로 is_super_admin() 확인
 │       └── _shared/              ← platform, claude, places, maps, save·auth·posts·thumbnail·supabase·deadline(저장), guard·store(캐시·호출 제한), events(요청 기록), types, collectors/{youtube,tiktok,instagram} (+ __tests__)
 └── tests/e2e/                    ← 공유 문구 → extractUrl → handleAnalyze 통합 테스트
 ```

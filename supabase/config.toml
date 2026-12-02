@@ -9,3 +9,7 @@ verify_jwt = false
 [functions.places]
 # analyze와 같은 이유로 게이트웨이 JWT 검증을 끄고, 함수가 GET /auth/v1/user 로 사용자 토큰을 확인한다 (비로그인은 AUTH_REQUIRED).
 verify_jwt = false
+
+[functions.admin]
+# 관리자 전용(HikerAPI 잔액). analyze·places와 같이 게이트웨이 검증을 끄고, 함수가 사용자 토큰으로 is_super_admin()을 확인한다.
+verify_jwt = false
