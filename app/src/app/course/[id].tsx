@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Stack, router, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { ActivityIndicator, Alert, Linking, Platform, RefreshControl, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Linking, Platform, RefreshControl, ScrollView, StyleSheet, Switch, Text, View, type ScrollViewInstance } from 'react-native';
 
 import { Button } from '@/components/Button';
-import { CourseStopRow } from '@/components/CourseStopRow';
+import { CourseMap } from '@/components/CourseMap';
+import { CourseSheet } from '@/components/CourseSheet';
+import { CourseTimelineRow } from '@/components/CourseTimelineRow';
 import { Message } from '@/components/Message';
 import { Appear } from '@/components/Motion';
 import { PressableScale } from '@/components/PressableScale';
@@ -25,6 +27,7 @@ import {
   type SavedCourse,
   type SavedCourseStop,
 } from '@/lib/course';
+import { courseMapSupported, coursePins, courseTotalLabel, kakaoRouteUrl, sheetHeights, unmappedNotice, type SheetSnap } from '@/lib/courseMap';
 import {
   ACTIVATE_COURSE_RPC,
   canActivate,
@@ -36,7 +39,6 @@ import {
 } from '@/lib/courseVisit';
 import { currentWatchCourseId, markStopReviewed, startCourseWatch, stopCourseWatch } from '@/lib/courseWatch';
 import { alertFailure, haptic } from '@/lib/haptics';
-import { formatDistance } from '@/lib/nearby';
 import {
   ACCEPT_COURSE_TERMS_RPC,
   COURSE_TERMS_ACCEPTED_RPC,
@@ -46,11 +48,13 @@ import {
   SET_REVIEW_BODY_PUBLIC_RPC,
 } from '@/lib/publicCourses';
 import { supabase } from '@/lib/supabase';
-import { fontSize, fontWeight, lineHeight, radius, spacing, type Colors } from '@/theme/tokens';
+import { courseMap, duration, fontSize, fontWeight, lineHeight, radius, spacing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
 /**
- * 코스 상세 (/course/[id]): 순서·직선 거리·지도 버튼, 장소별 후기(별점 1~5 + 글) 작성·수정,
+ * 코스 상세 (/course/[id]): 위는 코스 지도(번호 핀·순서를 잇는 선), 아래는 시트에 칸 목록 (docs/product/course-map.md).
+ * 목록의 칸이나 핀을 누르면 서로 강조되고 카메라가 움직인다. 지도를 못 그리면(iOS 외·좌표 없음) 목록만 보여 준다.
+ * 칸을 펼치면 지도 버튼과 장소별 후기(별점 1~5 + 글) 작성·수정,
  * "다녀왔어요" 표시(rpc/set_course_status), 코스 삭제(courses 행 직접 삭제, 칸·후기는 cascade).
  * 후기를 저장하면 그 칸이 저장 장소일 때 서버가 "가 봤어요"도 함께 표시한다 (rpc/save_stop_review).
  * 2차: "오늘 이 코스로 가요"(rpc/activate_course) → 위치 "항상 허용"을 물어 기기 안 지오펜싱으로 도착을 감지하고 로컬 알림
@@ -78,6 +82,41 @@ export default function CourseDetailScreen() {
   const [watchingId, setWatchingId] = useState<string | null>(null);
   const [watchNotice, setWatchNotice] = useState<{ title: string; message: string; openSettings?: boolean } | null>(null);
   const [publicBusy, setPublicBusy] = useState(false);
+  // 지도·목록에서 고른 칸 id (null = 코스 전체)
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [snap, setSnap] = useState<SheetSnap>('half');
+  const [bodyHeight, setBodyHeight] = useState(0);
+  const listRef = useRef<ScrollViewInstance>(null);
+  const listTop = useRef(0);
+  const rowTop = useRef(new Map<string, number>());
+  const heights = useMemo(() => sheetHeights(bodyHeight, courseMap.sheet), [bodyHeight]);
+
+  const scrollToRow = useCallback((id: string) => {
+    // 펼쳐진 뒤의 위치로 옮긴다
+    setTimeout(() => {
+      const y = rowTop.current.get(id);
+      if (y !== undefined) listRef.current?.scrollTo({ y: Math.max(0, listTop.current + y), animated: true });
+    }, duration.press);
+  }, []);
+
+  const select = useCallback(
+    (id: string | null, from: 'map' | 'list') => {
+      setSelectedId((prev) => (prev === id ? prev : id));
+      setReviewError(null);
+      setEditing((e) => (e === id ? e : null));
+      if (id === null) return;
+      if (from === 'map') {
+        haptic('selection');
+        setSnap((s) => (s === 'peek' ? 'half' : s));
+        scrollToRow(id);
+      } else {
+        // 다 펼친 목록에서 고르면 지도가 보이게 반으로 내린다
+        setSnap('half');
+        scrollToRow(id);
+      }
+    },
+    [scrollToRow],
+  );
 
   const load = useCallback(async () => {
     if (!supabase || !courseId) return;
@@ -99,8 +138,13 @@ export default function CourseDetailScreen() {
   useEffect(() => {
     if (!course || !reviewParam || reviewParamDone.current) return;
     reviewParamDone.current = true;
-    if (course.stops.some((s) => s.id === reviewParam)) setEditing(reviewParam);
-  }, [course, reviewParam]);
+    if (course.stops.some((s) => s.id === reviewParam)) {
+      setSelectedId(reviewParam);
+      setEditing(reviewParam);
+      setSnap('full');
+      scrollToRow(reviewParam);
+    }
+  }, [course, reviewParam, scrollToRow]);
 
   useFocusEffect(
     useCallback(() => {
@@ -317,14 +361,96 @@ export default function CourseDetailScreen() {
     );
   }
 
-  return (
-    <ScrollView
-      style={styles.flex}
-      contentContainerStyle={styles.padded}
-      keyboardShouldPersistTaps="handled"
-      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.accent} colors={[colors.accent]} />}
-    >
-      <Stack.Screen options={{ title: course?.title ?? '코스' }} />
+  const selectedIndex = course ? course.stops.findIndex((s) => s.id === selectedId) : -1;
+  const hasMap = !!course && courseMapSupported(Platform.OS) && coursePins(course.stops).length > 0;
+  const refresh = <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.accent} colors={[colors.accent]} />;
+
+  const content = course ? (
+    <>
+      <View
+        onLayout={(e) => {
+          listTop.current = e.nativeEvent.layout.y;
+        }}
+      >
+        {course.stops.map((s, i) => (
+          <CourseTimelineRow
+            key={s.id}
+            stop={s}
+            previous={i > 0 ? course.stops[i - 1] : null}
+            index={i}
+            transport={course.transport}
+            selected={selectedId === s.id}
+            onPress={() => select(selectedId === s.id ? null : s.id, 'list')}
+            onLayout={(e) => {
+              rowTop.current.set(s.id, e.nativeEvent.layout.y);
+            }}
+          >
+            {editing === s.id ? (
+              <ReviewEditor
+                placeName={s.place_name}
+                initial={s.review}
+                busy={reviewBusy}
+                error={reviewError}
+                onSubmit={(rating, body) => void saveReview(s, rating, body)}
+                onCancel={() => {
+                  setEditing(null);
+                  setReviewError(null);
+                }}
+              />
+            ) : (
+              <ReviewView
+                stop={s}
+                coursePublic={course.isPublic}
+                onBodyPublic={(v) => void setBodyPublic(s, v)}
+                onEdit={() => {
+                  setReviewError(null);
+                  setEditing(s.id);
+                  setSnap('full');
+                  scrollToRow(s.id);
+                }}
+              />
+            )}
+          </CourseTimelineRow>
+        ))}
+      </View>
+      <RouteFooter course={course} />
+      <ActivePanel
+        course={course}
+        watching={watchingId === course.id}
+        busy={statusBusy}
+        notice={watchNotice}
+        onActivate={activate}
+        onFinish={() => void finish()}
+      />
+      <View style={styles.card}>
+        <View style={styles.switchRow}>
+          <Text style={styles.switchLabel}>다른 사람에게 공개</Text>
+          <Switch
+            value={course.isPublic}
+            disabled={publicBusy}
+            onValueChange={(v) => void setPublic(v)}
+            trackColor={{ true: colors.accent, false: colors.surfaceMuted }}
+            accessibilityLabel="이 코스를 다른 사람에게 공개"
+          />
+        </View>
+        <Text style={styles.meta}>
+          공개하면 코스 이름·동네·공개 시각과 장소 이름·주소·지도 위치·별점이 익명 닉네임으로 보여요. 날짜·인원과 후기 글은 보이지 않고, 글은 장소마다 따로 공개할 수 있어요. 후기 글을 고치면 글 공개가 꺼져요.
+        </Text>
+      </View>
+      <Button
+        label={statusBusy ? '바꾸는 중…' : course.status === 'done' ? '다녀오지 않은 코스로 되돌리기' : '이 코스 다녀왔어요'}
+        variant={course.status === 'done' ? 'secondary' : 'primary'}
+        onPress={() => void toggleDone()}
+        disabled={statusBusy}
+      />
+      <PressableScale feedback="link" accessibilityRole="button" accessibilityLabel={`${course.title} 코스 삭제`} onPress={remove} style={styles.deleteButton}>
+        <Text style={styles.deleteText}>코스 삭제</Text>
+      </PressableScale>
+    </>
+  ) : null;
+
+  const status = (
+    <>
       {error ? (
         <Message tone="error" title={error.title} body={error.message}>
           <Button label="다시 시도" variant="secondary" onPress={() => void load()} />
@@ -332,71 +458,77 @@ export default function CourseDetailScreen() {
       ) : null}
       {course === undefined && !error ? <ActivityIndicator color={colors.accent} accessibilityLabel="코스 불러오는 중" /> : null}
       {course === null ? <Message title="코스를 찾을 수 없어요" body="이미 삭제됐을 수 있어요." /> : null}
-      {course ? (
-        <Appear style={styles.stack}>
-          <Summary course={course} />
-          <ActivePanel
-            course={course}
-            watching={watchingId === course.id}
-            busy={statusBusy}
-            notice={watchNotice}
-            onActivate={activate}
-            onFinish={() => void finish()}
+    </>
+  );
+
+  if (!course || !hasMap) {
+    return (
+      <ScrollView ref={listRef} style={styles.flex} contentContainerStyle={styles.padded} keyboardShouldPersistTaps="handled" refreshControl={refresh}>
+        <Stack.Screen options={{ title: course?.title ?? '코스' }} />
+        {status}
+        {course ? (
+          <Appear style={styles.stack}>
+            <Summary course={course} />
+            {content}
+          </Appear>
+        ) : null}
+      </ScrollView>
+    );
+  }
+
+  // 다 펼치면 지도가 가려지므로 카메라는 반 펼침 기준으로 둔다
+  const covered = snap === 'peek' ? heights.peek : heights.half;
+  return (
+    <View style={styles.flex} onLayout={(e) => setBodyHeight(e.nativeEvent.layout.height)}>
+      <Stack.Screen options={{ title: course.title }} />
+      {bodyHeight > 0 ? (
+        <Appear style={styles.flex}>
+          <CourseMap
+            stops={course.stops}
+            selected={selectedIndex >= 0 ? selectedIndex : null}
+            onSelect={(i) => select(i === null ? null : course.stops[i]?.id ?? null, 'map')}
+            coveredBottom={covered}
           />
-          {course.stops.map((s, i) => (
-            <CourseStopRow key={s.id} stop={s} index={i + 1}>
-              {editing === s.id ? (
-                <ReviewEditor
-                  placeName={s.place_name}
-                  initial={s.review}
-                  busy={reviewBusy}
-                  error={reviewError}
-                  onSubmit={(rating, body) => void saveReview(s, rating, body)}
-                  onCancel={() => {
-                    setEditing(null);
-                    setReviewError(null);
-                  }}
-                />
-              ) : (
-                <ReviewView
-                  stop={s}
-                  coursePublic={course.isPublic}
-                  onBodyPublic={(v) => void setBodyPublic(s, v)}
-                  onEdit={() => {
-                    setReviewError(null);
-                    setEditing(s.id);
-                  }}
-                />
-              )}
-            </CourseStopRow>
-          ))}
-          <View style={styles.card}>
-            <View style={styles.switchRow}>
-              <Text style={styles.switchLabel}>다른 사람에게 공개</Text>
-              <Switch
-                value={course.isPublic}
-                disabled={publicBusy}
-                onValueChange={(v) => void setPublic(v)}
-                trackColor={{ true: colors.accent, false: colors.surfaceMuted }}
-                accessibilityLabel="이 코스를 다른 사람에게 공개"
-              />
-            </View>
-            <Text style={styles.meta}>
-              공개하면 코스 이름·동네·공개 시각과 장소 이름·주소·지도 위치·별점이 익명 닉네임으로 보여요. 날짜·인원과 후기 글은 보이지 않고, 글은 장소마다 따로 공개할 수 있어요. 후기 글을 고치면 글 공개가 꺼져요.
-            </Text>
-          </View>
-          <Button
-            label={statusBusy ? '바꾸는 중…' : course.status === 'done' ? '다녀오지 않은 코스로 되돌리기' : '이 코스 다녀왔어요'}
-            variant={course.status === 'done' ? 'secondary' : 'primary'}
-            onPress={() => void toggleDone()}
-            disabled={statusBusy}
-          />
-          <PressableScale feedback="link" accessibilityRole="button" accessibilityLabel={`${course.title} 코스 삭제`} onPress={remove} style={styles.deleteButton}>
-            <Text style={styles.deleteText}>코스 삭제</Text>
-          </PressableScale>
+          <CourseSheet heights={heights} snap={snap} onSnap={setSnap} header={<Summary course={course} titleInHeader />}>
+            <ScrollView
+              ref={listRef}
+              style={styles.sheetScroll}
+              contentContainerStyle={[styles.sheetContent, { paddingBottom: heights.full - heights[snap] + spacing.xxl }]}
+              keyboardShouldPersistTaps="handled"
+              automaticallyAdjustKeyboardInsets
+              refreshControl={refresh}
+            >
+              {status}
+              {content}
+            </ScrollView>
+          </CourseSheet>
         </Appear>
       ) : null}
-    </ScrollView>
+    </View>
+  );
+}
+
+/** 코스 전체 길찾기와 안내. 지도에 없는 칸이 있으면 알려 준다 */
+function RouteFooter({ course }: { course: SavedCourse }) {
+  const styles = useThemedStyles(makeStyles);
+  const url = course.stops.length > 2 ? kakaoRouteUrl(course.stops, course.transport) : null;
+  const missing = unmappedNotice(course.stops);
+  return (
+    <View style={styles.footer}>
+      {missing ? <Text style={styles.meta}>{missing}</Text> : null}
+      {course.stops.length > 1 ? (
+        <Text style={styles.meta}>지도의 선은 들르는 순서예요. 거리는 직선 거리, 시간은 어림값이니 실제 길은 길찾기로 확인해 주세요.</Text>
+      ) : null}
+      {url ? (
+        <Button
+          label="카카오맵에서 전체 길찾기"
+          variant="secondary"
+          onPress={() => {
+            Linking.openURL(url).catch((e) => console.log(`[course] route open failed: ${String(e)}`));
+          }}
+        />
+      ) : null}
+    </View>
   );
 }
 
@@ -450,10 +582,10 @@ function ActivePanel({
   );
 }
 
-function Summary({ course }: { course: SavedCourse }) {
+function Summary({ course, titleInHeader = false }: { course: SavedCourse; /** 화면 헤더에 제목이 있어 시트에서는 뺀다 */ titleInHeader?: boolean }) {
   const styles = useThemedStyles(makeStyles);
   const date = formatCourseDate(course.date);
-  const distance = formatDistance(course.totalDistanceM);
+  const total = courseTotalLabel(course.stops.map((x) => x.leg_distance_m), course.transport);
   const progress = reviewProgress(course);
   const meta = [
     date ?? '날짜 미정',
@@ -464,13 +596,15 @@ function Summary({ course }: { course: SavedCourse }) {
     .filter(Boolean)
     .join(' · ');
   return (
-    <View style={styles.card}>
-      <Text style={styles.title} accessibilityRole="header">
-        {course.title}
-      </Text>
-      <Text style={styles.muted}>{meta}</Text>
+    <View style={styles.summary}>
+      {titleInHeader ? null : (
+        <Text style={styles.title} numberOfLines={1} accessibilityRole="header">
+          {course.title}
+        </Text>
+      )}
+      <Text style={titleInHeader ? styles.summaryMain : styles.meta}>{meta}</Text>
       <Text style={styles.meta}>
-        {`장소 ${course.stops.length}곳${distance ? ` · 총 ${distance} (직선 거리)` : ''} · 후기 ${progress.done}/${progress.total}`}
+        {`장소 ${course.stops.length}곳${total ? ` · ${total}` : ''} · 후기 ${progress.done}/${progress.total}`}
         {course.status === 'done' ? ' · 다녀옴' : ''}
       </Text>
     </View>
@@ -529,6 +663,11 @@ const makeStyles = (c: Colors) =>
   StyleSheet.create({
     flex: { flex: 1, backgroundColor: c.background },
     padded: { padding: spacing.xl, gap: spacing.lg },
+    sheetScroll: { flex: 1 },
+    sheetContent: { paddingHorizontal: spacing.xl, gap: spacing.lg },
+    footer: { gap: spacing.sm },
+    summaryMain: { fontSize: fontSize.body, lineHeight: lineHeight.body, fontWeight: fontWeight.semibold, color: c.textPrimary },
+    summary: { gap: spacing.xs },
     /** 불러온 코스 내용 묶음 (padded 와 같은 간격) */
     stack: { gap: spacing.lg },
     card: {

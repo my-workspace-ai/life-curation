@@ -1,0 +1,147 @@
+import type { ReactNode } from 'react';
+import { Linking, StyleSheet, Text, View, type LayoutChangeEvent } from 'react-native';
+import Animated from 'react-native-reanimated';
+
+import { Button } from '@/components/Button';
+import { fadeEntering } from '@/components/Motion';
+import { PressableScale } from '@/components/PressableScale';
+import { ratingStars, SLOT_LABEL, type SavedCourseStop, type Transport } from '@/lib/course';
+import { isMappable, kakaoRouteUrl, legAccessibilityLabel, legLabel, legTransport } from '@/lib/courseMap';
+import { courseMap, fontSize, fontWeight, lineHeight, radius, size, spacing, type Colors } from '@/theme/tokens';
+import { useThemedStyles } from '@/theme/useTheme';
+
+function openMap(url: string) {
+  Linking.openURL(url).catch((e) => console.log(`[course] map open failed: ${String(e)}`));
+}
+
+/**
+ * 코스 상세 목록의 한 칸. 지도 핀과 같은 번호 배지(저장한 곳 = 채움, 근처 추천 = 테두리)를 세로줄로 이어 순서를 보여 준다.
+ * 누르면 고른 상태가 되고 지도가 그곳으로 움직이며, 지도 버튼과 후기(children)가 펼쳐진다.
+ * 앞 칸과의 사이에는 직선 거리·걷는 시간과 카카오맵 길찾기를 둔다.
+ */
+export function CourseTimelineRow({
+  stop,
+  previous,
+  index,
+  transport,
+  selected,
+  onPress,
+  onLayout,
+  children,
+}: {
+  stop: SavedCourseStop;
+  previous: SavedCourseStop | null;
+  index: number;
+  transport: Transport;
+  selected: boolean;
+  onPress: () => void;
+  onLayout?: (e: LayoutChangeEvent) => void;
+  children?: ReactNode;
+}) {
+  const styles = useThemedStyles(makeStyles);
+  const slot = SLOT_LABEL[stop.slot];
+  const saved = stop.source === 'saved';
+  const leg = previous ? legLabel(stop.leg_distance_m, transport) : null;
+  const route = previous && leg ? kakaoRouteUrl([previous, stop], legTransport(stop.leg_distance_m ?? 0, transport)) : null;
+  const source = saved ? '저장한 곳' : '근처 추천';
+
+  return (
+    <View onLayout={onLayout}>
+      {previous ? (
+        <View style={styles.legRow}>
+          <View style={styles.rail}>
+            <View style={styles.railLine} />
+          </View>
+          <Text style={styles.leg} accessibilityLabel={legAccessibilityLabel(stop.leg_distance_m, transport) ?? undefined}>
+            {leg ?? '거리를 알 수 없어요'}
+          </Text>
+          {route ? (
+            <PressableScale
+              feedback="link"
+              accessibilityRole="link"
+              accessibilityLabel={`${previous.place_name}에서 ${stop.place_name}까지 카카오맵 길찾기`}
+              hitSlop={spacing.md}
+              onPress={() => openMap(route)}
+            >
+              <Text style={styles.link}>길찾기</Text>
+            </PressableScale>
+          ) : null}
+        </View>
+      ) : null}
+      <PressableScale
+        feedback="row"
+        accessibilityRole="button"
+        accessibilityState={{ selected, expanded: selected }}
+        accessibilityLabel={`${index + 1}번 ${slot}, ${stop.place_name}, ${source}`}
+        accessibilityHint={selected ? '다시 누르면 코스 전체를 보여 줘요' : '지도에서 이곳을 보여 줘요'}
+        onPress={onPress}
+        style={[styles.row, selected && styles.rowSelected]}
+      >
+        <View style={[styles.badge, saved ? styles.badgeSaved : styles.badgeSuggested]}>
+          <Text style={[styles.badgeText, saved ? styles.badgeTextSaved : styles.badgeTextSuggested]}>{index + 1}</Text>
+        </View>
+        <View style={styles.info}>
+          <Text style={styles.slot}>{`${slot} · ${source}`}</Text>
+          <Text style={styles.name}>{stop.place_name}</Text>
+          {stop.category || stop.address ? (
+            <Text style={styles.meta} numberOfLines={selected ? undefined : 1}>
+              {[stop.category, stop.address].filter(Boolean).join(' · ')}
+            </Text>
+          ) : null}
+          {isMappable(stop) ? null : <Text style={styles.meta}>지도 위치를 몰라 목록에만 있어요.</Text>}
+        </View>
+        {stop.review && !selected ? (
+          <Text style={styles.stars} accessibilityLabel={`별점 ${stop.review.rating}점`}>
+            {ratingStars(stop.review.rating)}
+          </Text>
+        ) : null}
+      </PressableScale>
+      {selected ? (
+        <Animated.View entering={fadeEntering} style={styles.detail}>
+          <View style={styles.actions}>
+            <View style={styles.flex1}>
+              <Button label="네이버 지도" variant="secondary" onPress={() => openMap(stop.naver_map_url)} accessibilityLabel={`${stop.place_name} 네이버 지도에서 보기`} />
+            </View>
+            <View style={styles.flex1}>
+              <Button label="카카오맵" variant="secondary" onPress={() => openMap(stop.kakao_map_url)} accessibilityLabel={`${stop.place_name} 카카오맵에서 보기`} />
+            </View>
+          </View>
+          {children}
+        </Animated.View>
+      ) : null}
+    </View>
+  );
+}
+
+const makeStyles = (c: Colors) =>
+  StyleSheet.create({
+    flex1: { flex: 1 },
+    legRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingHorizontal: spacing.sm, minHeight: size.chipHeight },
+    rail: { width: size.indexBadge, alignSelf: 'stretch', alignItems: 'center' },
+    railLine: { flex: 1, width: courseMap.railWidth, backgroundColor: c.accent },
+    leg: { flex: 1, fontSize: fontSize.caption, color: c.textSecondary },
+    link: { fontSize: fontSize.caption, fontWeight: fontWeight.semibold, color: c.accentText },
+    row: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, padding: spacing.sm, borderRadius: radius.md },
+    rowSelected: { backgroundColor: c.accentMuted },
+    badge: {
+      width: size.indexBadge,
+      height: size.indexBadge,
+      borderRadius: radius.pill,
+      borderWidth: courseMap.pinBorder,
+      borderColor: c.accent,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    badgeSaved: { backgroundColor: c.accent },
+    badgeSuggested: { backgroundColor: c.surface },
+    badgeText: { fontSize: fontSize.caption, fontWeight: fontWeight.bold },
+    badgeTextSaved: { color: c.textOnAccent },
+    badgeTextSuggested: { color: c.accentText },
+    info: { flex: 1, gap: spacing.xs / 2 },
+    slot: { fontSize: fontSize.caption, fontWeight: fontWeight.semibold, color: c.accentOnMuted },
+    name: { fontSize: fontSize.bodyLarge, lineHeight: lineHeight.body, fontWeight: fontWeight.semibold, color: c.textPrimary },
+    meta: { fontSize: fontSize.caption, color: c.textSecondary },
+    stars: { fontSize: fontSize.caption, color: c.accent },
+    detail: { gap: spacing.md, paddingTop: spacing.sm, paddingLeft: size.indexBadge + spacing.sm + spacing.md, paddingRight: spacing.sm },
+    actions: { flexDirection: 'row', gap: spacing.sm },
+  });

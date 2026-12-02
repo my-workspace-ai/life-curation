@@ -1,0 +1,374 @@
+/**
+ * 코스 지도 순수 함수 (Node 테스트용). 설계: docs/product/course-map.md
+ * 카메라 영역·곡선·거리·도보 시간·핀 라벨·시트 위치를 계산한다. 지도 라이브러리를 import 하지 않는다.
+ */
+import { SLOT_LABEL, type CourseSlot, type Transport } from './course.ts';
+import { formatDistance, spokenDistance } from './nearby.ts';
+
+export interface LatLng {
+  latitude: number;
+  longitude: number;
+}
+
+export interface MapRegion extends LatLng {
+  latitudeDelta: number;
+  longitudeDelta: number;
+}
+
+export interface Viewport {
+  width: number;
+  height: number;
+}
+
+export interface EdgePadding {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+/** 지도에 필요한 칸 정보 (CourseStop·PublicStop 공통) */
+export interface MapStop {
+  slot: CourseSlot;
+  source: 'saved' | 'suggested';
+  place_name: string;
+  lat: number | null;
+  lng: number | null;
+  leg_distance_m: number | null;
+}
+
+/** 코스 지도를 그리는 플랫폼. iOS는 Apple 지도(키 불필요), Android는 Google 지도 키가 필요해 목록만 보여 준다 */
+export function courseMapSupported(os: string): boolean {
+  return os === 'ios';
+}
+
+// ---- 핀 ----
+
+export interface CoursePin {
+  /** 코스 안 순서 (0부터, 목록의 칸 번호와 같음) */
+  index: number;
+  /** 화면 번호 (1부터) */
+  number: number;
+  slotLabel: string;
+  name: string;
+  saved: boolean;
+  coordinate: LatLng;
+}
+
+/** 지도에 찍을 수 있는 좌표인지. (0, 0)은 좌표가 없는 값으로 본다 */
+export function isMappable(p: { lat: number | null; lng: number | null }): p is { lat: number; lng: number } {
+  if (typeof p.lat !== 'number' || typeof p.lng !== 'number' || !Number.isFinite(p.lat) || !Number.isFinite(p.lng)) return false;
+  if (Math.abs(p.lat) > MAX_LAT || Math.abs(p.lng) > 180) return false;
+  return !(p.lat === 0 && p.lng === 0);
+}
+
+/** 칸 → 핀. 좌표가 없는 칸은 빼되 번호는 목록과 같게 둔다 (1, 3, 4 처럼 건너뛴다) */
+export function coursePins(stops: readonly MapStop[]): CoursePin[] {
+  const out: CoursePin[] = [];
+  stops.forEach((s, index) => {
+    if (!isMappable(s)) return;
+    out.push({
+      index,
+      number: index + 1,
+      slotLabel: SLOT_LABEL[s.slot],
+      name: s.place_name,
+      saved: s.source === 'saved',
+      coordinate: { latitude: s.lat, longitude: s.lng },
+    });
+  });
+  return out;
+}
+
+/** 핀 화면 낭독: "1번 점심, 온고지신, 저장한 곳" */
+export function pinAccessibilityLabel(pin: CoursePin): string {
+  return `${pin.number}번 ${pin.slotLabel}, ${pin.name}, ${pin.saved ? '저장한 곳' : '근처 추천'}`;
+}
+
+/** 지도에 없는 칸 안내. 모두 지도에 있으면 null */
+export function unmappedNotice(stops: readonly MapStop[]): string | null {
+  const names = stops.filter((s) => !isMappable(s)).map((s) => s.place_name);
+  if (names.length === 0) return null;
+  return `지도 위치를 모르는 곳은 목록에만 있어요: ${names.join(', ')}`;
+}
+
+// ---- 웹 메르카토르 (MapKit·타일 지도와 같은 투영). x·y 는 0~1 ----
+
+const MAX_LAT = 85;
+const EARTH_M = 40_075_016.686;
+
+interface Pt {
+  x: number;
+  y: number;
+}
+
+function project(c: LatLng): Pt {
+  const s = Math.sin((c.latitude * Math.PI) / 180);
+  return { x: c.longitude / 360 + 0.5, y: 0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI) };
+}
+
+function unproject(p: Pt): LatLng {
+  return {
+    latitude: (Math.atan(Math.sinh(Math.PI * (1 - 2 * p.y))) * 180) / Math.PI,
+    longitude: (p.x - 0.5) * 360,
+  };
+}
+
+// ---- 카메라 ----
+
+/** 전체 보기에서 코스가 아주 좁아도 이보다 더 확대하지 않는다 (m) */
+export const MIN_SPAN_M = 200;
+/** 장소 하나를 볼 때 보여 줄 폭 (m) */
+export const FOCUS_SPAN_M = 600;
+const MIN_AVAILABLE_PT = 40;
+
+/**
+ * 모든 점이 padding 안쪽(시트·헤더에 가리지 않는 영역)에 들어오고 그 가운데에 오는 지도 영역.
+ * 점이 없거나 화면 크기를 모르면 null.
+ */
+export function fitRegion(points: readonly LatLng[], viewport: Viewport, padding: EdgePadding, minSpanM: number = MIN_SPAN_M): MapRegion | null {
+  if (points.length === 0 || viewport.width <= 0 || viewport.height <= 0) return null;
+  const pts = points.map(project);
+  const xs = pts.map((p) => p.x);
+  const ys = pts.map((p) => p.y);
+  const minX = Math.min(...xs);
+  const maxX = Math.max(...xs);
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
+  const availW = Math.max(MIN_AVAILABLE_PT, viewport.width - padding.left - padding.right);
+  const availH = Math.max(MIN_AVAILABLE_PT, viewport.height - padding.top - padding.bottom);
+  const midLat = unproject({ x: 0.5, y: (minY + maxY) / 2 }).latitude;
+  const minSpan = minSpanM / (EARTH_M * Math.cos((midLat * Math.PI) / 180));
+  // 화면 1pt 에 해당하는 투영 거리
+  const unitsPerPt = Math.max((maxX - minX) / availW, (maxY - minY) / availH, minSpan / Math.min(availW, availH));
+  // 가리지 않는 영역의 가운데가 화면 가운데에서 떨어진 만큼 지도를 반대로 민다
+  const offsetX = (padding.left - padding.right) / 2;
+  const offsetY = (padding.top - padding.bottom) / 2;
+  const cx = (minX + maxX) / 2 - offsetX * unitsPerPt;
+  const cy = (minY + maxY) / 2 - offsetY * unitsPerPt;
+  const halfH = (viewport.height * unitsPerPt) / 2;
+  const center = unproject({ x: cx, y: cy });
+  return {
+    ...center,
+    latitudeDelta: unproject({ x: cx, y: cy - halfH }).latitude - unproject({ x: cx, y: cy + halfH }).latitude,
+    longitudeDelta: viewport.width * unitsPerPt * 360,
+  };
+}
+
+/** 장소 하나를 가운데 두고 가까이 보는 영역 */
+export function focusRegion(point: LatLng, viewport: Viewport, padding: EdgePadding): MapRegion | null {
+  return fitRegion([point], viewport, padding, FOCUS_SPAN_M);
+}
+
+/** 영역 안에서 점의 화면 위치 (pt) */
+export function toScreen(point: LatLng, region: MapRegion, viewport: Viewport): Pt {
+  const p = project(point);
+  const c = project(region);
+  const unitsPerPt = region.longitudeDelta / 360 / viewport.width;
+  return { x: viewport.width / 2 + (p.x - c.x) / unitsPerPt, y: viewport.height / 2 + (p.y - c.y) / unitsPerPt };
+}
+
+/** 이름표 핀("1 점심")끼리 겹치는 거리 (pt). 겹치면 번호만 있는 핀으로 그린다 */
+export const PIN_LABEL_BOX = { width: 68, height: 40 } as const;
+
+export function pinsCrowded(points: readonly LatLng[], region: MapRegion | null, viewport: Viewport): boolean {
+  if (!region) return false;
+  const pts = points.map((p) => toScreen(p, region, viewport));
+  for (let i = 0; i < pts.length; i++) {
+    for (let j = i + 1; j < pts.length; j++) {
+      if (Math.abs(pts[i].x - pts[j].x) < PIN_LABEL_BOX.width && Math.abs(pts[i].y - pts[j].y) < PIN_LABEL_BOX.height) return true;
+    }
+  }
+  return false;
+}
+
+// ---- 잇는 선 ----
+
+/** 곡선이 직선에서 벗어나는 정도 (구간 길이 대비). 실제 길이 아니라 순서를 잇는 선임을 드러낸다 */
+export const CURVE_RATIO = 0.12;
+const CURVE_SAMPLES = 16;
+
+export interface CourseLeg {
+  /** 출발·도착 칸 순서 (0부터) */
+  from: number;
+  to: number;
+  coordinates: LatLng[];
+  /** 곡선 가운데 점 (방향 화살표 자리) */
+  mid: LatLng;
+  /** 화면에서 진행 방향. 위(북) 0도, 시계 방향 */
+  bearingDeg: number;
+  distanceM: number;
+}
+
+export function haversineMeters(a: LatLng, b: LatLng): number {
+  const rad = Math.PI / 180;
+  const dLat = (b.latitude - a.latitude) * rad;
+  const dLng = (b.longitude - a.longitude) * rad;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.latitude * rad) * Math.cos(b.latitude * rad) * Math.sin(dLng / 2) ** 2;
+  return 2 * 6_371_000 * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+/** 두 점을 잇는 부드러운 곡선. 진행 방향의 왼쪽으로 휜다 (갔다 돌아오는 구간이 겹치지 않게) */
+export function curveBetween(a: LatLng, b: LatLng): LatLng[] {
+  const p = project(a);
+  const q = project(b);
+  const dx = q.x - p.x;
+  const dy = q.y - p.y;
+  // y 가 아래로 커지는 좌표에서 진행 방향의 왼쪽
+  const ctrl = { x: (p.x + q.x) / 2 + dy * CURVE_RATIO * 2, y: (p.y + q.y) / 2 - dx * CURVE_RATIO * 2 };
+  const out: LatLng[] = [];
+  for (let i = 0; i <= CURVE_SAMPLES; i++) {
+    const t = i / CURVE_SAMPLES;
+    const u = 1 - t;
+    out.push(unproject({ x: u * u * p.x + 2 * u * t * ctrl.x + t * t * q.x, y: u * u * p.y + 2 * u * t * ctrl.y + t * t * q.y }));
+  }
+  out[0] = a;
+  out[CURVE_SAMPLES] = b;
+  return out;
+}
+
+/** 핀을 순서대로 잇는 구간. 좌표 없는 칸은 건너뛰고 앞뒤를 잇는다 */
+export function courseLegs(stops: readonly MapStop[]): CourseLeg[] {
+  const pins = coursePins(stops);
+  const legs: CourseLeg[] = [];
+  for (let i = 1; i < pins.length; i++) {
+    const a = pins[i - 1];
+    const b = pins[i];
+    const p = project(a.coordinate);
+    const q = project(b.coordinate);
+    const coordinates = curveBetween(a.coordinate, b.coordinate);
+    const server = b.index === a.index + 1 ? stops[b.index].leg_distance_m : null;
+    legs.push({
+      from: a.index,
+      to: b.index,
+      coordinates,
+      mid: coordinates[CURVE_SAMPLES / 2],
+      bearingDeg: ((Math.atan2(q.x - p.x, p.y - q.y) * 180) / Math.PI + 360) % 360,
+      distanceM: server ?? Math.round(haversineMeters(a.coordinate, b.coordinate)),
+    });
+  }
+  return legs;
+}
+
+/** 화살표를 그릴 만큼 구간이 화면에서 긴지 (짧으면 핀에 가린다) */
+export function legArrowVisible(leg: CourseLeg, region: MapRegion | null, viewport: Viewport): boolean {
+  if (!region) return false;
+  const a = toScreen(leg.coordinates[0], region, viewport);
+  const b = toScreen(leg.coordinates[leg.coordinates.length - 1], region, viewport);
+  return Math.hypot(a.x - b.x, a.y - b.y) >= MIN_ARROW_PT;
+}
+const MIN_ARROW_PT = 96;
+
+// ---- 거리·시간 어림 ----
+
+/** 직선 거리 → 실제 걷는 거리 어림 배수 (서울·부산 3구간의 Apple 도보 경로로 맞춤, 문서 4절) */
+export const DETOUR_FACTOR = 1.3;
+/** 걷는 속도 (m/분) */
+export const WALK_M_PER_MIN = 70;
+/** 대중교통·자동차 코스에서도 이 직선 거리 안이면 걷는 시간을 보여 준다 */
+export const WALKABLE_M = 1000;
+
+/** 걸어서 걸리는 시간 어림 (분, 1 이상). 거리를 모르면 null */
+export function walkMinutes(meters: number | null | undefined): number | null {
+  if (typeof meters !== 'number' || !Number.isFinite(meters) || meters < 0) return null;
+  return Math.max(1, Math.round((meters * DETOUR_FACTOR) / WALK_M_PER_MIN));
+}
+
+/** 75 → "1시간 15분", 60 → "1시간", 8 → "8분" */
+export function formatMinutes(min: number): string {
+  const h = Math.floor(min / 60);
+  const m = min % 60;
+  if (h === 0) return `${m}분`;
+  return m === 0 ? `${h}시간` : `${h}시간 ${m}분`;
+}
+
+const RIDE_LABEL: Record<Exclude<Transport, 'walk'>, string> = { transit: '대중교통 이동', car: '자동차 이동' };
+
+/** 이 구간을 걷는 구간으로 보여 주는지 */
+function isWalkLeg(meters: number, transport: Transport): boolean {
+  return transport === 'walk' || meters <= WALKABLE_M;
+}
+
+/** 칸 사이 이동 안내: "520m · 걸어서 약 10분" / "3.2km · 대중교통 이동". 거리를 모르면 null */
+export function legLabel(meters: number | null | undefined, transport: Transport): string | null {
+  const d = formatDistance(meters);
+  const min = walkMinutes(meters);
+  if (d === null || min === null) return null;
+  return isWalkLeg(meters as number, transport)
+    ? `${d} · 걸어서 약 ${formatMinutes(min)}`
+    : `${d} · ${RIDE_LABEL[transport as Exclude<Transport, 'walk'>]}`;
+}
+
+/** 화면 낭독: "앞 장소에서 직선 거리 520미터, 걸어서 약 10분" */
+export function legAccessibilityLabel(meters: number | null | undefined, transport: Transport): string | null {
+  const label = legLabel(meters, transport);
+  if (label === null) return null;
+  return `앞 장소에서 직선 거리 ${spokenDistance(meters)}, ${label.split(' · ')[1]}`;
+}
+
+/** 코스 전체 요약: "총 1.8km · 걸어서 약 33분". 걷지 않는 구간이 있으면 거리만. 구간이 없으면 null */
+export function courseTotalLabel(distancesM: ReadonlyArray<number | null>, transport: Transport): string | null {
+  const legs = distancesM.filter((d): d is number => typeof d === 'number' && Number.isFinite(d) && d >= 0);
+  if (legs.length === 0) return null;
+  const total = formatDistance(legs.reduce((s, d) => s + d, 0));
+  if (total === null) return null;
+  if (!legs.every((d) => isWalkLeg(d, transport))) return `총 ${total}`;
+  const min = legs.reduce((s, d) => s + (walkMinutes(d) ?? 0), 0);
+  return `총 ${total} · 걸어서 약 ${formatMinutes(min)}`;
+}
+
+// ---- 길찾기 (카카오맵 링크, 무료) ----
+
+const KAKAO_MODE: Record<Transport, string> = { walk: 'walk', transit: 'traffic', car: 'car' };
+/** 카카오맵 링크 경유지 상한 5 + 출발·도착 */
+const KAKAO_ROUTE_MAX = 7;
+
+/**
+ * 카카오맵 길찾기 링크. 좌표 있는 칸이 2곳 미만이면 null.
+ * 대중교통은 경유지를 받지 않아 두 곳일 때만 만든다 (카카오맵 URL 안내).
+ */
+export function kakaoRouteUrl(stops: readonly MapStop[], transport: Transport): string | null {
+  const pins = coursePins(stops);
+  if (pins.length < 2 || pins.length > KAKAO_ROUTE_MAX) return null;
+  if (transport === 'transit' && pins.length > 2) return null;
+  const parts = pins.map((p) => {
+    // 쉼표·빗금은 링크 구분자라 이름에서 뺀다. 짝 없는 서로게이트는 encodeURIComponent 가 던지므로 바꾼다
+    const name = p.name.replace(/[,/\\?#%]/g, ' ').replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '').replace(/\s+/g, ' ').trim() || `${p.number}번`;
+    return `${encodeURIComponent(name)},${p.coordinate.latitude},${p.coordinate.longitude}`;
+  });
+  return `https://map.kakao.com/link/by/${KAKAO_MODE[transport]}/${parts.join('/')}`;
+}
+
+/** 구간 길찾기 이동수단: 가까우면 걷기, 아니면 코스 이동수단 */
+export function legTransport(meters: number, transport: Transport): Transport {
+  return isWalkLeg(meters, transport) ? 'walk' : transport;
+}
+
+// ---- 하단 시트 ----
+
+export type SheetSnap = 'peek' | 'half' | 'full';
+export const SHEET_SNAPS: readonly SheetSnap[] = ['peek', 'half', 'full'];
+
+/** 시트가 보이는 높이 (pt). 작은 화면에서도 peek ≤ half ≤ full */
+export function sheetHeights(containerH: number, opts: { peek: number; topGap: number; halfRatio: number }): Record<SheetSnap, number> {
+  const full = Math.max(0, containerH - opts.topGap);
+  const peek = Math.min(opts.peek, full);
+  const half = Math.min(full, Math.max(peek, Math.round(containerH * opts.halfRatio)));
+  return { peek, half, full };
+}
+
+/** 손을 뗐을 때 붙을 위치. 빠르게 밀면 그 방향의 다음 단계, 아니면 가장 가까운 단계 (velocity 는 아래로 양수, pt/ms) */
+export function settleSnap(visible: number, velocity: number, heights: Record<SheetSnap, number>, from: SheetSnap): SheetSnap {
+  if (Math.abs(velocity) >= FLING_PT_PER_MS) {
+    const order = velocity < 0 ? SHEET_SNAPS : [...SHEET_SNAPS].reverse();
+    const next = order.find((s) => (velocity < 0 ? heights[s] > visible : heights[s] < visible));
+    return next ?? (velocity < 0 ? 'full' : 'peek');
+  }
+  return SHEET_SNAPS.reduce((best, s) => (Math.abs(heights[s] - visible) < Math.abs(heights[best] - visible) ? s : best), from);
+}
+const FLING_PT_PER_MS = 0.5;
+
+/** 낭독기·손잡이 탭으로 한 단계 올리고 내리기 */
+export function stepSnap(snap: SheetSnap, dir: 1 | -1): SheetSnap {
+  const i = SHEET_SNAPS.indexOf(snap) + dir;
+  return SHEET_SNAPS[Math.max(0, Math.min(SHEET_SNAPS.length - 1, i))];
+}

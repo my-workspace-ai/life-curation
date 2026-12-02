@@ -4,6 +4,7 @@ import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, View } from 're
 
 import { Button } from '@/components/Button';
 import { ChoiceChips } from '@/components/ChoiceChips';
+import { CourseMapPreview } from '@/components/CourseMap';
 import { CourseStopRow } from '@/components/CourseStopRow';
 import { Message } from '@/components/Message';
 import { PressableScale } from '@/components/PressableScale';
@@ -220,8 +221,9 @@ export default function ExploreCoursesScreen() {
             </PressableScale>
             {expanded ? (
               <View style={styles.stops}>
+                <CourseMapPreview stops={c.stops} />
                 {c.stops.map((s, i) => (
-                  <CourseStopRow key={`${c.id}-${i}`} stop={{ ...s, place_id: null }} index={i + 1}>
+                  <CourseStopRow key={`${c.id}-${i}`} stop={{ ...s, place_id: null }} index={i + 1} transport={c.transport}>
                     {s.rating !== null ? (
                       <View style={styles.review}>
                         <Text style={styles.stars} accessibilityLabel={`별점 ${s.rating}점`}>
