@@ -45,6 +45,18 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+  db-tests:
+    # 빈 postgres:16에 전체 마이그레이션을 적용하고 서랍, 투표, 친구 검사를 실행한다. 로컬에서 각각 10초 안팎.
+    # 부하에 따라 결과가 달라질 수 있는 tests/friends/run.sh concurrency와 tests/db/drawer.sh --load는 로컬에서 실행한다.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Drawer and poll tests
+        run: bash tests/db/run.sh
+      - name: Friend tests
+        run: bash tests/friends/run.sh test
+
   deploy-analyze:
     # 작업 브랜치 redesign/expo-supabase에 병합(push)되고 테스트가 통과하면 analyze·places·admin·polls 함수를 자동 배포한다.
     # main은 재설계 이전 구버전이라 배포하지 않는다 (main에서 배포하면 구버전이 올라갈 위험).
@@ -62,7 +74,15 @@ jobs:
         run: |
           if [ -z "$SUPABASE_ACCESS_TOKEN" ] || [ -z "$SUPABASE_PROJECT_REF" ]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
-            echo "Supabase secrets가 없어 배포를 건너뜁니다."
+            # 잡은 성공으로 끝나므로 실행 화면에서 바로 보이게 경고와 요약을 남긴다
+            echo "::warning title=함수를 배포하지 않았습니다::저장소 Secrets에 SUPABASE_ACCESS_TOKEN 또는 SUPABASE_PROJECT_REF가 없습니다. analyze, places, admin, polls를 수동으로 배포해야 합니다 (docs/setup.md 7절)."
+            {
+              echo "### 함수를 배포하지 않았습니다"
+              echo "저장소 Secrets에 \`SUPABASE_ACCESS_TOKEN\` 또는 \`SUPABASE_PROJECT_REF\`가 없습니다. 아래 명령으로 수동 배포합니다."
+              echo '```bash'
+              for f in analyze places admin polls; do echo "supabase functions deploy $f --no-verify-jwt"; done
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
       - uses: supabase/setup-cli@v1
         if: steps.check.outputs.skip != 'true'
