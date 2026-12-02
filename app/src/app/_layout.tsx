@@ -4,6 +4,7 @@ import { router, Stack, ThemeProvider, usePathname, useRootNavigationState } fro
 import { StatusBar } from 'expo-status-bar';
 import * as SystemUI from 'expo-system-ui';
 
+import { useNotificationRouting } from '@/lib/notifications';
 import { shouldShowOnboarding } from '@/lib/onboarding';
 import { readOnboardingState } from '@/lib/onboardingStorage';
 import { useColorSchemePreferenceReady } from '@/theme/appearance';
@@ -23,6 +24,8 @@ export default function RootLayout() {
   // 저장해 둔 화면 모드를 읽기 전에는 그리지 않는다 (첫 화면이 다른 모드로 깜빡이지 않게)
   const ready = useColorSchemePreferenceReady();
   useFirstLaunchOnboarding(ready);
+  // 공유 완료 알림을 누르면 게시물(또는 다시 시도할 분석 화면)로 간다
+  useNotificationRouting(ready && Boolean(useRootNavigationState()?.key));
 
   // 루트 뷰 배경도 모드에 맞춰 화면 전환·키보드 뒤로 흰 배경이 비치지 않게 한다
   useEffect(() => {

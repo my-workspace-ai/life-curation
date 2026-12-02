@@ -6,6 +6,7 @@ import Animated, { FadeIn } from 'react-native-reanimated';
 import { useIncomingShare } from 'expo-sharing';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
+import { BackgroundShareCard } from '@/components/BackgroundShareCard';
 import { SaveBookmark, staggeredEntering } from '@/components/Bookmark';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
@@ -166,7 +167,13 @@ export default function HandleShare() {
       ) : loading ? (
         <AnalyzingView />
       ) : outcome?.ok ? (
-        <ResultList data={outcome} notice={notice} />
+        <>
+          <ResultList data={outcome} notice={notice} />
+          {/* 공유로 앱이 열려 저장까지 됐다면, 다음부터 앱을 열지 않도록 알림 권한을 이 순간에 묻는다 */}
+          {notice?.kind === 'saved' || notice?.kind === 'existing' ? (
+            <BackgroundShareCard show={['needs-permission', 'denied']} framed />
+          ) : null}
+        </>
       ) : failure ? (
         <Message
           tone="error"

@@ -1,8 +1,9 @@
 import { useState, type ReactNode } from 'react';
 import { router } from 'expo-router';
 import Constants from 'expo-constants';
-import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
+import { BackgroundShareCard } from '@/components/BackgroundShareCard';
 import { Button } from '@/components/Button';
 import { FasterSaveGuide } from '@/components/FasterSaveGuide';
 import { KakaoLoginButton } from '@/components/KakaoLoginButton';
@@ -23,7 +24,7 @@ const SCHEME_A11Y_LABEL: Record<ColorSchemePreference, string> = {
 };
 
 /**
- * 설정 탭 (/settings): 카카오 계정(이름·로그아웃 또는 로그인) / 관리자 링크(최고 관리자만) / 더 빠르게 저장하기 안내 / 화면 모드 / 처음 안내 다시 보기 / 앱 버전.
+ * 설정 탭 (/settings): 카카오 계정(이름·로그아웃 또는 로그인) / 관리자 링크(최고 관리자만) / 더 빠르게 저장하기(앱을 열지 않고 저장 상태 + 안내) / 화면 모드 / 처음 안내 다시 보기 / 앱 버전.
  */
 export default function SettingsScreen() {
   const styles = useThemedStyles(makeStyles);
@@ -33,6 +34,12 @@ export default function SettingsScreen() {
     <ScrollView style={styles.flex} contentContainerStyle={styles.container}>
       {authAvailable ? <AccountSection /> : null}
       <Section title="더 빠르게 저장하기">
+        {Platform.OS === 'ios' && authAvailable ? (
+          <>
+            <BackgroundShareCard />
+            <View style={styles.divider} />
+          </>
+        ) : null}
         <FasterSaveGuide />
       </Section>
       <SchemeSection />
@@ -206,6 +213,7 @@ const makeStyles = (c: Colors) =>
     rowValue: { fontSize: fontSize.body, color: c.textSecondary },
     chevron: { fontSize: fontSize.bodyLarge, color: c.textTertiary },
     pressed: { opacity: 0.6 },
+    divider: { height: StyleSheet.hairlineWidth, backgroundColor: c.border },
     segment: {
       flexDirection: 'row',
       backgroundColor: c.surfaceMuted,

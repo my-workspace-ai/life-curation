@@ -133,6 +133,7 @@ places (
 ├── app/                          ← Expo SDK 58, Expo Router
 │   ├── app.json / eas.json
 │   ├── patches/                  ← patch-package 패치 (expo-modules-jsi Swift 6 우회, README에 제거 조건)
+│   ├── plugins/share-extension/  ← 공유 확장 백그라운드 저장(config plugin + Swift, test.sh). docs/product/background-share.md
 │   └── src/
 │       ├── app/                  ← _layout, index, handle-share, +native-intent
 │       ├── app/my.tsx            ← My Page (카카오 로그인, 저장 목록)
