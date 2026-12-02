@@ -1,10 +1,11 @@
 import { useState } from 'react';
-import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { StyleSheet, Text, TextInput, View } from 'react-native';
 import { router } from 'expo-router';
 
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
 import { ClipboardSuggestion } from '@/components/ClipboardSuggestion';
+import { KeyboardFormScroll } from '@/components/KeyboardForm';
 import { displayNameOf, useSession } from '@/lib/auth';
 import { extractFirstUrl } from '@/lib/extractUrl';
 import { authAvailable } from '@/lib/supabase';
@@ -36,8 +37,8 @@ export default function Home() {
   };
 
   return (
-    <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
+    <View style={styles.flex}>
+      <KeyboardFormScroll avoid="resize" contentContainerStyle={styles.container}>
         <ClipboardSuggestion />
         <View style={styles.hero}>
           <Text style={styles.title} accessibilityRole="header">
@@ -110,8 +111,8 @@ export default function Home() {
             />
           </Card>
         ) : null}
-      </ScrollView>
-    </KeyboardAvoidingView>
+      </KeyboardFormScroll>
+    </View>
   );
 }
 

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { Button } from '@/components/Button';
+import { KeyboardBlock } from '@/components/KeyboardForm';
 import { PressableScale } from '@/components/PressableScale';
 import { checkReview, REVIEW_BODY_MAX } from '@/lib/course';
 import type { ReviewDraft } from '@/lib/reviewDraft';
@@ -50,7 +51,7 @@ export function ReviewEditor({
   };
 
   return (
-    <View style={styles.box}>
+    <KeyboardBlock style={styles.box}>
       <Text style={styles.label}>별점</Text>
       <View style={styles.stars} accessibilityRole="radiogroup" accessibilityLabel={`${placeName} 별점`}>
         {[1, 2, 3, 4, 5].map((n) => {
@@ -95,7 +96,7 @@ export function ReviewEditor({
           <Button label={busy ? '저장 중…' : '후기 저장'} onPress={submit} disabled={busy} accessibilityLabel={`${placeName} 후기 저장`} />
         </View>
       </View>
-    </View>
+    </KeyboardBlock>
   );
 }
 

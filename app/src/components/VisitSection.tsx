@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, TextInput, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 
+import { KeyboardBlock } from '@/components/KeyboardForm';
 import { fadeEntering, fadeExiting, noticeEntering } from '@/components/Motion';
 import { PressableScale } from '@/components/PressableScale';
 import type { SavedPlace } from '@/lib/myPosts';
@@ -138,47 +139,49 @@ function NoteComposer({
   const error = check.ok ? composer.error : check.message;
 
   return (
-    <Animated.View entering={fadeEntering} style={styles.composer}>
-      <Text style={styles.prompt}>어땠는지 한 줄 남겨 둘까요?</Text>
-      <TextInput
-        value={text}
-        onChangeText={setText}
-        placeholder="예: 창가 자리가 좋았어요"
-        placeholderTextColor={colors.textTertiary}
-        style={styles.input}
-        multiline
-        submitBehavior="blurAndSubmit"
-        returnKeyType="done"
-        onSubmitEditing={() => check.ok && onSubmit(text)}
-        editable={!composer.saving}
-        accessibilityLabel="한 줄 기록"
-        accessibilityHint={`${VISIT_NOTE_MAX}자까지 남길 수 있어요`}
-      />
-      <View style={styles.composerFooter}>
-        <Text style={error ? styles.errorText : styles.counter} accessibilityLiveRegion="polite">
-          {error ?? `${count}/${VISIT_NOTE_MAX}`}
-        </Text>
-        <View style={styles.composerButtons}>
-          <PressableScale feedback="link" accessibilityRole="button" onPress={onSkip} hitSlop={spacing.sm} style={styles.textButton} disabled={composer.saving}>
-            <Text style={styles.skipText}>건너뛰기</Text>
-          </PressableScale>
-          <PressableScale
-            feedback="link"
-            accessibilityRole="button"
-            accessibilityState={{ disabled: !check.ok || composer.saving, busy: composer.saving }}
-            onPress={() => onSubmit(text)}
-            disabled={!check.ok || composer.saving}
-            hitSlop={spacing.sm}
-            style={styles.textButton}
-          >
-            {composer.saving ? (
-              <ActivityIndicator size="small" color={colors.accent} accessibilityLabel="남기는 중" />
-            ) : (
-              <Text style={check.ok ? styles.link : styles.disabledText}>남기기</Text>
-            )}
-          </PressableScale>
+    <Animated.View entering={fadeEntering}>
+      <KeyboardBlock style={styles.composer}>
+        <Text style={styles.prompt}>어땠는지 한 줄 남겨 둘까요?</Text>
+        <TextInput
+          value={text}
+          onChangeText={setText}
+          placeholder="예: 창가 자리가 좋았어요"
+          placeholderTextColor={colors.textTertiary}
+          style={styles.input}
+          multiline
+          submitBehavior="blurAndSubmit"
+          returnKeyType="done"
+          onSubmitEditing={() => check.ok && onSubmit(text)}
+          editable={!composer.saving}
+          accessibilityLabel="한 줄 기록"
+          accessibilityHint={`${VISIT_NOTE_MAX}자까지 남길 수 있어요`}
+        />
+        <View style={styles.composerFooter}>
+          <Text style={error ? styles.errorText : styles.counter} accessibilityLiveRegion="polite">
+            {error ?? `${count}/${VISIT_NOTE_MAX}`}
+          </Text>
+          <View style={styles.composerButtons}>
+            <PressableScale feedback="link" accessibilityRole="button" onPress={onSkip} hitSlop={spacing.sm} style={styles.textButton} disabled={composer.saving}>
+              <Text style={styles.skipText}>건너뛰기</Text>
+            </PressableScale>
+            <PressableScale
+              feedback="link"
+              accessibilityRole="button"
+              accessibilityState={{ disabled: !check.ok || composer.saving, busy: composer.saving }}
+              onPress={() => onSubmit(text)}
+              disabled={!check.ok || composer.saving}
+              hitSlop={spacing.sm}
+              style={styles.textButton}
+            >
+              {composer.saving ? (
+                <ActivityIndicator size="small" color={colors.accent} accessibilityLabel="남기는 중" />
+              ) : (
+                <Text style={check.ok ? styles.link : styles.disabledText}>남기기</Text>
+              )}
+            </PressableScale>
+          </View>
         </View>
-      </View>
+      </KeyboardBlock>
     </Animated.View>
   );
 }

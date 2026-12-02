@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Stack, router, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { ActivityIndicator, Alert, Keyboard, Linking, Platform, RefreshControl, ScrollView, StyleSheet, Switch, Text, View, type ScrollViewInstance } from 'react-native';
+import { ActivityIndicator, Alert, Keyboard, Linking, Platform, RefreshControl, StyleSheet, Switch, Text, View, type ScrollViewInstance } from 'react-native';
 
 import { Button } from '@/components/Button';
 import { CourseMap } from '@/components/CourseMap';
 import { CourseSheet } from '@/components/CourseSheet';
 import { CourseTimelineRow } from '@/components/CourseTimelineRow';
+import { KeyboardFormScroll } from '@/components/KeyboardForm';
 import { Message } from '@/components/Message';
 import { Appear } from '@/components/Motion';
 import { PressableScale } from '@/components/PressableScale';
@@ -506,7 +507,7 @@ export default function CourseDetailScreen() {
 
   if (!course || !hasMap) {
     return (
-      <ScrollView ref={listRef} style={styles.flex} contentContainerStyle={styles.padded} keyboardShouldPersistTaps="handled" refreshControl={refresh}>
+      <KeyboardFormScroll ref={listRef} style={styles.flex} contentContainerStyle={styles.padded} refreshControl={refresh}>
         <Stack.Screen options={{ title: course?.title ?? '코스' }} />
         {status}
         {course ? (
@@ -515,7 +516,7 @@ export default function CourseDetailScreen() {
             {content}
           </Appear>
         ) : null}
-      </ScrollView>
+      </KeyboardFormScroll>
     );
   }
 
@@ -536,18 +537,15 @@ export default function CourseDetailScreen() {
             locationVersion={locationVersion}
           />
           <CourseSheet heights={heights} snap={snap} onSnap={setSnap} header={<Summary course={course} routes={routes} titleInHeader />}>
-            <ScrollView
+            <KeyboardFormScroll
               ref={listRef}
               style={styles.sheetScroll}
               contentContainerStyle={[styles.sheetContent, { paddingBottom: heights.full - heights[snap] + spacing.xxl }]}
-              keyboardShouldPersistTaps="handled"
-              automaticallyAdjustKeyboardInsets
-              keyboardDismissMode="interactive"
               refreshControl={refresh}
             >
               {status}
               {content}
-            </ScrollView>
+            </KeyboardFormScroll>
           </CourseSheet>
         </Appear>
       ) : null}

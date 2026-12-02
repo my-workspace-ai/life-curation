@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { router, useFocusEffect } from 'expo-router';
-import { ActivityIndicator, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Platform, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { Button } from '@/components/Button';
 import { ChoiceChips, type Choice } from '@/components/ChoiceChips';
 import { CourseMapPreview } from '@/components/CourseMap';
 import { CourseStopRow } from '@/components/CourseStopRow';
+import { KeyboardBlock, KeyboardFormScroll } from '@/components/KeyboardForm';
 import { Message } from '@/components/Message';
 import { authDeps, useSession } from '@/lib/auth';
 import {
@@ -200,7 +201,7 @@ function CourseForm({ posts }: { posts: SavedPost[] }) {
   const notice = plan ? previewNotice(plan.stops.length, courseMapVisible(Platform.OS, plan.stops)) : null;
 
   return (
-    <ScrollView style={styles.flex} contentContainerStyle={styles.padded} keyboardShouldPersistTaps="handled">
+    <KeyboardFormScroll style={styles.flex} contentContainerStyle={styles.padded}>
       <View style={styles.card}>
         <ChoiceChips
           title="동네"
@@ -243,7 +244,7 @@ function CourseForm({ posts }: { posts: SavedPost[] }) {
           onToggle={(v) => setDate(v === '' ? null : v)}
         />
         <ChoiceChips title="인원" choices={PARTY_CHOICES} selected={new Set([party])} onToggle={setParty} />
-        <View style={styles.field}>
+        <KeyboardBlock style={styles.field}>
           <Text style={styles.label}>취향 (선택)</Text>
           <TextInput
             value={taste}
@@ -256,7 +257,7 @@ function CourseForm({ posts }: { posts: SavedPost[] }) {
             accessibilityHint="적으면 저장한 장소 중 취향에 맞는 곳을 먼저 골라요. 하루 10번까지 쓸 수 있어요"
           />
           <Text style={styles.meta}>적으면 AI가 저장한 장소 중 취향에 맞는 곳을 먼저 골라요 (하루 10번).</Text>
-        </View>
+        </KeyboardBlock>
       </View>
 
       {placeIds.length === 0 ? <Text style={styles.hint}>후보 장소를 하나 이상 남겨 주세요.</Text> : null}
@@ -290,7 +291,7 @@ function CourseForm({ posts }: { posts: SavedPost[] }) {
             </Text>
           ) : null}
 
-          <View style={styles.card}>
+          <KeyboardBlock style={styles.card}>
             <Text style={styles.label}>코스 이름</Text>
             <TextInput
               value={title}
@@ -302,11 +303,11 @@ function CourseForm({ posts }: { posts: SavedPost[] }) {
               accessibilityLabel="코스 이름"
             />
             <Button label={saving ? '저장 중…' : '이 코스 저장'} onPress={() => void save()} disabled={saving} />
-          </View>
+          </KeyboardBlock>
           {saveError ? <Message tone="error" title={saveError.title} body={saveError.message} /> : null}
         </View>
       ) : null}
-    </ScrollView>
+    </KeyboardFormScroll>
   );
 }
 

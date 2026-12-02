@@ -1,10 +1,7 @@
 import { useRef, useState, type ReactNode } from 'react';
 import {
   ActivityIndicator,
-  KeyboardAvoidingView,
   Modal,
-  Platform,
-  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -13,6 +10,7 @@ import {
 } from 'react-native';
 
 import { Button } from '@/components/Button';
+import { KeyboardBlock, KeyboardFormScroll } from '@/components/KeyboardForm';
 import { Message } from '@/components/Message';
 import { PressableScale } from '@/components/PressableScale';
 import type { SavedPlace } from '@/lib/myPosts';
@@ -157,7 +155,7 @@ export function PlaceEditorSheet({
 
   return (
     <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
-      <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <View style={styles.flex}>
         <View style={styles.header}>
           <Text style={styles.headerTitle} accessibilityRole="header">
             {title}
@@ -167,7 +165,7 @@ export function PlaceEditorSheet({
           </PressableScale>
         </View>
 
-        <ScrollView style={styles.flex} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+        <KeyboardFormScroll avoid="resize" style={styles.flex} contentContainerStyle={styles.content}>
           {view === 'search' ? (
             <>
               <Text style={styles.muted}>
@@ -246,35 +244,37 @@ export function PlaceEditorSheet({
               <Field label="추천 메뉴 (쉼표로 구분)">
                 <TextInput {...inputProps} value={draft.menuText} onChangeText={set('menuText')} placeholder="예: 라떼, 스콘" accessibilityLabel="추천 메뉴, 쉼표로 구분" style={styles.input} />
               </Field>
-              <Field label="분위기">
-                <TextInput {...inputProps} value={draft.mood} onChangeText={set('mood')} placeholder="예: 조용하고 아늑해요" accessibilityLabel="분위기" maxLength={inputMaxLength(LIMITS.mood)} style={styles.input} />
-              </Field>
+              <KeyboardBlock style={styles.lastBlock}>
+                <Field label="분위기">
+                  <TextInput {...inputProps} value={draft.mood} onChangeText={set('mood')} placeholder="예: 조용하고 아늑해요" accessibilityLabel="분위기" maxLength={inputMaxLength(LIMITS.mood)} style={styles.input} />
+                </Field>
 
-              <Text style={styles.meta} accessibilityLiveRegion="polite">
-                {draftCoords(draft)
-                  ? '지도 위치가 함께 저장돼요.'
-                  : coordsDropped
-                    ? '이름이나 주소를 직접 고쳐서 지도 위치는 빼고 저장해요. 정확한 위치가 필요하면 검색해서 다시 골라 주세요.'
-                    : '지도 위치 없이 저장해요. 지도 링크는 이름·주소로 검색해요.'}
-              </Text>
+                <Text style={styles.meta} accessibilityLiveRegion="polite">
+                  {draftCoords(draft)
+                    ? '지도 위치가 함께 저장돼요.'
+                    : coordsDropped
+                      ? '이름이나 주소를 직접 고쳐서 지도 위치는 빼고 저장해요. 정확한 위치가 필요하면 검색해서 다시 골라 주세요.'
+                      : '지도 위치 없이 저장해요. 지도 링크는 이름·주소로 검색해요.'}
+                </Text>
 
-              <Button
-                label="검색해서 다시 고르기"
-                variant="secondary"
-                disabled={saving}
-                onPress={() => {
-                  if (!query.trim() && draft.place_name.trim()) setQuery(draft.place_name.trim());
-                  setResults(null);
-                  setSearchError(null);
-                  setView('search');
-                }}
-              />
-              {submitError ? <Message tone="error" title={submitError.title} body={submitError.message || undefined} /> : null}
-              <Button label={saving ? '저장 중…' : '저장'} onPress={onSaveForm} disabled={saving} accessibilityLabel={`${title} 저장`} />
+                <Button
+                  label="검색해서 다시 고르기"
+                  variant="secondary"
+                  disabled={saving}
+                  onPress={() => {
+                    if (!query.trim() && draft.place_name.trim()) setQuery(draft.place_name.trim());
+                    setResults(null);
+                    setSearchError(null);
+                    setView('search');
+                  }}
+                />
+                {submitError ? <Message tone="error" title={submitError.title} body={submitError.message || undefined} /> : null}
+                <Button label={saving ? '저장 중…' : '저장'} onPress={onSaveForm} disabled={saving} accessibilityLabel={`${title} 저장`} />
+              </KeyboardBlock>
             </>
           )}
-        </ScrollView>
-      </KeyboardAvoidingView>
+        </KeyboardFormScroll>
+      </View>
     </Modal>
   );
 }
@@ -306,6 +306,7 @@ const makeStyles = (c: Colors) =>
     headerTitle: { fontSize: fontSize.bodyLarge, fontWeight: fontWeight.semibold, color: c.textPrimary },
     headerButton: { paddingVertical: spacing.xs },
     link: { fontSize: fontSize.body, fontWeight: fontWeight.medium, color: c.accentText },
+    lastBlock: { gap: spacing.lg },
     content: { padding: spacing.xl, gap: spacing.lg },
     muted: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textSecondary },
     meta: { fontSize: fontSize.caption, color: c.textTertiary },
