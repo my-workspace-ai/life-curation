@@ -35,6 +35,8 @@ export interface OverlapPlace {
 export interface FriendOverlaps {
   nickname: string;
   nextBatchAt: string | null;
+  /** 이번 비교를 아직 끝내지 못했다. 잠시 뒤 다시 부르면 이어서 비교한다 */
+  pending: boolean;
   places: OverlapPlace[];
   /** 이 친구와 겹칠 때 안내와 저녁 알림을 받는지 (본인 설정) */
   alertOn: boolean;
@@ -147,7 +149,7 @@ export function parseOverlaps(raw: unknown): FriendOverlaps | null {
       visited: v.visited === true,
     };
   });
-  return places ? { nickname: str(raw.nickname) ?? '친구', nextBatchAt: str(raw.next_batch_at), places, alertOn: raw.alert_on !== false } : null;
+  return places ? { nickname: str(raw.nickname) ?? '친구', nextBatchAt: str(raw.next_batch_at), pending: raw.pending === true, places, alertOn: raw.alert_on !== false } : null;
 }
 
 export function parseInvite(raw: unknown): { id: string; code: string; expiresAt: string | null } | null {

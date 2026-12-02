@@ -645,11 +645,11 @@ begin
   perform t.eq('지운 장소의 남은 겹친 곳은 보이지 않는다', t.names(1, p), '{}'::text[]);
   perform t.eq('지운 장소의 남은 겹친 곳은 수에 세지 않는다', (public.friend_state() #>> '{friends,0,overlap_count}')::integer, 0);
   perform t.eq('지운 장소의 남은 겹친 곳이 새 안내를 막지 않는다', t.notice(1), array['친구2:온량']);
-  perform t.login(1); perform public.friend_create_invite();
+  perform public.friend_sweep(p, 1000);
   perform t.eq('지운 장소의 남은 기록을 지운다', (select count(*) from public.friend_matches where place_b = t.uid(901)) + (select count(*) from public.friend_judged where place_b = t.uid(901)) + (select count(*) from public.friend_compared where place_id = t.uid(901)), 0::bigint);
   perform t.eq('살아 있는 겹친 곳은 남긴다', (select count(*) from public.friend_matches), 1::bigint);
   update public.friend_pairs set active = false, ended_at = now();
-  perform public.friend_sweep(null, 1000);
+  perform public.friend_sweep(p, 1000);
   perform t.eq('끊긴 연결에 남은 기록을 지운다', (select count(*) from public.friend_matches) + (select count(*) from public.friend_judged) + (select count(*) from public.friend_compared), 0::bigint);
   update public.friend_pairs set active = true, ended_at = null;
   insert into public.friend_compared (pair_id, place_id, user_id, k, b) values (p, t.uid(901), t.uid(2), '온량', '온량');
@@ -659,6 +659,84 @@ begin
   perform t.eq('탈퇴하면 판정 기록까지 지워진다', (select count(*) from public.friend_judged) + (select count(*) from public.friend_compared) + (select count(*) from public.friend_reveals), 0::bigint);
   perform t.eq('서버 역할도 판정 기록을 읽지 못한다', has_table_privilege('service_role', 'public.friend_judged', 'select'), false);
   perform t.eq('정리 함수를 부를 수 없다', has_function_privilege('authenticated', 'public.friend_sweep(uuid, integer)', 'execute'), false);
+end $$;
+-- 16. 첫 공개 10곳은 한 주에만, 비교를 끝내지 못했을 때의 공개와 끝, 남은 겹친 곳, 기한 정리 -----------------------------
+do $$
+declare p uuid; i integer; w integer; v uuid; j jsonb;
+begin
+  -- 첫 공개가 여러 주에 나뉘어도 10곳은 처음 열린 주 하나뿐이다
+  perform t.clean(); p := t.pair(1, 2);
+  delete from public.friend_reveals;
+  update public.friend_pairs set last_batch_week = null;
+  perform t.eq('첫 공개 전에는 저장으로 5곳까지', public.friend_week_room(p), 5);
+  perform t.eq('첫 비교가 처음 열리는 주는 10곳', public.friend_week_room(p, true), 10);
+  insert into public.friend_reveals (pair_id, kind, day, week, place_a, place_b, keys, lat, lng)
+  select p, x.kind, x.week, x.week, t.uid(900), t.uid(901), '{}', 0, 0 from (values ('first', public.friend_week(), 2), ('save', public.friend_week(), 3)) x (kind, week, n), generate_series(1, x.n);
+  perform t.eq('처음 열린 주는 모두 더해 10곳', public.friend_week_room(p) = 5 and public.friend_week_room(p, true) = 5, true);
+  perform t.at('2026-12-08 10:00');
+  perform t.eq('다음 주 첫 비교는 주 5곳까지', public.friend_week_room(p, true), 5);
+  insert into public.friend_reveals (pair_id, kind, day, week, place_a, place_b, keys, lat, lng)
+  select p, x.kind, public.friend_today(), public.friend_week(), t.uid(900), t.uid(901), '{}', 0, 0 from (values ('first', 2), ('save', 2)) x (kind, n), generate_series(1, x.n);
+  perform t.eq('다음 주에 또 첫 비교가 열려도 주 5곳', public.friend_week_room(p) = 1 and public.friend_week_room(p, true) = 1, true);
+  perform t.at('2026-12-15 10:00');
+  insert into public.friend_reveals (pair_id, kind, day, week, place_a, place_b, keys, lat, lng)
+  select p, 'first', public.friend_today() - 7, public.friend_week() - 7, t.uid(900), t.uid(901), '{}', 0, 0 from generate_series(1, 4);
+  perform t.eq('첫 비교의 남은 몫을 넘지 않는다', public.friend_week_room(p, true), 2);
+
+  -- 첫 조회를 다음 주로 미뤄도 10곳은 한 주뿐이다. 두 주를 더하면 바로 조회한 것과 같다
+  perform t.clean();
+  for i in 1..30 loop perform t.old(1, '가게' || i, 37 + i * 0.01); perform t.old(2, '가게' || i, 37 + i * 0.01); end loop;
+  p := t.pair(1, 2); perform t.at('2026-12-08 10:00'); perform t.names(1, p); perform t.at('2026-12-15 10:00'); perform t.names(1, p);
+  perform t.eq('열린 주마다 10곳을 다시 주지 않는다', (select count(*) from (select r.week from public.friend_reveals r group by r.week having count(*) > 5) x), 1::bigint);
+
+  -- 지운 장소의 남은 겹친 곳이 첫 비교의 공개를 막지 않는다
+  perform t.clean(); v := t.old(1, '온량', 37.5); perform t.old(2, '온량', 37.5);
+  insert into public.friend_profiles (user_id, nickname) values (t.uid(1), '가'), (t.uid(2), '나');
+  insert into public.friend_pairs (user_a, user_b, requested_at, accepted_at) values (t.uid(1), t.uid(2), public.friend_now(), public.friend_now()) returning id into p;
+  insert into public.friend_matches (pair_id, place_a, place_b, week, shared_at) select p, v, t.uid(1000 + n), public.friend_week(), public.friend_now() from generate_series(1, 1500) n;
+  perform t.eq('남은 겹친 곳이 첫 비교를 소모하지 않는다', t.names(1, p), array['온량']);
+
+  -- 비교 중 표시: 끝나면 false, 잠시 숨기는 중에도 false
+  perform t.login(1); j := public.friend_overlaps(p);
+  perform t.eq('끝난 비교는 pending이 아니다', j -> 'pending', 'false'::jsonb);
+  perform t.at('2026-12-02 10:00');
+  update public.friend_pairs set last_batch_week = null, batch_tries = 1, batch_try_week = public.friend_week(), batch_tried_at = public.friend_now() - interval '30 seconds';
+  perform t.eq('끝내지 못한 비교는 pending', public.friend_overlaps(p) -> 'pending', 'true'::jsonb);
+  perform t.login(2); perform public.friend_set_profile('나', true); perform t.login(1);
+  perform t.eq('상대가 잠시 숨겨도 pending으로 드러나지 않는다', public.friend_overlaps(p) -> 'pending', 'false'::jsonb);
+  perform t.login(2); perform public.friend_set_profile('나', false); update public.friend_profiles set hidden_until = null; perform t.login(1);
+  perform t.tick('31 seconds');
+  perform t.eq('첫 비교는 1분 뒤 이어서 한다', public.friend_overlaps(p) -> 'pending', 'false'::jsonb);
+
+  -- 긴 이름은 비교하지 않는다. NFKC로 늘어나는 이름도 같다
+  perform t.clean(); perform t.old(1, repeat('가', 60), 37.5); perform t.old(1, repeat('가', 61), 37.6); perform t.old(1, repeat('㌀', 16), 37.7);
+  perform t.eq('이름이 긴 곳은 비교하지 않는다', (select array_agg(x.place_name) from public.friend_pool(t.uid(1)) x), array[repeat('가', 60)]);
+
+  -- 기한 정리: 예약 작업 없이 앱 요청에서 조금씩 지운다
+  perform t.clean(); p := t.pair(1, 2);
+  perform t.member(3);
+  insert into public.friend_invites (inviter_id, code_hash, created_at, expires_at) select t.uid(3), sha256(n::text::bytea), now() - interval '40 days', now() from generate_series(1, 150) n;
+  insert into public.friend_pairs (user_a, user_b, active, requested_at, accepted_at, ended_at) values (t.uid(1), t.uid(3), false, now(), now(), now() - interval '190 days');
+  insert into public.friend_alerts values (t.uid(1), public.friend_today() - 8), (t.uid(1), public.friend_today() - 7);
+  insert into public.friend_alert_runs (user_id, day) values (t.uid(1), public.friend_today() - 8);
+  insert into public.friend_save_usage values (p, t.uid(1), public.friend_week() - 7, 3), (p, t.uid(1), public.friend_week(), 3);
+  insert into public.friend_compare_attempts values (t.uid(1), public.friend_today() - 2, 3), (t.uid(1), public.friend_today(), 3);
+  insert into public.friend_push_tokens values (t.token(1), t.uid(1), sha256('x'), public.friend_now() - interval '61 days');
+  update public.friend_pairs set seen_a = seen_a - 7 where id = p;
+  perform t.login(1); perform public.friend_overlaps(p);
+  perform t.eq('겹친 곳을 그 주 처음 열면 한 번에 100행까지 지운다', (select count(*) from public.friend_invites where created_at < now() - interval '30 days'), 50::bigint);
+  perform t.eq('기한이 지난 기록을 지운다', (select count(*) from public.friend_pairs) + (select count(*) from public.friend_alerts) + (select count(*) from public.friend_alert_runs)
+    + (select count(*) from public.friend_save_usage) + (select count(*) from public.friend_compare_attempts) + (select count(*) from public.friend_push_tokens), 4::bigint);
+  perform public.friend_overlaps(p);
+  perform t.eq('같은 주에 다시 열어도 또 지우지 않는다', (select count(*) from public.friend_invites where created_at < now() - interval '30 days'), 50::bigint);
+  perform public.friend_create_invite();
+  perform t.eq('초대를 만들 때도 지운다', (select count(*) from public.friend_invites where created_at < now() - interval '30 days'), 0::bigint);
+  perform t.eq('정리 함수는 앱과 서버 역할이 부를 수 없다', has_function_privilege('authenticated', 'public.friend_purge(integer)', 'execute') or has_function_privilege('service_role', 'public.friend_purge(integer)', 'execute'), false);
+
+  -- 저녁 작업의 정리는 연결 200개까지
+  insert into public.friend_compared (pair_id, place_id, user_id, k, b) values (p, t.uid(901), t.uid(2), '온량', '온량');
+  perform t.at('2026-12-02 19:00'); perform public.friend_alert_prepare();
+  perform t.eq('저녁 작업이 지운 장소의 남은 기록을 지운다', (select count(*) from public.friend_compared), 0::bigint);
 end $$;
 select t.clean();
 \o

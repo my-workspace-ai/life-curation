@@ -84,6 +84,8 @@ test('겹친 곳: 지도 주소가 다른 도메인이면 링크를 뺀다', () 
   assert.equal(r?.places[0].naverMapUrl, null);
   assert.equal(r?.places[0].kakaoMapUrl, 'https://map.kakao.com/link/search/x');
   assert.equal(r?.places[0].visited, true);
+  assert.equal(r?.pending, false);
+  assert.equal(parseOverlaps({ nickname: '친구', places: [], pending: true })?.pending, true);
   assert.equal(parseOverlaps([]), null);
 });
 

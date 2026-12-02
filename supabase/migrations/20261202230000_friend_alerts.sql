@@ -355,7 +355,8 @@ begin
   -- 분석 증거는 응답 뒤에 저장되므로 방금 저장한 게시물이면 앱이 잠시 뒤 다시 부른다
   v_pending := p_post_id is not null and exists (
     select 1 from public.places pl where pl.post_id = p_post_id and pl.user_id = v_uid and pl.origin = 'ai'
-       and pl.created_at > public.friend_now() - interval '2 minutes' and public.friend_valid_point(pl.lat, pl.lng) and not public.friend_is_analyzed(pl));
+       and pl.created_at > public.friend_now() - interval '2 minutes' and public.friend_valid_point(pl.lat, pl.lng)
+       and char_length(normalize(pl.place_name, NFKC)) <= public.friend_limit('name_length') and not public.friend_is_analyzed(pl));
   begin
     perform public.friend_compare_saves(v_uid, false);
   exception when others then
@@ -448,6 +449,24 @@ create function public.friend_unregister_push(p_device_key text) returns void la
   delete from public.friend_push_tokens t where p_device_key ~ '^[0-9a-f]{64}$' and t.device_hash = sha256(convert_to(p_device_key, 'UTF8'))
 $$;
 
+-- 기한이 지난 기록 정리에 알림 테이블을 더한다 (20261202220000의 friend_purge)
+create or replace function public.friend_purge(p_limit integer) returns void language plpgsql security definer set search_path = '' as $$
+declare
+  v_today constant date := public.friend_today();
+begin
+  if not pg_try_advisory_xact_lock(hashtextextended('friend_withdraw', 0)) then return; end if;
+  delete from public.friend_invites f where f.id in (select x.id from public.friend_invites x where x.created_at < now() - interval '30 days' limit p_limit for update skip locked);
+  delete from public.friend_pairs f where f.id in (select x.id from public.friend_pairs x where not x.active and x.ended_at < now() - interval '180 days' limit p_limit for update skip locked);
+  delete from public.friend_alerts a where (a.user_id, a.day) in (select x.user_id, x.day from public.friend_alerts x where x.day < v_today - 7 limit p_limit for update skip locked);
+  delete from public.friend_alert_runs a where (a.user_id, a.day) in (select x.user_id, x.day from public.friend_alert_runs x where x.day < v_today - 7 limit p_limit for update skip locked);
+  delete from public.friend_save_usage u where (u.pair_id, u.user_id, u.week) in (select x.pair_id, x.user_id, x.week from public.friend_save_usage x where x.week < public.friend_week() limit p_limit for update skip locked);
+  delete from public.friend_compare_attempts u where (u.user_id, u.day) in (select x.user_id, x.day from public.friend_compare_attempts x where x.day < v_today - 1 limit p_limit for update skip locked);
+  delete from public.friend_push_tokens t where t.token in (select x.token from public.friend_push_tokens x where x.updated_at < public.friend_now() - interval '60 days' limit p_limit for update skip locked);
+exception when others then
+  raise warning 'friend_purge: %', sqlstate;
+end;
+$$;
+
 -- 5. 저녁 발송 (service_role만) --------------------------------------------------------
 -- 보낼 수 있는 시간: 저녁 시각부터 2시간. 밖이면 null
 create function public.friend_alert_day() returns date language sql stable set search_path = '' as $$
@@ -473,7 +492,9 @@ $$;
 create function public.friend_alert_prepare() returns uuid language plpgsql security definer set search_path = '' as $$
 declare
   v_day date := public.friend_alert_day();
+  v_begun constant timestamptz := clock_timestamp();
   v_user uuid;
+  v_pair uuid;
 begin
   if v_day is null then return null; end if;
   -- 대상은 저녁 시각 전의 저장이라 하루에 한 번 만든다
@@ -486,7 +507,11 @@ begin
                       and pl.created_at > public.friend_now() - make_interval(days => public.friend_limit('save_days')) and pl.created_at < public.friend_evening_at(v_day))
      order by u.user_id
     on conflict do nothing;
-    perform public.friend_sweep(null, 10000);
+    -- 남은 기록은 연결 200개씩 날마다 바꿔 가며 1초까지만 정리한다
+    for v_pair in select f.id from public.friend_pairs f order by md5(f.id::text || v_day::text) limit 200 loop
+      exit when clock_timestamp() > v_begun + interval '1 second';
+      perform public.friend_sweep(v_pair, 1000);
+    end loop;
   end if;
   update public.friend_alert_runs r set state = 'running', attempts = r.attempts + 1, started_at = public.friend_now()
    where r.day = v_day and r.user_id = (
@@ -591,11 +616,7 @@ begin
     select v_out || coalesce(jsonb_agg(jsonb_build_object('id', sent.id, 'token', sent.token, 'count', s.n, 'pair_id', s.pair)), '[]')
       into v_out from sent;
   end loop;
-  delete from public.friend_alerts a where a.day < v_day - 7;
-  delete from public.friend_alert_runs a where a.day < v_day - 7;
-  delete from public.friend_save_usage u where u.week < public.friend_week();
-  delete from public.friend_compare_attempts u where u.day < v_day - 1;
-  delete from public.friend_push_tokens t where t.updated_at < public.friend_now() - interval '60 days';
+  perform public.friend_purge(1000);
   return v_out;
 end;
 $$;
