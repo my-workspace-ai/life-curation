@@ -84,15 +84,32 @@ export function normalizeSlots(raw: readonly unknown[]): CourseSlot[] {
 /** 되돌아가는 거리 1m를 이동 거리 몇 m로 칠지 */
 export const BACKTRACK_WEIGHT = 0.5;
 
+/** 이보다 가까운 이웃 장소는 한 자리로 본다 (m). 같은 건물을 거치면 짧은 구간이 끼어 되돌아간 길이 빠진다 */
+const SAME_SPOT_M = 50;
+
+/** 날짜변경선을 넘어도 짧은 쪽 경도 차 */
+const lngDiff = (a: number, b: number) => ((a - b + 540) % 360) - 180;
+
 /** 좁은 범위라 평면으로 본다 (m). 경도는 첫 점 위도에서의 길이로 줄인다 */
 function toPlane(path: readonly LatLng[]): Array<{ x: number; y: number }> {
   const rad = Math.PI / 180;
   const k = 6_371_008.8 * rad;
   const cos = Math.cos(path[0].lat * rad);
-  return path.map((p) => ({ x: (p.lng - path[0].lng) * cos * k, y: (p.lat - path[0].lat) * k }));
+  return path.map((p) => ({ x: lngDiff(p.lng, path[0].lng) * cos * k, y: (p.lat - path[0].lat) * k }));
 }
 
 type Pt = { x: number; y: number };
+
+/** 바로 앞에 남긴 점과 SAME_SPOT_M 안에 있는 점을 뺀다 */
+function mergeSameSpots(points: readonly Pt[]): Pt[] {
+  const out: Pt[] = [];
+  for (const p of points) {
+    const last = out[out.length - 1];
+    if (!last || Math.hypot(p.x - last.x, p.y - last.y) >= SAME_SPOT_M) out.push(p);
+  }
+  return out;
+}
+
 const cross = (o: Pt, a: Pt, b: Pt) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
 const opposite = (p: number, q: number) => (p > 1e-6 && q < -1e-6) || (p < -1e-6 && q > 1e-6);
 
@@ -102,13 +119,13 @@ function segmentsCross(a: Pt, b: Pt, c: Pt, d: Pt): boolean {
 }
 
 /**
- * 순서대로 도는 길에서 되돌아가는 거리 (m).
+ * 순서대로 도는 길에서 되돌아가는 거리 (m). 바로 옆 장소는 먼저 한 자리로 합친다.
  * - 꺾이는 곳마다 왔던 방향으로 되돌아가는 만큼: min(앞 구간, 뒤 구간) × cos(꺾인 안쪽 각), 90도 이상이면 0
  * - 서로 엇갈리는 구간 쌍마다 짧은 쪽 길이
  */
 export function backtrackMeters(path: readonly LatLng[]): number {
   if (path.length < 3) return 0;
-  const pts = toPlane(path);
+  const pts = mergeSameSpots(toPlane(path));
   const len: number[] = [];
   for (let i = 1; i < pts.length; i++) len.push(Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y));
   let total = 0;

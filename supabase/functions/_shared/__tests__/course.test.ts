@@ -147,6 +147,18 @@ test("backtrackMeters: 직진·직각은 0, 되돌아가면 짧은 쪽 구간만
   assert.equal(backtrackMeters([at(0, 0), at(0, 0), at(300, 0)]), 0);
 });
 
+test("backtrackMeters: 같은 건물이나 바로 옆 장소를 거쳐도 되돌아간 길을 센다", () => {
+  near(backtrackMeters([at(0, 0), at(600, 0), at(600, 0), at(0, 0)]), 600);
+  near(backtrackMeters([at(0, 0), at(600, 0), at(605, 0), at(0, 0)]), 600, 5);
+  near(backtrackMeters([at(0, 0), at(600, 0), at(600, 40), at(0, 40)]), 600, 5);
+  assert.equal(backtrackMeters([at(0, 0), at(600, 0), at(610, 0)]), 0);
+});
+
+test("backtrackMeters: 날짜변경선을 넘어도 짧은 쪽 거리로 센다", () => {
+  const back = backtrackMeters([{ lat: 0, lng: 179.995 }, { lat: 0, lng: -179.999 }, { lat: 0, lng: 179.999 }]);
+  near(back, 222, 2);
+});
+
 test("backtrackMeters: 엇갈리는 구간은 짧은 쪽 길이를 더한다", () => {
   // (0,0)→(1000,0)→(500,400)→(500,-100): 첫 구간과 셋째 구간이 엇갈린다
   const crossed = backtrackMeters([at(0, 0), at(1000, 0), at(500, 400), at(500, -100)]);
