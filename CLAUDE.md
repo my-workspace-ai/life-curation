@@ -45,7 +45,7 @@
   - **빌드 8 통합** (2026-12-03, 투표와 서랍은 운영 반영, 친구 기능은 운영 미반영, 앱은 빌드 전·실기기 미검증): 컨셉 "시들기 전에, 같이 가요."(`docs/product/direction.md` 0절).
     - 문장 추천과 투표: 앱 `/poll`, 함수 `polls`, 웹 `web/poll`(주소 `https://life-curation-poll.lifecuration.workers.dev`, secret `POLL_WEB_BASE_URL`). 설계·반영 순서 `docs/product/prompt-poll.md`, 사용자 절차 `docs/setup.md` 6-3.
     - 책갈피 서랍: 앱 `/drawer`, 저장하고 38일 동안 안 간 곳을 내 장소 기본 목록에서 빼고 주간 로컬 알림을 보낸다. 배포할 함수 없음. 설계 `docs/product/bookmark-drawer.md`.
-    - 친구 연결과 둘 다 찜한 곳(브랜치 `claude/build8-friends`): 앱 `/friends`(설정에서 진입), 저장할 때 겹침 안내, 저녁 알림 함수 `friend-alerts`. "같이 가자고 하기"는 겹친 곳의 id만 메모리로 넘겨 `/poll/new`에 투표 초안을 연다(준비 전이면 공유 창). 설계 `docs/product/friends-overlap.md`, 사용자 절차 `docs/setup.md` 6-4. 추천 화면의 후보는 앱이 켜져 있는 동안 30분 기억한다(`keepPollDraft`).
+    - 친구 연결과 둘 다 찜한 곳(브랜치 `claude/build8-friends`): 앱 `/friends`(홈과 설정에서 진입), 저장할 때 겹침 안내, 저녁 알림 함수 `friend-alerts`. 저녁 19시(목요일 20시), 하루 3곳·주 5곳 상한은 확정(2026-12-03 사용자 위임, 오케스트레이터 결정). "같이 가자고 하기"는 겹친 곳의 id만 메모리로 넘겨 `/poll/new`에 투표 초안을 연다(준비 전이면 공유 창). 설계 `docs/product/friends-overlap.md`, 사용자 절차 `docs/setup.md` 6-4. 추천 화면의 후보는 앱이 켜져 있는 동안 30분 기억한다(`keepPollDraft`).
     - 옆으로 밀어 탭 이동과 키보드: 탭 첫 화면을 `components/TabSwipe.tsx`가 감싸고, 입력칸이 있는 화면은 `components/KeyboardForm.tsx`를 사용한다. 새 네이티브 의존성 없음. 설계 `docs/product/motion.md` 2-6·2-7절.
     - 마이그레이션은 `20261202200000_prompt_polls.sql` → `20261202210000_bookmark_drawer.sql` 순서로 적용한다(서랍은 투표 테이블이 없으면 실패). `20261202190000_course_community.sql`은 보류(`claude/course-community` 브랜치). DB 테스트는 `tests/db/run.sh`.
 

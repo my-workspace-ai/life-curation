@@ -7,6 +7,7 @@ import { Card } from '@/components/Card';
 import { ClipboardSuggestion } from '@/components/ClipboardSuggestion';
 import { KeyboardFormScroll } from '@/components/KeyboardForm';
 import { PromptCard } from '@/components/PromptCard';
+import { FriendRow } from '@/components/friends/FriendUi';
 import { displayNameOf, useSession } from '@/lib/auth';
 import { extractFirstUrl } from '@/lib/extractUrl';
 import { authAvailable } from '@/lib/supabase';
@@ -51,6 +52,20 @@ export default function Home() {
         </View>
 
         {authAvailable ? <PromptCard userId={session?.user.id ?? null} /> : null}
+
+        {authAvailable ? (
+          <View style={styles.friendRow}>
+            <FriendRow
+              label="둘 다 찜한 곳"
+              value="서로 동의한 친구와 겹친 곳만 보여요. 시들기 전에, 같이 가요."
+              hint="친구를 연결하고 둘 다 찜한 곳을 봐요"
+              onPress={() => {
+                Keyboard.dismiss();
+                router.push('/friends');
+              }}
+            />
+          </View>
+        ) : null}
 
         <Card style={styles.inputCard}>
           <Text style={styles.cardTitle} accessibilityRole="header">
@@ -135,6 +150,7 @@ const makeStyles = (c: Colors) =>
       color: c.textPrimary,
     },
     subtitle: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textSecondary },
+    friendRow: { paddingHorizontal: spacing.xl },
     inputCard: { gap: spacing.md },
     compactCard: { gap: spacing.sm },
     cardTitle: { fontSize: fontSize.bodyLarge, fontWeight: fontWeight.semibold, color: c.textPrimary },
