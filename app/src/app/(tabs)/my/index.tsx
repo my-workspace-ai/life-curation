@@ -5,6 +5,8 @@ import Animated from 'react-native-reanimated';
 
 import { Button } from '@/components/Button';
 import { CollectionRow } from '@/components/CollectionRow';
+import { DrawerEntry } from '@/components/DrawerEntry';
+import { DrawerIntroCard } from '@/components/DrawerIntroCard';
 import { FilterChips } from '@/components/FilterChips';
 import { KakaoLoginButton } from '@/components/KakaoLoginButton';
 import { Message } from '@/components/Message';
@@ -21,9 +23,13 @@ import {
   timingCollectionCards,
   type CollectionCard,
 } from '@/lib/collections';
-import { placeFadeStage, SOON_FORGOTTEN_LABEL } from '@/lib/fading';
+import { drawerIntro, droppedSince, splitDrawer, todayDate } from '@/lib/drawer';
+import { loadSavedPosts } from '@/lib/drawerClient';
+import { syncDrawerNudges } from '@/lib/drawerNudgeSync';
+import { dismissIntro, readIntroDismissed, readLastSeen, writeLastSeen } from '@/lib/drawerStorage';
+import { fadeBadgeLabel } from '@/lib/fading';
 import { alertFailure } from '@/lib/haptics';
-import { selectPostsWithFallback, THUMBNAIL_BUCKET, toSavedPosts, type SavedPost } from '@/lib/myPosts';
+import { THUMBNAIL_BUCKET, type SavedPost } from '@/lib/myPosts';
 import {
   categoryOptions,
   filterPosts,
@@ -37,7 +43,7 @@ import {
   type VisitStatus,
 } from '@/lib/postFilter';
 import { syncShareReminders } from '@/lib/shareReminderSync';
-import { SUPABASE_URL, supabase } from '@/lib/supabase';
+import { supabase } from '@/lib/supabase';
 import { fontSize, fontWeight, lineHeight, radius, size, spacing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
@@ -47,7 +53,8 @@ import { useTheme, useThemedStyles } from '@/theme/useTheme';
  * 칩 줄(상태·카테고리·지역)은 "필터" 버튼으로 펼칠 때만 보여 첫 화면의 밀도를 낮춘다. 묶음 카드를 누르면 해당 칩을 걸고 칩 줄을 펼친다.
  * 게시물 카드(PostCard)는 장소가 많으면 앞 2곳만 보이고 "외 N곳 더 보기"로 펼친다. 검색·필터에 걸린 장소는 접혀 있어도 보인다.
  * 다녀온 장소는 장소 행에 "다녀옴" 배지를 단다. 안 간 장소는 저장 후 경과일에 따라 책갈피·강조 띠가 옅어지고(lib/fading.ts),
- * 31일이 지나면 "곧 잊힐 곳" 배지를 단다. 마감일이 있으면 마감 배지를 단다.
+ * 서랍으로 내려가기 7일 전부터 "N일 뒤 서랍" 배지를 단다. 마감일이 있으면 마감 배지를 단다.
+ * 서랍으로 내려간 장소는 목록·묶음·칩에서 빠지고 서랍 줄(DrawerEntry → /drawer)에 모인다. 검색할 때는 함께 찾는다 (lib/drawer.ts).
  * 묶음·칩 맨 앞에 시기(곧 끝나요·곧 잊힐 곳)를 둔다.
  * 목록을 읽을 때마다 공유 완료 알림에 붙일 리마인드 후보를 공유 키체인에 다시 써 둔다 (lib/shareReminderSync.ts, 5분 간격).
  * 계정(이름·로그아웃)과 관리자 링크는 설정 탭(/settings)에 있다.
@@ -117,7 +124,7 @@ function LoginPanel() {
 function SavedList({ userId }: { userId: string }) {
   const { scheme, colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const [posts, setPosts] = useState<SavedPost[] | null>(null);
+  const [allPosts, setPosts] = useState<SavedPost[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [query, setQuery] = useState('');
@@ -135,28 +142,33 @@ function SavedList({ userId }: { userId: string }) {
   // 칩 필터 줄(방문·카테고리·지역)을 펼쳤는지. 접어도 고른 칩은 "필터 N" 버튼에 수로 남는다
   const [filtersOpen, setFiltersOpen] = useState(false);
 
+  const [introDismissed, setIntroDismissed] = useState(true);
+  // 지난번에 본 뒤 서랍으로 내려간 곳 수 (이 화면을 보는 동안 유지)
+  const [dropped, setDropped] = useState(0);
+
   const load = useCallback(async () => {
-    if (!supabase) return;
-    const client = supabase;
-    // 장소 편집 마이그레이션 전 서버면 origin·updated_at 없이 다시 조회 (myPosts.selectPostsWithFallback)
-    const { data, error: e } = await selectPostsWithFallback((select) =>
-      client
-        .from('posts')
-        .select(select)
-        .order('created_at', { ascending: false })
-        .order('position', { referencedTable: 'places', ascending: true }),
-    );
-    if (e) {
-      console.log(`[my] load error=${e.message}`);
-      setError(e.message);
+    const r = await loadSavedPosts(userId, { start: true });
+    if (r.error !== null) {
+      console.log(`[my] load error=${r.error}`);
+      setError(r.error);
       return;
+    }
+    const at = new Date();
+    const [lastSeen, dismissed] = await Promise.all([readLastSeen(userId, at), readIntroDismissed(userId)]);
+    setIntroDismissed(dismissed);
+    // 약속을 방금 확인했을 때만 내려간 곳을 알리고 알림을 예약한다
+    if (r.holds === 'fresh') {
+      const fell = droppedSince(r.posts, lastSeen, at).length;
+      if (fell > 0 || lastSeen !== todayDate(at)) setDropped(fell);
+      void writeLastSeen(userId, at);
+      void syncDrawerNudges(userId, r.posts, r.seq);
     }
     setError(null);
     // 지우는 중인 게시물은 서버에 아직 있어도 다시 보여 주지 않는다
-    setPosts(toSavedPosts(data, SUPABASE_URL).filter((p) => !deletingRef.current.has(p.id)));
+    setPosts(r.posts.filter((p) => !deletingRef.current.has(p.id)));
     // 다음 공유 완료 알림에 붙일 잊은 곳 후보 (iOS, 실패해도 목록과 무관)
     void syncShareReminders();
-  }, []);
+  }, [userId]);
 
   useEffect(() => {
     setPosts(null);
@@ -169,11 +181,16 @@ function SavedList({ userId }: { userId: string }) {
     }, [load, userId]),
   );
 
+  // 시기와 서랍은 지금 날짜 기준. 목록을 다시 읽을 때 기준 시각도 새로 잡는다
+  const now = useMemo(() => new Date(), [allPosts]);
+  const drawer = useMemo(() => splitDrawer(allPosts ?? [], now), [allPosts, now]);
+  // 이름을 아는 곳은 서랍에 있어도 찾을 수 있게 검색할 때는 함께 본다
+  const searching = query.trim() !== '';
+  const posts = allPosts === null ? null : searching ? allPosts : drawer.active;
+  const intro = useMemo(() => drawerIntro(allPosts ?? [], now), [allPosts, now]);
   const categories = useMemo(() => categoryOptions(posts ?? []), [posts]);
   const regions = useMemo(() => regionOptions(posts ?? []), [posts]);
   const visits = useMemo(() => visitOptions(posts ?? []), [posts]);
-  // 시기(곧 끝나요·곧 잊힐 곳)는 지금 날짜 기준. 목록을 다시 읽을 때 기준 시각도 새로 잡는다
-  const now = useMemo(() => new Date(), [posts]);
   const timings = useMemo(() => timingOptions(posts ?? [], now), [posts, now]);
   const activeTiming = timing !== null && timings.some((o) => o.value === timing) ? timing : null;
   // 장소가 모두 사라지면 상태 칩도 없으니 전체로 되돌린다
@@ -220,7 +237,7 @@ function SavedList({ userId }: { userId: string }) {
     return [
       isVisited(place) ? { label: VISITED_BADGE.label, tone: 'accent' as const, a11yLabel: VISITED_BADGE.a11yLabel } : null,
       // 책갈피·띠는 그림이라 단계 이름을 글자로도 보여 준다 (화면 낭독기)
-      placeFadeStage(post, place, now) === 'forgotten' ? SOON_FORGOTTEN_LABEL : null,
+      fadeBadgeLabel(post, place, now),
       seen ? repeatBadgeLabel(seen) : null,
     ];
   };
@@ -256,7 +273,9 @@ function SavedList({ userId }: { userId: string }) {
   };
 
   const onDelete = (post: SavedPost) => {
-    Alert.alert('게시물을 삭제할까요?', '이 게시물에서 찾은 장소도 함께 삭제돼요.', [
+    const inDrawer = drawer.countByPost.get(post.id) ?? 0;
+    const body = inDrawer > 0 ? `이 게시물에서 찾은 장소와 서랍에 있는 ${inDrawer}곳도 함께 삭제돼요.` : '이 게시물에서 찾은 장소도 함께 삭제돼요.';
+    Alert.alert('게시물을 삭제할까요?', body, [
       { text: '취소', style: 'cancel' },
       {
         text: '삭제',
@@ -312,12 +331,17 @@ function SavedList({ userId }: { userId: string }) {
     });
   };
 
+  const openDrawer = () => {
+    setDropped(0);
+    router.push('/drawer');
+  };
+
   const openPost = (post: SavedPost, add = false) => {
     router.push({ pathname: '/post/[id]', params: add ? { id: post.id, add: '1' } : { id: post.id } });
   };
 
   const filters =
-    posts && posts.length > 0 ? (
+    allPosts && allPosts.length > 0 ? (
       <View style={styles.filters}>
         <View style={styles.searchRow}>
           <TextInput
@@ -351,7 +375,20 @@ function SavedList({ userId }: { userId: string }) {
           ) : null}
         </View>
         {/* 검색·필터 중에는 숨긴다 (묶음은 처음 열었을 때 한눈에 보는 용도) */}
+        {filtering || introDismissed || intro === null ? null : (
+          <DrawerIntroCard
+            date={intro.date}
+            dropped={intro.dropped}
+            onClose={() => {
+              setIntroDismissed(true);
+              void dismissIntro(userId);
+            }}
+          />
+        )}
         {filtering ? null : <CollectionRow cards={collectionCards} onSelect={onSelectCollection} />}
+        {filtering || drawer.items.length === 0 ? null : (
+          <DrawerEntry count={drawer.items.length} dropped={Math.min(dropped, drawer.items.length)} onPress={openDrawer} />
+        )}
         {activeRepeat ? (
           <View style={styles.repeatFilter}>
             <Text style={styles.repeatFilterText} numberOfLines={2}>
@@ -427,6 +464,7 @@ function SavedList({ userId }: { userId: string }) {
             post={item}
             collapse={{ expanded: expandedPosts.has(item.id), onToggle: () => toggleExpanded(item.id), matched: matchedIn(item) }}
             badgesFor={badgesFor(item)}
+            drawerCount={searching ? 0 : drawer.countByPost.get(item.id)}
             onOpen={() => openPost(item)}
             onAddPlace={() => openPost(item, true)}
             onDelete={() => onDelete(item)}
@@ -442,7 +480,9 @@ function SavedList({ userId }: { userId: string }) {
         ) : undefined
       }
       ListEmptyComponent={
-        posts !== null && posts.length > 0 ? (
+        posts !== null && !filtering && drawer.items.length > 0 ? (
+          <Message title="저장한 곳이 모두 서랍에 있어요" body="위의 서랍을 열어 다시 꺼내 보세요." />
+        ) : posts !== null && posts.length > 0 ? (
           <Message title="조건에 맞는 게시물이 없어요" body="검색어나 칩을 바꿔 보세요.">
             <Button label="조건 지우기" variant="secondary" onPress={clearFilter} />
           </Message>

@@ -12,6 +12,7 @@
 - 공유 백그라운드 저장(iOS): 로그인 + 알림 허용이면 공유 확장이 앱을 열지 않고 `analyze`를 호출하고 로컬 알림으로 결과를 알린다. 세션은 App Group 공유 키체인(`expo-secure-store`), 확장 코드는 `app/plugins/share-extension/`(config plugin). 설계·한계·실기기 시나리오는 `docs/product/background-share.md`. 실기기 미검증.
 - 코스 자동 추천·후기(브랜치 `claude/course-review-0c2bb9`): 설계 `docs/product/course-and-review.md`. 1차(규칙 기반 코스 생성 `places` course 액션, `courses`·`course_stops`·`reviews` + RPC, 코스 탭·만들기·상세, 장소별 후기) 구현 완료, 운영 미반영. 사용자 결정 5건은 2026-12-02 모두 A로 확정(다른 사람 코스 무료 3개 미리보기·프리미엄 전체, Always 위치 권한은 코스 활성화 때만, 코스 공개는 선택·익명, Haiku 취향 문장 사용자당 하루 10회 + 전체 상한, 후기는 별점만 공개). 2차(지오펜싱 방문 알림·취향 문장), 3차(공개 코스·요금제 잠금) 진행.
 - 문장 추천과 투표(브랜치 `claude/prompt-poll-207fa9`): 설계·운영 반영 순서는 `docs/product/prompt-poll.md` 참고. 구현 완료, 운영 미반영. 사용자 할 일은 Cloudflare 가입과 투표 페이지 배포(`docs/setup.md` 6-3).
+- 책갈피 서랍(빌드 8, 브랜치 `claude/bookmark-drawer-f5138a`): 설계 `docs/product/bookmark-drawer.md`. 마이그레이션 `20261202210000_bookmark_drawer.sql`(운영 미반영, 투표 `20261202200000_prompt_polls.sql` 다음에 적용), 함수 배포 없음. 실기기 미검증.
 - 남은 사용자 결정: 앱 안 지도, 유료 기능 구분, 공개 링크 전 전체 하루 분석 한도(150) 상향, 첫 빌드의 실기기 확인.
 
 ## 이 세션에서 한 일 (요약)

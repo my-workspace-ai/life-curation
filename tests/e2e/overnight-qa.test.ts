@@ -8,7 +8,7 @@ import { analyzeDeepLinkTarget, analyzeUrlFromDeepLink, isAnalyzeDeepLink } from
 import { isAuthCallbackPath } from "../../app/src/lib/authCallback.ts";
 import { classifyClipboardText, linkKey } from "../../app/src/lib/clipboardLink.ts";
 import { isTaskLaunchLink, shouldShowOnboarding } from "../../app/src/lib/onboarding.ts";
-import { POSTS_SELECT, POSTS_SELECT_LEGACY, POSTS_SELECT_NO_DEADLINE, POSTS_SELECT_NO_VISITS, selectPostsWithFallback } from "../../app/src/lib/myPosts.ts";
+import { POSTS_SELECT, POSTS_SELECT_LEGACY, POSTS_SELECT_NO_DEADLINE, POSTS_SELECT_NO_DRAWER, POSTS_SELECT_NO_VISITS, selectPostsWithFallback } from "../../app/src/lib/myPosts.ts";
 import { classifyVisitError, setPlaceVisit, visitFromRow } from "../../app/src/lib/placeVisit.ts";
 import { parseNearbyBody } from "../../app/src/lib/placesClient.ts";
 import { handlePlaces } from "../../supabase/functions/places/handler.ts";
@@ -146,7 +146,7 @@ test("내 장소 대체 조회: 가 봤어요 컬럼만 없으면 NO_VISITS, 편
   const c: string[] = [];
   const r = await selectPostsWithFallback(async (s) => (c.push(s), s === POSTS_SELECT_LEGACY ? { data: [], error: null } : { data: null, error: { code: "42703", message: "undefined column" } }));
   assert.equal(r.error, null);
-  assert.deepEqual(c, [POSTS_SELECT, POSTS_SELECT_NO_DEADLINE, POSTS_SELECT_NO_VISITS, POSTS_SELECT_LEGACY]);
+  assert.deepEqual(c, [POSTS_SELECT, POSTS_SELECT_NO_DRAWER, POSTS_SELECT_NO_DEADLINE, POSTS_SELECT_NO_VISITS, POSTS_SELECT_LEGACY]);
 });
 
 // ---- nearby ----

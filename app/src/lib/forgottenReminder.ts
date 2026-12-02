@@ -6,6 +6,7 @@
 import {
   rankForgottenPlaces,
   REMINDER_FETCH_LIMIT,
+  REMINDER_SELECT,
   REMINDER_URGENT_LIMIT,
   selectReminderCandidateRows,
   toReminderCandidates,
@@ -31,7 +32,9 @@ export async function loadForgottenReminders(justSaved: JustSaved, limit: number
     if (!session.session) return [];
     const window = urgentDeadlineWindow(now);
     const { data, error } = await selectReminderCandidateRows((select, scope) => {
-      const base = client.from('places').select(select).is('visited_at', null);
+      // 나중에 갈 곳이 조회 상한을 차지하지 않게 서버에서 뺀다
+      const unvisited = client.from('places').select(select).is('visited_at', null);
+      const base = select === REMINDER_SELECT ? unvisited.is('later_at', null) : unvisited;
       return scope === 'urgent'
         ? base.gte('ends_on', window.from).lte('ends_on', window.to).order('ends_on', { ascending: true }).limit(REMINDER_URGENT_LIMIT)
         : base.order('created_at', { ascending: true }).limit(REMINDER_FETCH_LIMIT);

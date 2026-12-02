@@ -72,6 +72,8 @@ supabase secrets set KAKAO_REST_API_KEY=<REST API 키>
 | `20261202100000_admin_vip_role.sql` | VIP 역할 |
 | `20261202110000_place_editing.sql` | 장소 추가·수정 RPC, `origin`·`updated_at` |
 | `20261202120000_place_visits.sql` | 가 봤어요(`visited_at`·`visit_note`), `set_place_visit` |
+| `20261202200000_prompt_polls.sql` | 문장 추천 투표. 서랍보다 먼저 적용한다 |
+| `20261202210000_bookmark_drawer.sql` | 책갈피 서랍. 투표 테이블이 없으면 적용이 실패한다 |
 Project ref와 publishable 키 위치는 스크립트가 안내한다. **secret / service_role 키는 앱에 넣지 않는다.**
 
 ## 5. 내 폰에서 앱 실행

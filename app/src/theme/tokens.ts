@@ -332,9 +332,9 @@ export const postCard = {
  */
 export const fade = {
   /** 책갈피 투명도 */
-  bookmarkOpacity: { fresh: 1, fading: 0.55, forgotten: 0.3, visited: 1 },
+  bookmarkOpacity: { fresh: 1, fading: 0.55, forgotten: 0.3, drawer: 0.15, visited: 1 },
   /** 장소 행 왼쪽 강조 띠 투명도 (components/PlaceCard.tsx PlaceRow). 다녀온 곳은 띠 없음 */
-  accentOpacity: { fresh: 1, fading: 0.5, forgotten: 0.2, visited: 0 },
+  accentOpacity: { fresh: 1, fading: 0.5, forgotten: 0.2, drawer: 0, visited: 0 },
   /** 장소 행 왼쪽 강조 띠 너비 */
   stripeWidth: 3,
   /** 곧 잊힐 곳: 책갈피가 살짝 기울어 빠져나가려는 모양 (deg) */
@@ -386,3 +386,15 @@ export const courseMap = {
   /** 타임라인 세로줄 굵기 */
   railWidth: 2,
 } as const;
+
+/** 서랍 (components/DrawerEntry.tsx·DrawerRow.tsx). 설계: docs/product/bookmark-drawer.md 8절 */
+export const drawerMotion = {
+  ms: duration.slow,
+  /** 책갈피가 서랍 안으로 내려가는 거리 */
+  dropDistance: 26,
+  /** 꺼낸 카드가 올라가는 거리 */
+  riseDistance: 32,
+} as const;
+
+/** 서랍 그림: 바깥 크기와 앞판 높이 */
+export const drawerIcon = { width: 36, height: 30, front: 14, handleWidth: 12, handleHeight: 3 } as const;
