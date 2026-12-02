@@ -21,7 +21,7 @@ insert into public.places (id, post_id, user_id, position, place_name, address, 
  ('bbbbbbbb-0002-4111-8111-111111111111','aaaaaaaa-1111-4111-8111-111111111111','11111111-1111-4111-8111-111111111111',1,'우리집','서울 성동구 2',null,null,null,'https://map.naver.com/a','https://map.kakao.com/a','user'),
  ('bbbbbbbb-0003-4111-8111-111111111111','aaaaaaaa-2222-4222-8222-222222222222','22222222-2222-4222-8222-222222222222',0,'남의 집','서울',null,null,null,'https://map.naver.com/a','https://map.kakao.com/a','ai');
 
--- 익명·회원은 테이블과 공개 함수를 직접 쓰지 못한다
+-- 익명·회원은 테이블과 공개 함수를 직접 사용하지 못한다
 set role anon;
 select pg_temp.expect('select * from public.polls', 'permission denied');
 select pg_temp.expect('select * from public.poll_votes', 'permission denied');
@@ -79,7 +79,7 @@ select pg_temp.expect('select pg_temp.mk(''성수'', null, null, ''[{"place_id":
 select pg_temp.mk('성수', (now() at time zone 'Asia/Seoul')::date, 'meal', '[{"place_id":"bbbbbbbb-0001-4111-8111-111111111111"},{"place_id":"bbbbbbbb-0002-4111-8111-111111111111"},{"place_name":"카페","address":"서울","category":"카페","lat":37.5,"lng":127}]', array['bbbbbbbb-0002-4111-8111-111111111111']::uuid[]) as p \gset
 select :'p'::jsonb ->> 'token' as tok, :'p'::jsonb ->> 'id' as pid \gset
 select pg_temp.ok(:'tok' ~ '^[0-9a-f]{32}$', 'token 모양');
--- 마감은 약속일이 끝나는 한국 자정과 7일 중 이른 쪽
+-- 마감: 약속일이 끝나는 한국 자정과 7일 중 이른 때
 select pg_temp.ok((:'p'::jsonb ->> 'closes_at')::timestamptz = ((now() at time zone 'Asia/Seoul')::date + 1)::timestamp at time zone 'Asia/Seoul', '오늘 약속은 오늘 끝나면 마감');
 -- NFD 지역도 받는다
 select pg_temp.ok(pg_temp.mk(normalize('성수', NFD), (now() at time zone 'Asia/Seoul')::date + 30, null, '[{"place_name":"하나","lat":1,"lng":1},{"place_name":"둘","lat":1,"lng":1}]') ->> 'region' = '성수', 'NFD 지역');
@@ -153,7 +153,7 @@ select public.purge_expired_polls();
 select pg_temp.ok((public.poll_public_view(:'tok2', null) ->> 'closed') = 'true', '만료되지 않은 투표는 남는다');
 reset role;
 select pg_temp.ok(not exists (select 1 from public.polls where token = :'tok') and not exists (select 1 from public.poll_votes where poll_id = :'pid'), '만료 삭제 cascade');
--- 신고: 투표한 브라우저만 센다
+-- 신고: 투표한 브라우저만 집계한다
 reset role;
 update public.polls set closes_at = now() + interval '1 day' where token = :'tok2';
 select id as pid2 from public.polls where token = :'tok2' \gset
@@ -182,7 +182,7 @@ select public.poll_report(:'tok2', md5('r5'), md5('rip3'), 'privacy');
 select pg_temp.expect(format('select public.poll_public_view(%L, null)', :'tok2'), 'NOT_FOUND');
 reset role; set role authenticated;
 select pg_temp.expect(format('select public.reopen_poll(%L)', :'pid2'), 'LIMIT_EXCEEDED');
--- 개인정보 신고는 투표한 브라우저 한 곳이면 닫고, 초기화하면 다시 투표할 수 있다
+-- 개인정보 신고는 투표한 브라우저 한 곳이면 닫고 초기화하면 다시 투표할 수 있다
 select public.my_polls() -> 1 ->> 'id' as pid3, public.my_polls() -> 1 ->> 'token' as tok3 \gset
 reset role; set role service_role;
 select public.poll_cast_vote(:'tok3', md5('v' || i), md5('vip'), array[0]::smallint[]) is not null from generate_series(1, 8) i;
@@ -238,7 +238,7 @@ insert into leave_case values
  (4, '55555555-0004-4111-8111-111111111111', '정한 곳이 저장 장소', '[{"place_id":"cccccccc-4001-4111-8111-111111111111"},{"place_id":"cccccccc-4002-4111-8111-111111111111"},{"place_name":"둘","lat":1,"lng":1}]', 0),
  (5, '55555555-0005-4111-8111-111111111111', '투표와 신고를 받음', '[{"place_id":"cccccccc-5001-4111-8111-111111111111"},{"place_id":"cccccccc-5002-4111-8111-111111111111"},{"place_id":"cccccccc-5003-4111-8111-111111111111"}]', null);
 insert into auth.users (id) select uid from leave_case;
--- 두 번째 장소부터는 다른 게시물에 둔다
+-- 두 번째 장소부터는 다른 게시물에 넣는다
 insert into public.posts (id, user_id, post_key, source_url, source_platform, caption)
 select ('dddddddd-' || n || '00' || k || '-4111-8111-111111111111')::uuid, uid, 'youtube:l' || n || k, 'https://youtu.be/l', 'youtube', 'x' from leave_case, generate_series(1, 2) k;
 insert into public.places (id, post_id, user_id, position, place_name, naver_map_url, kakao_map_url, origin)
@@ -269,7 +269,7 @@ select pg_temp.ok(not exists (select 1 from public.poll_options where poll_id in
   and not exists (select 1 from public.poll_reports where poll_id in (select (p ->> 'id')::uuid from leave_poll))
   and not exists (select 1 from public.places where user_id in (select uid from leave_case)), '탈퇴 뒤 후보·표·신고·장소 0건');
 
--- 신고·종류 수정 재검증 지적
+-- 신고 집계와 종류 수정
 create temp table chk (name text, ok boolean);
 insert into auth.users (id) values ('66666666-0001-4111-8111-111111111111');
 insert into public.posts (id, user_id, post_key, source_url, source_platform, caption) values ('eeeeeeee-0001-4111-8111-111111111111', '66666666-0001-4111-8111-111111111111', 'youtube:rr', 'https://youtu.be/r', 'youtube', 'x');
@@ -293,7 +293,7 @@ select public.poll_report(:'ctok', md5('c3'), md5('cip3'), 'privacy');
 insert into chk values ('서로 다른 IP 3곳이면 닫힘', not pg_temp.is_open(:'ctok'));
 insert into chk values ('닫혀도 만든 사람은 다시 열 수 있음', public.reopen_poll(:'cid') ->> 'hidden' = 'false');
 insert into chk values ('다시 연 뒤 예전 신고로 닫히지 않음', pg_temp.is_open(:'ctok'));
--- 기간이 지나 마감된 투표도 같다
+-- 기간이 지나 마감된 투표도 개인정보 신고가 서로 다른 IP 3곳이면 닫는다
 select pg_temp.mk6(:'two') as c \gset
 select :'c'::jsonb ->> 'token' as ctok, :'c'::jsonb ->> 'id' as cid \gset
 insert into chk select '열린 투표는 투표하지 않은 개인정보 신고를 세지 않음', not bool_or(public.poll_report(:'ctok', md5('d' || i), md5('dip' || i), 'privacy')) from generate_series(1, 4) i;
@@ -309,7 +309,7 @@ select public.poll_report(:'ctok', md5('en' || i), md5('eip'), 'privacy') from g
 insert into chk values ('같은 IP에서 채운 신고로는 닫히지 않음', pg_temp.is_open(:'ctok'));
 select public.poll_report(:'ctok', md5('e1'), md5('eip'), 'privacy');
 insert into chk values ('투표한 사람의 개인정보 신고는 바로 닫음', not pg_temp.is_open(:'ctok'));
--- 초기화한 뒤 다시 신고해도 센 신고는 그대로다
+-- 초기화한 뒤 다시 신고해도 이미 집계한 신고는 유지한다
 select pg_temp.mk6(:'two') as c \gset
 select :'c'::jsonb ->> 'token' as ctok, :'c'::jsonb ->> 'id' as cid \gset
 select public.poll_cast_vote(:'ctok', md5('f' || i), md5('fip' || i), array[0]::smallint[]) is not null from generate_series(1, 3) i;

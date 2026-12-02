@@ -1,4 +1,4 @@
-// 투표 페이지. 서버에서 온 글자는 textContent로만 넣고, 링크는 정해진 지도 주소만 연다 (XSS 방지).
+// 투표 페이지. XSS를 막기 위해 서버에서 받은 글자는 textContent로만 넣고 링크는 정해진 지도 주소만 연다.
 const app = document.getElementById('app');
 const token = /^\/p\/([0-9a-f]{32})\/?$/.exec(location.pathname)?.[1] ?? null;
 const VOTER_KEY = 'poll-voter:';
@@ -10,7 +10,7 @@ function newId() {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 
-// 투표마다 다른 무작위 값. 저장이 막힌 브라우저에서는 이 화면에 있는 동안만 쓴다
+// 투표마다 다른 무작위 값. 저장이 막힌 브라우저에서는 이 화면에 있는 동안만 사용한다
 let memoryId = null;
 function voterId() {
   try {
@@ -72,7 +72,7 @@ function deadline(iso) {
 }
 
 let editing = false;
-// 늦게 온 조회가 고르는 중인 화면을 덮지 않게 한다
+/** 늦게 도착한 조회 결과가 고르는 중인 화면을 덮어쓰지 않게 하는 요청 번호 */
 let seq = 0;
 
 function render(poll, notice, focus = false) {

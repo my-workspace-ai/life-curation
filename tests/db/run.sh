@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 빈 postgres:16에 전체 마이그레이션을 적용하고 투표 테스트를 돌린다. 만든 컨테이너만 지운다.
+# 빈 postgres:16에 전체 마이그레이션을 적용하고 투표 테스트를 실행한다. 이 스크립트가 만든 컨테이너만 지운다.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 name="prompt-poll-db-$$"

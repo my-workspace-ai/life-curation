@@ -74,7 +74,7 @@ test('문장은 홈에서 넘긴 것만 한 번 실행한다', () => {
   assert.equal(takeHandoffPrompt(2000), null);
   putHandoffPrompt('성수', 0);
   assert.equal(takeHandoffPrompt(10 * 60_000), null, '오래된 문장은 실행하지 않는다');
-  // 외부 딥링크의 text 파라미터로 Claude를 부르지 않는다
+  // 외부 딥링크의 text 파라미터로 Claude를 호출하지 않는다
   const screen = readFileSync(new URL('../../app/poll/new.tsx', import.meta.url), 'utf8');
   assert.ok(!/useLocalSearchParams/.test(screen));
 });
@@ -207,7 +207,7 @@ test('웹: 처리방침 링크와 사실대로 적은 고지', () => {
   assert.ok(page.includes(`<a href="${policy}" target="_blank" rel="noopener noreferrer">`));
   assert.ok(js.includes(`href: '${policy}', target: '_blank', rel: 'noopener noreferrer'`));
   assert.match(js, /href: '\/privacy', target: '_blank', rel: 'noopener noreferrer'/);
-  // 새 창은 sandbox 지시어가 있을 때만 막힌다
+  // 브라우저는 sandbox 지시어가 있을 때만 새 창을 막는다
   assert.ok(!/sandbox|navigate-to/.test(web('_headers')));
   assert.match(web('style.css'), /\.links \{[^}]*flex-wrap: wrap/);
 });

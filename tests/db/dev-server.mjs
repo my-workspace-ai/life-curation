@@ -1,5 +1,5 @@
 // 로컬 확인용 서버 (운영 코드 아님): 투표 웹 페이지 + polls 함수 + PostgREST(실제 마이그레이션) + 가짜 로그인·카카오·Claude.
-// tests/db/dev.sh 가 DB·PostgREST를 띄우고 이 서버를 실행한다. 앱은 EXPO_PUBLIC_SUPABASE_URL=http://localhost:8788 로 붙는다.
+// tests/db/dev.sh 가 DB·PostgREST와 이 서버를 실행한다. 앱은 EXPO_PUBLIC_SUPABASE_URL=http://localhost:8788 로 접속한다.
 import { createServer } from 'node:http';
 import { createHmac } from 'node:crypto';
 import { readFile } from 'node:fs/promises';

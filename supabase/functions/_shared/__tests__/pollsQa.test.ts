@@ -1,4 +1,4 @@
-// 독립 QA 지적(지역·날짜·서명·출처·문자)을 재현하는 테스트
+// 지역·날짜·서명·출처·문자의 경계 조건 테스트
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { handlePolls, publicIp } from "../../polls/handler.ts";
@@ -52,7 +52,7 @@ test("주소는 덩어리가 정확히 같을 때만 같은 지역이다", () =>
   ];
   for (const [a, r] of yes) assert.equal(addressHas(a, r), true, `${a} ⊃ ${r}`);
   for (const [a, r] of no) assert.equal(addressHas(a, r), false, `${a} ⊅ ${r}`);
-  // macOS 입력(NFD) 주소도 같게 본다
+  // macOS 입력(NFD) 주소도 같은 주소로 판정한다
   assert.equal(addressHas("서울 성동구 성수동1가".normalize("NFD"), "성수동"), true);
 });
 
@@ -68,7 +68,7 @@ test("좌표가 있으면 반경이 먼저이고, 넓은 지역도 시·도와 �
   ].map((r, i) => ({ ...r, place_name: `집${i}` }));
   assert.deepEqual(ids(rows, "동구", daejeon).sort(), ["in", "noCoord"]);
   assert.deepEqual(ids(rows, "대전 동구", daejeon).sort(), ["in", "noCoord"]);
-  // 중심을 못 찾았고 시·도를 안 적었으면 여러 도시를 섞지 않는다
+  // 중심을 찾지 못했고 시·도도 적지 않았으면 여러 도시를 섞지 않는다
   const mixed = [row({ id: "a", place_name: "a", address: "서울 중구 1" }), row({ id: "b", place_name: "b", address: "부산 중구 1" }), row({ id: "c", place_name: "c", address: "부산 중구 2" })];
   assert.deepEqual(ids(mixed, "중구").sort(), ["b", "c"]);
 });
@@ -108,7 +108,7 @@ test("날짜: M-D와 YYYY-MM-DD를 받고 지난 월·일은 90일 안일 때만
   assert.equal(resolveDay("2026-12-24", NOW), "2026-12-24");
   assert.equal(resolveDay("2027-01-03", NOW, "2027년 1월 3일"), "2027-01-03");
   assert.equal(resolveDay("2027-01-03", NOW, "내년 1월 3일"), "2027-01-03");
-  // 연도를 적지 않았으면 모델이 붙인 연도를 믿지 않는다
+  // 연도를 적지 않았으면 모델이 붙인 연도를 사용하지 않는다
   assert.equal(resolveDay("2027-11-20", NOW, "11월 20일에 갔던"), null);
   assert.equal(resolveDay("2024-12-24", NOW, "12월 24일"), "2026-12-24");
   assert.equal(resolveDay("11-20", NOW), null);
@@ -126,7 +126,7 @@ test("연도 없는 날짜: 내년 날짜가 오늘(KST)부터 90일 이내일 �
   // 12-02부터 90일째는 03-02
   assert.equal(resolveDay("03-02", NOW, "3월 2일"), "2027-03-02");
   assert.equal(resolveDay("03-03", NOW, "3월 3일"), null);
-  // 모델이 지어낸 연도는 없는 것으로 본다
+  // 모델이 지어낸 연도는 무시한다
   assert.equal(resolveDay("2026-01-03", NOW, "1월 3일"), "2027-01-03");
 });
 
@@ -158,7 +158,7 @@ test("연도 없는 날짜: 윤년 경계", () => {
 test("적힌 연도는 그대로 믿고 지난 날짜는 비운다", () => {
   assert.equal(resolveDay("2026-01-03", NOW, "2026년 1월 3일"), null);
   assert.equal(resolveDay("2027-01-03", NOW, "2027.1.3"), "2027-01-03");
-  // 모델이 연도를 빠뜨리거나 다른 연도를 내도 문장의 연도를 쓴다
+  // 모델이 연도를 빠뜨리거나 다른 연도를 반환해도 문장의 연도를 사용한다
   for (const t of ["2026년 1월 3일", "26년 1월 3일", "2026-01-03", "올해 1월 3일", "작년 1월 3일", "지난 1월 3일"]) {
     assert.equal(resolveDay("01-03", NOW, t), null, t);
     assert.equal(resolveDay("2027-01-03", NOW, t), null, t);

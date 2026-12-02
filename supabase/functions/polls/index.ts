@@ -1,4 +1,4 @@
-// Supabase Edge Function 진입점 (Deno). 로직은 handler.ts에 있고, 여기선 환경변수만 읽어 주입한다.
+// Supabase Edge Function 진입점 (Deno). 로직은 handler.ts에 있고 이 파일은 환경변수만 읽어 주입한다.
 import { handlePolls } from "./handler.ts";
 import { CachedJwks } from "../_shared/jwt.ts";
 import { createPostgrestStore } from "../_shared/store.ts";

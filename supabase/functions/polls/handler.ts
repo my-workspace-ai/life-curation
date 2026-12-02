@@ -1,6 +1,6 @@
 // polls 핸들러 본체 (문장 추천·투표). Deno 의존 없음 → Node에서 테스트 가능.
 // 계약: docs/api-contract.md "문장 추천과 투표 — polls 함수". 마이그레이션: 20261202200000_prompt_polls.sql
-// 회원 액션은 사용자 토큰으로 RPC·PostgREST(RLS)를 부른다. service_role은 공개 액션(view·vote·report)의 전용 RPC와 create_poll(서명을 확인한 값만 넣는다)에만 쓴다.
+// 회원 액션은 사용자 토큰으로 RPC·PostgREST(RLS)를 호출한다. service_role은 공개 액션(view·vote·report)의 전용 RPC와 create_poll(서명을 확인한 값만 넣는다)을 호출할 때만 사용한다.
 // 로그에는 추천 문장·지역·장소 이름·링크 토큰·브라우저 식별자를 남기지 않는다.
 import { AUTH_TIMEOUT_MS, INVALID_TOKEN_CODES, isUuid, userTokenCandidate, verifyUser } from "../_shared/auth.ts";
 import { tasteEventRow } from "../_shared/events.ts";
@@ -37,7 +37,7 @@ export interface ReadyCache {
   at: number;
   ready: boolean;
 }
-/** 준비됨은 길게, 안 됨은 짧게 기억한다 */
+/** 준비됨은 길게, 안 됨은 짧게 기억하는 기간 */
 const READY_TTL_MS = 5 * 60_000;
 const NOT_READY_TTL_MS = 30_000;
 
@@ -45,7 +45,7 @@ export interface PollsDeps {
   fetch: FetchLike;
   supabaseUrl?: string | undefined;
   supabaseAnonKey?: string | undefined;
-  /** 공개 액션의 전용 RPC와 create_poll을 부를 때만 쓴다 */
+  /** 공개 액션의 전용 RPC와 create_poll을 호출할 때만 사용한다 */
   serviceRoleKey?: string | undefined;
   jwks?: JwksSource | null;
   kakaoRestApiKey?: string | undefined;
@@ -55,7 +55,7 @@ export interface PollsDeps {
   /** ANALYZE_IP_SALT. IP·브라우저 해시와 추천 후보 서명의 키. 없으면 webBaseUrl이 없을 때와 같다 */
   ipSalt?: string | undefined;
   store?: AnalyzeStore | null;
-  /** DB 준비 확인 결과를 잠시 기억하는 칸 (함수 인스턴스마다 하나) */
+  /** DB 준비 확인 결과의 단기 캐시 (함수 인스턴스마다 하나) */
   readyCache?: ReadyCache;
   now?: () => Date;
   log?: (line: string) => void;
@@ -99,12 +99,12 @@ export function normalizeWebBase(raw: string | undefined): string | null {
   return p.protocol === "https:" || p.hostname === "localhost" || p.hostname === "127.0.0.1" ? u : null;
 }
 
-/** 환경변수가 모두 있는지. 하나라도 없으면 마지막 단계에서 실패하므로 처음부터 알린다 */
+/** 환경변수가 모두 있는지. 하나라도 없으면 마지막 단계에서 실패하므로 첫 단계에서 확인한다 */
 const isConfigured = (d: PollsDeps): boolean => normalizeWebBase(d.webBaseUrl) !== null && !!d.serviceRoleKey && !!d.ipSalt;
 
 const isLocalOrigin = (o: string) => /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(o);
 
-/** 브라우저에서 부를 수 있는 출처: 투표 페이지뿐. 투표 페이지가 로컬이면(개발) 다른 로컬 주소도 */
+/** 브라우저에서 호출할 수 있는 출처. 투표 페이지만 허용하고 투표 페이지가 로컬이면(개발) 다른 로컬 주소도 허용 */
 function allowedOrigin(origin: string | null, webBaseUrl: string | undefined): string | null {
   const base = normalizeWebBase(webBaseUrl);
   if (!origin || !base) return null;
@@ -112,7 +112,7 @@ function allowedOrigin(origin: string | null, webBaseUrl: string | undefined): s
   return origin === own || (isLocalOrigin(own) && isLocalOrigin(origin)) ? origin : null;
 }
 
-/** 공개 액션의 IP: 앞단이 붙이는 cf-connecting-ip, 없으면 XFF 마지막 항목(앞 항목은 부른 쪽이 지어낼 수 있다) */
+/** 공개 액션의 IP: 앞단이 붙이는 cf-connecting-ip, 없으면 XFF 마지막 항목(앞 항목은 호출한 쪽이 위조할 수 있다) */
 export function publicIp(req: Request): string | null {
   const cf = req.headers.get("cf-connecting-ip")?.trim();
   return cf || req.headers.get("x-forwarded-for")?.split(",").pop()?.trim() || null;
@@ -128,7 +128,7 @@ export function pollTitle(region: string, date: string | null, kind: string | nu
   return `${region}${what}${when} 어디로 갈까요?`;
 }
 
-// ---------------------------------------------------------------- 응답 모양 (필요한 값만 골라 싣는다)
+// ---------------------------------------------------------------- 응답 모양 (필요한 값만 포함)
 
 const strOrNull = (v: unknown): string | null => (typeof v === "string" ? v : null);
 const numOrNull = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
@@ -188,7 +188,7 @@ export function rpcErrorCode(status: number, text: string): PollsErrorCode {
   try {
     const p = JSON.parse(text);
     if (isObject(p)) b = p;
-  } catch { /* JSON이 아니면 상태만 본다 */ }
+  } catch { /* JSON이 아니면 상태만 확인한다 */ }
   const known = RPC_CODES.find((c) => b.message === c);
   if (known) return known;
   if ((status === 401 || status === 403) && [b.code, b.error_code].some((c) => typeof c === "string" && TOKEN_ERRORS.has(c))) return "AUTH_REQUIRED";
@@ -233,7 +233,7 @@ async function rest(ctx: Ctx, what: string, path: string, headers: Record<string
   }
 }
 
-/** 함수나 테이블이 없거나 권한이 없을 때의 코드. 이때만 준비 안 됨으로 본다 (일시 장애와 구분) */
+/** 함수나 테이블이 없거나 권한이 없을 때의 코드. 일시 장애와 구분해 이 코드일 때만 준비 안 됨으로 판정한다 */
 const DB_MISSING_RE = / (?:PGRST202|PGRST205|42883|42P01|42501)$/;
 
 /** 환경변수와 DB(마이그레이션)가 모두 준비됐는지. DB가 답하지 않으면 SERVICE_UNAVAILABLE */
@@ -255,7 +255,7 @@ async function isReady(ctx: Ctx): Promise<boolean> {
   return ready;
 }
 
-/** 카운터 1 사용. 저장소가 없거나 오류면 통과 (DB 쪽 상한이 따로 있다) */
+/** 카운터를 1 사용한다. DB에 상한이 따로 있으므로 저장소가 없거나 오류면 통과시킨다 */
 async function consume(ctx: Ctx, items: Array<{ key: string; limit: number; ttlSeconds: number; retryAfter: number }>): Promise<void> {
   if (!ctx.deps.store) return;
   let hit: number;
@@ -324,7 +324,7 @@ async function run(req: Request, deps: PollsDeps, log: (l: string) => void, secr
   if (v.status === "unavailable") throw new PollsFailure("SERVICE_UNAVAILABLE", RETRY, v.message);
   // 익명 로그인 계정을 늘려 회원별 한도를 피하지 못하게 한다
   if (v.isAnonymous) throw new PollsFailure("AUTH_REQUIRED", "로그인이 필요합니다");
-  // 비용이 드는 단계는 투표를 보낼 수 있을 때만 연다
+  // 비용이 드는 단계는 투표를 보낼 수 있을 때만 실행한다
   if ((action === "parse" || action === "recommend" || action === "create") && !(await isReady(ctx))) throw notReady();
   log(`[polls] action=${action} user=${v.userId}`);
   return await runMember(ctx, action, v.userId, authHeaders({ anonKey, token: candidate.token }));
@@ -333,7 +333,7 @@ async function run(req: Request, deps: PollsDeps, log: (l: string) => void, secr
 const notReady = () => new PollsFailure("CONFIG_MISSING", "투표를 준비하고 있어요. 조금 뒤에 다시 시도해 주세요", "POLL_WEB_BASE_URL·ANALYZE_IP_SALT·SUPABASE_SERVICE_ROLE_KEY 또는 마이그레이션 없음");
 
 // ---------------------------------------------------------------- 추천 후보·지역 서명
-// 검색 결과 후보와 제목의 지역은 recommend가 서명한 값 그대로일 때만 투표에 넣는다 (자유 문구·가짜 가게·직접 추가한 장소의 공개 확인 우회를 막는다).
+// 검색 결과 후보와 제목의 지역은 recommend가 서명한 값 그대로일 때만 투표에 넣는다 (자유 문구, 가짜 가게, 직접 추가한 장소의 공개 확인 우회 방지).
 // 후보 서명에는 지역도 넣어 다른 지역에서 추천받은 후보를 섞지 못하게 한다. 저장 장소는 id만 받고 지역 서명을 확인한다.
 
 const SIG_TTL_MS = 24 * 3600_000;
@@ -394,7 +394,7 @@ async function runMember(ctx: Ctx, action: string, userId: string, headers: Reco
       if (text === "" || charLength(text) > PROMPT_MAX_CHARS) throw new PollsFailure("BAD_REQUEST", `문장은 1~${PROMPT_MAX_CHARS}자로 적어 주세요`);
       const started = Date.now();
       const r = await parsePrompt(userId, text, { apiKey: ctx.deps.anthropicApiKey, fetch: ctx.deps.fetch, store: ctx.deps.store, now: ctx.now });
-      // 토큰 비용만 관리자 화면에 남긴다. outcome은 취향 문장과 같은 course_taste (요청 수에는 빠지고 비용에 들어간다)
+      // 토큰 비용만 관리자 화면에 남긴다. outcome은 취향 문장과 같은 course_taste (요청 수에서는 제외하고 비용에만 포함)
       if (r.usage && ctx.deps.store?.insertEvent) {
         await ctx.deps.store.insertEvent(tasteEventRow(userId, r.usage, Date.now() - started))
           .catch((e: unknown) => ctx.log(`[polls] event=error detail=${JSON.stringify(safeDetail(e, ctx.secrets))}`));
@@ -409,7 +409,7 @@ async function runMember(ctx: Ctx, action: string, userId: string, headers: Reco
       if (!serviceRoleKey || !ipSalt) throw notReady();
       const requestId = ctx.body.requestId;
       if (!isUuid(requestId)) throw new PollsFailure("BAD_REQUEST", "requestId(uuid)가 필요합니다");
-      // 조건의 지역은 쓰지 않는다 (제목에는 서명한 지역만 넣는다)
+      // 제목에는 서명한 지역만 넣으므로 조건의 지역은 사용하지 않는다
       const c = readConditions(ctx);
       const opts = ctx.body.options;
       if (!Array.isArray(opts) || opts.length < 2 || opts.length > 5 || !opts.every(isObject)) throw new PollsFailure("BAD_REQUEST", "후보는 2~5곳이어야 합니다");
@@ -465,7 +465,7 @@ async function recommend(ctx: Ctx, userId: string, headers: Record<string, strin
   ]);
   if (!Array.isArray(rawRows)) throw new PollsFailure("SERVICE_UNAVAILABLE", RETRY, "places 응답이 배열이 아님");
   const all = rawRows.map((r) => ({ row: toSavedRow(r), visited: isObject(r) && typeof r.visited_at === "string" })).filter((x): x is { row: SavedRow; visited: boolean } => x.row !== null);
-  // 같은 이름의 장소를 한 번이라도 다녀왔으면 안 간 곳으로 보지 않는다
+  // 같은 이름의 장소를 한 번이라도 다녀왔으면 가 보지 않은 곳으로 판정하지 않는다
   const visitedNames = new Set(all.filter((x) => x.visited).map((x) => x.row.place_name.replace(/\s+/g, "").toLowerCase()));
   const rows = all.filter((x) => !x.visited && !visitedNames.has(x.row.place_name.replace(/\s+/g, "").toLowerCase())).map((x) => x.row);
   const saved = pickSaved(rows, c, located.center, ctx.now);
@@ -487,11 +487,11 @@ async function recommend(ctx: Ctx, userId: string, headers: Record<string, strin
 // ---------------------------------------------------------------- 공개 액션
 
 function serviceHeaders(key: string): Record<string, string> {
-  // 새 sb_secret_ 키는 JWT가 아니라 apikey만 싣는다
+  // 새 sb_secret_ 키는 JWT가 아니므로 apikey 헤더만 보낸다
   return key.startsWith("sb_") ? { apikey: key } : { apikey: key, Authorization: `Bearer ${key}` };
 }
 
-/** 삭제 시점이 지난 투표를 지운다. 실패해도 응답에는 영향 없음 (지우기 전에도 열리지 않는다) */
+/** 삭제 시점이 지난 투표를 지운다. 지우기 전에도 열 수 없으므로 실패해도 응답에는 영향이 없다 */
 async function purgeExpired(ctx: Ctx): Promise<void> {
   const key = ctx.deps.serviceRoleKey;
   if (!key) return;
@@ -527,7 +527,7 @@ async function runPublic(ctx: Ctx, action: string, req: Request): Promise<Respon
     limit: write ? WRITE_PER_IP_HOUR : VIEW_PER_IP_HOUR, ttlSeconds: 2 * 3600, retryAfter: w.untilNextHour,
   }]);
 
-  // 링크마다 다른 값이라 투표 두 개의 참여자를 서로 잇지 못한다
+  // 링크마다 다른 값이므로 서로 다른 투표의 참여자가 같은 사람인지 대조할 수 없다
   const voterKey = await hmacKey(salt, `poll-voter:${token}:${(body.voterId as string).toLowerCase()}`);
   const headers = serviceHeaders(serviceKey);
   const publicResponse = (raw: unknown) => {
@@ -536,7 +536,7 @@ async function runPublic(ctx: Ctx, action: string, req: Request): Promise<Respon
     return json({ ok: true, poll });
   };
   if (action === "view") {
-    // 조회가 404여도 만료분은 지워지도록 따로 부른다
+    // 조회가 404여도 만료된 투표를 지우도록 따로 호출한다
     const [viewed] = await Promise.allSettled([rest(ctx, "poll_public_view", "rpc/poll_public_view", headers, { p_token: token, p_voter_key: voterKey }), purgeExpired(ctx)]);
     if (viewed.status === "rejected") throw viewed.reason;
     return publicResponse(viewed.value);

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 로컬 확인 환경: postgres:16 + 전체 마이그레이션 + PostgREST + 투표 웹·polls 함수. 끝내면(Ctrl+C) 만든 컨테이너와 네트워크만 지운다.
+# 로컬 확인 환경: postgres:16 + 전체 마이그레이션 + PostgREST + 투표 웹·polls 함수. 종료하면(Ctrl+C) 이 스크립트가 만든 컨테이너와 네트워크만 지운다.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 id="prompt-poll-dev-$$"

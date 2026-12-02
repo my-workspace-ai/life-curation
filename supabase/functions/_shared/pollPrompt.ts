@@ -1,6 +1,6 @@
 // 추천 문장("성수 토요일 맛집 추천해줘") → 조건(지역·날짜·종류·키워드). 설계 docs/product/prompt-poll.md 3절.
-// Claude Haiku는 조건만 뽑는다. 가게는 pollRecommend.ts 가 저장 장소와 카카오 검색 결과에서 규칙으로 고른다.
-// 문장 원문은 저장하지 않고 로그·오류 detail에도 넣지 않는다 (Claude 오류 본문도 넣지 않는다: 입력이 섞여 올 수 있다).
+// Claude Haiku는 조건만 추출한다. 가게는 pollRecommend.ts 가 저장 장소와 카카오 검색 결과에서 규칙으로 고른다.
+// 문장 원문과 입력이 섞일 수 있는 Claude 오류 본문은 저장하거나 로그·오류 detail에 넣지 않는다.
 import { CLAUDE_MODEL, parseJsonFromText, readUsage } from "./claude.ts";
 import type { ClaudeUsage } from "./claude.ts";
 import { kstWindows } from "./guard.ts";
@@ -46,7 +46,7 @@ export const PARSE_SYSTEM_PROMPT = `당신은 한국어 문장에서 나들이 �
 const REGION_RE = /^[가-힣ㄱ-ㅎㅏ-ㅣA-Za-z0-9 ·]+$/;
 const squash = (s: string) => s.replace(/\s+/g, "").toLowerCase();
 
-/** 입력 글자를 한 가지 모양(NFC)으로 맞춘다. macOS에서 붙여 넣은 한글은 자모가 나뉘어(NFD) 있다 */
+/** macOS에서 붙여 넣은 한글은 자모가 나뉘어(NFD) 있으므로 입력 글자를 NFC로 통일한다 */
 export const normalizeInput = (s: string): string => s.normalize("NFC").replace(/\s+/g, " ").trim();
 
 function cleanShort(raw: unknown, max: number): string | null {
@@ -73,7 +73,7 @@ export function cleanKeyword(raw: unknown): string | null {
 
 const IGNORED_RE = /조용한|시끄러운|분위기|가성비|저렴한|값싼|비싼|예쁜|이쁜|힙한|넓은|아늑한|감성|뷰\s*좋은|주차|예약|단체|\d+\s*(?:명|인분|사람)|혼자|둘이|셋이|넷이|점심|저녁|아침|\d+\s*만\s*원|\d+\s*시(?![가-힣]*\s*[동구])/g;
 
-/** 문장에 있지만 추천에 쓰지 않는 말 (화면에서 알린다). 문장을 되돌려 주는 것이라 로그에는 남기지 않는다 */
+/** 문장에 있지만 추천에 반영하지 않아 화면에서 알리는 말. 원문의 일부이므로 로그에는 남기지 않는다 */
 export function ignoredWords(text: string): string[] {
   return [...new Set((normalizeInput(text).match(IGNORED_RE) ?? []).map((w) => w.replace(/\s+/g, " ")))].slice(0, 4);
 }
@@ -82,7 +82,7 @@ export function ignoredWords(text: string): string[] {
 
 const DOW = "[월화수목금토일]";
 const MONTH_DAY = "\\d{1,2}\\s*월\\s*\\d{1,2}\\s*일?";
-/** 특별한 날 → 월·일. 음력 명절은 해마다 달라 넣지 않는다 (찾지 못한 날짜로 알린다) */
+/** 특별한 날 → 월·일. 음력 명절은 해마다 날짜가 달라 넣지 않고 찾지 못한 날짜로 알린다 */
 const FIXED_DAYS: Array<[string, string]> = [
   ["(?:크리스마스\\s*|(?<![가-힣]))이브(?=$|[\\s,.!?]|에|날|때)", "12-24"], ["(?:크리스마스|성탄절)(?!\\s*이브)", "12-25"], ["신정|새해\\s*첫날", "01-01"], ["삼일절|3\\.1절", "03-01"],
   ["어린이날", "05-05"], ["현충일", "06-06"], ["광복절", "08-15"], ["개천절", "10-03"], ["한글날", "10-09"],
@@ -93,11 +93,11 @@ const WEEK_DAY = `${DOW}(?:요일|욜)|주말`;
 /** 이미 지난 날을 가리키는 말 (뒤에 붙은 요일·월일·특별한 날까지) */
 const PAST_RE = new RegExp(
   `(?:지난|저번)\\s*번?\\s*(?:주\\s*)?(?:${WEEK_DAY}|${MONTH_DAY}|주|달|연휴|${FIXED}|\\d{1,2}일)|(?:재작년|작년|지난해)\\s*(?:${MONTH_DAY}|\\d{1,2}[./]\\d{1,2}|${FIXED}|연말|연초|추석|설날?)?|엊그제|그저께|그제|어제`, "g");
-/** 오늘부터 세는 말. 계산하지 않고 알린다 */
+/** 오늘을 기준으로 날짜를 나타내는 말. 계산하지 않고 알린다 */
 const OFFSET_RE = /(?:\d{1,3}\s*(?:일|주일?|달|개월|년)|하루|이틀|사흘|나흘|닷새|엿새|이레|여드레|아흐레|열흘|보름|일주일|(?:한|두|세)\s*(?:주|달)|[이삼사]\s*주)\s*(?:뒤|후)(?![가-힣])|(?:\d{1,3}\s*(?:일|주일?|달|개월|년)|이틀|사흘|나흘|열흘|보름|일주일|(?:한|두|세)\s*(?:주|달))\s*(?:뒤|후)에/;
 /** 4.5 처럼 점·빗금으로 쓴 숫자가 날짜가 아닌 경우 */
 const NUM = "(?<!\\d|\\d[./-]|(?:평점|별점|점수|지하|지상)\\s*)";
-// 단위는 뒤에서 끊길 때만 본다 ("12/5 점심", "12/5 명동"은 날짜다)
+// 뒤에서 낱말이 끝날 때만 단위로 판정한다 ("12/5 점심", "12/5 명동"은 날짜다)
 const UNIT_END = "(?=$|[\\s,.!?]|이상|이하|정도|짜리|대|에|씩|쯤)";
 const NOT_DATE = `(?!\\d|[./]\\d|\\s*(?:이상|이하|미만|초과|km|킬로|미터|리터|퍼센트|%|[만천]\\s*원)|만|\\s*(?:점|층|원|배|m|명|인|인분|개|군데|곳|시간|시|분|호선)${UNIT_END})`;
 const WORD_RE = new RegExp([
@@ -118,7 +118,6 @@ const monthDay = (m: string, d: string): MonthDay | null => {
   return x.m >= 1 && x.m <= 12 && x.d >= 1 && x.d <= 31 ? x : null;
 };
 
-/** 문장에 숫자로 적힌 월·일 */
 function numericDates(t: string, dash: boolean): MonthDay[] {
   const res = [
     /(?<!\d)\d{4}\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})(?!\d)/g, /(?<!\d)(\d{1,2})\s*월\s*(\d{1,2})/g,
@@ -158,7 +157,7 @@ function rangeStart(t: string): RangeStart {
 
 const withoutPast = (t: string): string => t.replace(PAST_RE, " ").replace(/\s+/g, " ").trim();
 
-/** 앞으로의 날짜를 여러 날로 적었는지 ("토~일", "12월 5~7일"). 첫날만 쓴다고 알린다 */
+/** 앞으로의 날짜를 여러 날로 적었는지 ("토~일", "12월 5~7일"). 첫날만 사용한다고 알린다 */
 export const mentionsDateRange = (text: string): boolean => rangeStart(withoutPast(normalizeInput(text))) !== null;
 
 export function isPollKind(v: unknown): v is PollKind {
@@ -184,7 +183,7 @@ export function cleanDate(raw: unknown, now: Date): string | null {
 
 const NEXT_YEAR_WITHIN_DAYS = 90;
 
-/** 문장에 적힌 연도. 없으면 null ("10년 만에"처럼 날짜에 붙지 않은 "N년"은 연도로 보지 않는다) */
+/** 문장에 적힌 연도. 없으면 null ("10년 만에"처럼 날짜에 붙지 않은 "N년"은 연도로 해석하지 않는다) */
 function yearInText(t: string, thisYear: number): number | null {
   const m = t.match(/(?<!\d)(20\d{2})\s*(?:년|[-/.]\s*\d|\d{1,2}\s*월)/) ?? t.match(/(?<!\d)(\d{2})\s*년\s*\d{1,2}\s*월/);
   if (m) return m[1].length === 4 ? Number(m[1]) : 2000 + Number(m[1]);
@@ -195,7 +194,7 @@ function yearInText(t: string, thisYear: number): number | null {
 
 const WEEKDAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 
-/** 문장에 적힌 월·일인지. 숫자, 특별한 날, 달 없는 "5일"만 믿는다 (모델이 고른 "월말"·음력 명절 날짜는 버린다) */
+/** 문장에 적힌 월·일인지. 숫자, 특별한 날, 달 없는 "5일"만 받는다 (모델이 고른 "월말"·음력 명절 날짜는 버린다) */
 function saysMonthDay(t: string, want: MonthDay): boolean {
   if (numericDates(t, true).some((x) => x.m === want.m && x.d === want.d)) return true;
   const key = `${String(want.m).padStart(2, "0")}-${String(want.d).padStart(2, "0")}`;
@@ -203,7 +202,7 @@ function saysMonthDay(t: string, want: MonthDay): boolean {
   return new RegExp(`(?<!\\d|월\\s?|박\\s?)0?${want.d}\\s*일(?![가-힣]*\\s*(?:동안|전|뒤|후))`).test(t);
 }
 
-/** 문장과 어긋나는 코드는 버리고(null), 여러 날이면 첫날 코드로 바꾼다 */
+/** 문장과 맞지 않는 코드는 버리고(null) 여러 날이면 첫날 코드로 바꾼다 */
 function checkCode(code: string, text: string, today: number): string | null {
   const said = normalizeInput(text);
   const t = withoutPast(said);
@@ -237,8 +236,8 @@ function checkCode(code: string, text: string, today: number): string | null {
 
 /**
  * 요일 코드 → 한국 날짜. "sat" = 오늘을 포함해 다가오는 토요일, "next_sat" = 다음 주(월요일 시작)의 토요일.
- * 연도 없는 월·일은 올해로 본다. 지났으면 내년 날짜가 90일 이내일 때만 내년으로 보고, 더 멀면 null.
- * 연도는 문장에 적힌 것만 믿는다. 문장을 주면 문장과 어긋나는 코드는 null.
+ * 연도 없는 월·일은 올해로 해석한다. 지났으면 내년 날짜가 90일 이내일 때만 내년으로 해석하고 더 멀면 null.
+ * 연도는 문장에 적힌 값만 사용한다. 문장을 주면 문장과 맞지 않는 코드는 null.
  */
 export function resolveDay(raw: unknown, now: Date, text?: string): string | null {
   if (typeof raw !== "string") return null;
@@ -251,7 +250,7 @@ export function resolveDay(raw: unknown, now: Date, text?: string): string | nul
   if (code === "tomorrow") return iso(today + DAY_MS);
   if (code === "day_after_tomorrow") return iso(today + 2 * DAY_MS);
   const dow = new Date(today).getUTCDay();
-  // 토·일에 말한 "주말"은 오늘이다
+  // 토·일에 말한 "주말"은 오늘로 해석한다
   if (code === "weekend") return dow === 0 || dow === 6 ? iso(today) : iso(today + (6 - dow) * DAY_MS);
   const next = code.startsWith("next_");
   const target = WEEKDAYS.indexOf(next ? code.slice(5) : code);
@@ -290,13 +289,13 @@ export function parseConditions(raw: unknown, now: Date): { ok: true; conditions
 
 const GENERIC = new Set(["맛집", "카페", "술집", "볼거리", "추천", "식당", "밥집"]);
 
-/** 술집으로 볼 말 (키워드·카테고리) */
+/** 술집으로 분류할 말 (키워드·카테고리) */
 export const BAR_WORDS = /술집|주점|포차|포장마차|호프|와인|칵테일|위스키|하이볼|이자카야|맥주|펍|소주|막걸리|(?:오뎅|사케|재즈|라운지|LP|엘피)\s*바|(?:^|[\s,>/])바(?:$|[\s,>/])/i;
 
 const REGION_SUFFIX = /(?:특별시|광역시|동|역|구|시|군|읍|면)$/;
 
 /**
- * 지역을 덩어리별로 문장에서 찾는다 ("부산에서 만날건데 서면 쪽" → "부산 서면"). 문장에 없는 덩어리는 버리고,
+ * 지역을 덩어리별로 문장에서 찾는다 ("부산에서 만날건데 서면 쪽" → "부산 서면"). 문장에 없는 덩어리는 버리고
  * 모델이 붙인 동·역은 뗀다 ("성수" 문장의 "성수동" → "성수"). 마지막(가장 좁은) 덩어리가 문장에 없으면 null
  */
 function regionInText(region: string | null, text: string): string | null {
@@ -363,7 +362,7 @@ export interface ParseDeps {
   timeoutMs?: number;
 }
 
-/** 한도를 1 쓰고 Claude를 부른다. 한도를 셀 수 없으면 부르지 않는다 (칩으로 직접 고를 수 있으므로 비용 상한을 우선한다) */
+/** 한도를 1 차감하고 Claude를 호출한다. 칩으로 직접 고를 수 있으므로 비용 상한을 우선해 횟수를 집계할 수 없으면 호출하지 않는다 */
 export async function parsePrompt(userId: string, text: string, deps: ParseDeps): Promise<ParseOutcome> {
   const fail = (reason: "limit" | "failed" | "off", detail?: string, usage?: ClaudeUsage): ParseOutcome =>
     ({ conditions: { ...EMPTY_CONDITIONS }, understood: false, reason, detail, usage });

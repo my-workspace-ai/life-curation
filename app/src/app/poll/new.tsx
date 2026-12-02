@@ -24,7 +24,7 @@ type Notice = { title: string; message: string };
 
 /**
  * 추천 받기 (/poll/new): 문장 → 조건 칩(고칠 수 있음) → 후보(빼기·바꾸기) → "투표로 보내기"(링크 + 공유 창) → /poll/[id].
- * 문장은 조건을 찾는 데만 쓴다. 조건을 바꾸면 후보를 지운다 (다른 조건으로 고른 후보를 보내지 않게).
+ * 문장은 조건을 찾을 때만 사용한다. 다른 조건으로 고른 후보를 보내지 않도록 조건을 바꾸면 후보를 지운다.
  */
 export default function NewPollScreen() {
   const session = useSession();
@@ -62,16 +62,16 @@ function NewPoll() {
   const [error, setError] = useState<Notice | null>(null);
   const [picks, setPicks] = useState<Picks | null>(null);
   const [area, setArea] = useState<string | null>(null);
-  // 후보와 함께 받은 제목 지역 (create 에 그대로 보낸다)
+  /** 후보와 함께 받은 제목 지역. create 에 그대로 보낸다 */
   const [region, setRegion] = useState<SignedRegion | null>(null);
   const [kakao, setKakao] = useState<KakaoState>('ok');
   const scroll = useRef<ScrollViewInstance>(null);
   const reduced = useReducedMotion();
-  // 새로 고른 후보가 그려지면 그 자리로 스크롤한다 (키보드가 닫힌 뒤 화면 아래에 생긴 후보를 놓치지 않게)
+  /** 키보드가 닫힌 뒤 화면 아래에 생긴 후보를 놓치지 않도록 새 후보를 그린 뒤 그 위치로 스크롤할지 여부 */
   const revealPicks = useRef(false);
-  // 늦게 온 응답이 새 조건의 결과를 덮지 않게 한다
+  /** 늦게 도착한 응답이 새 조건의 결과를 덮어쓰지 않게 하는 요청 번호 */
   const turn = useRef(0);
-  // 투표는 한 번에 하나만 만든다. 보내는 동안 화면을 떠났으면 공유 창을 띄우지 않는다
+  // 투표는 한 번에 하나만 만든다. 보내는 동안 화면을 떠났으면 공유 창을 열지 않는다
   const sending = useRef(false);
   const focused = useRef(true);
   useFocusEffect(
@@ -138,7 +138,6 @@ function NewPoll() {
     if (merged.region !== null) void recommend(merged);
   }, [recommend]);
 
-  // 홈에서 문장을 가지고 왔으면 바로 시작한다
   const started = useRef(false);
   useEffect(() => {
     if (started.current || initial === '') return;
@@ -159,7 +158,7 @@ function NewPoll() {
   const dates = useMemo(() => dateChoices(cond.date), [cond.date]);
   const regionOptions = useMemo(() => regions.map((r) => ({ value: r, label: r, accessibilityLabel: `지역 ${r}` })), [regions]);
 
-  // 같은 후보로 다시 보내면 같은 요청 id를 쓴다 (응답만 못 받은 투표가 두 개 생기지 않게)
+  // 응답을 받지 못해 다시 보내도 투표가 두 개 생기지 않도록 같은 후보에는 같은 요청 id를 사용한다
   const request = useRef<{ picks: Picks; id: string } | null>(null);
   const send = async (confirmedPlaceIds: string[]) => {
     if (!picks || !region || sending.current) return;
@@ -173,7 +172,7 @@ function NewPoll() {
       sending.current = false;
       setBusy(null);
       haptic('error');
-      // 추천받은 뒤 장소를 고쳤으면 바뀐 내용으로 다시 확인받는다
+      // 추천받은 뒤 장소를 고쳤으면 바뀐 내용으로 다시 확인을 요청한다
       if (r.error.code === 'CONFIRM_REQUIRED') await recommend(ready);
       setError(describePollsFailure(r));
       return;

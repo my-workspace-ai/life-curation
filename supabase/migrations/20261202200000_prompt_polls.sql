@@ -2,12 +2,12 @@
 -- polls: 투표 1개 / poll_options: 후보 2~5곳(장소 정보 복사본) / poll_voters·poll_votes: 익명 투표 / poll_reports: 신고
 -- 테이블은 어떤 API 역할도 직접 읽거나 쓰지 못한다.
 --   만든 사람: 사용자 토큰으로 my_polls·close_poll·delete_poll·reopen_poll·reset_poll_votes
---   만들기(create_poll)는 Edge Function polls 만 service_role로 부른다: 추천 후보의 서명을 확인한 값만 넣기 위해서다
---   친구(웹): Edge Function polls 가 service_role로 poll_public_view·poll_cast_vote·poll_report·purge_expired_polls 만 부른다 (anon 실행 권한 없음)
+--   만들기(create_poll): 추천 후보의 서명을 확인한 값만 넣도록 Edge Function polls 만 service_role로 호출한다
+--   친구(웹): Edge Function polls 가 service_role로 poll_public_view·poll_cast_vote·poll_report·purge_expired_polls 만 호출한다 (anon 실행 권한 없음)
 -- 저장 장소를 지우거나 이름·주소·위치를 고치면 투표에 복사한 후보도 지운다 (6절 트리거)
--- 투표 링크로 나가는 값은 poll_public_view 가 만드는 것뿐이다: 만든 사람·저장 장소 id·메모·캡션·영상 링크는 없다.
+-- 투표 링크에는 poll_public_view 가 만든 값만 공개한다. 만든 사람·저장 장소 id·메모·캡션·영상 링크는 없다.
 -- voter_key·ip_key 는 Edge Function이 링크마다 다르게 만든 HMAC이다. IP 원문과 브라우저 식별자 원문은 받지 않는다.
--- 문장 추천 한도는 analyze_rate_limits 카운터와 코드 상수를 쓴다. app_settings 키를 늘리지 않으므로 app_setting_specs()를 다시 정의하지 않는다.
+-- 문장 추천 한도는 analyze_rate_limits 카운터와 코드 상수로 관리한다. app_settings 키를 늘리지 않으므로 app_setting_specs()를 다시 정의하지 않는다.
 -- 오류: NOT_FOUND(P0002), BAD_REQUEST·LIMIT_EXCEEDED·CONFIRM_REQUIRED·CLOSED(22023)
 
 -- 제어 문자, 보이지 않는 글자, 글자 방향을 바꾸는 문자, 특이한 공백, 세 개 이상 겹친 결합 문자 (공개 화면에서 이름을 속이거나 화면을 깨뜨릴 수 있다).
@@ -49,7 +49,7 @@ create table public.polls (
   purge_at timestamptz not null default now() + interval '14 days',
   closed_at timestamptz,
   decided_position smallint,
-  -- 신고로 닫힌 시각. 만든 사람이 한 번 다시 열 수 있다 (reopened_at 뒤의 신고만 다시 센다)
+  -- 신고로 닫힌 시각. 만든 사람이 한 번 다시 열 수 있다 (reopened_at 뒤의 신고만 다시 집계한다)
   hidden_at timestamptz,
   reopened_at timestamptz,
   -- 저장 장소를 지우거나 고쳐서 빠진 후보 수
@@ -62,7 +62,7 @@ create table public.polls (
 create table public.poll_options (
   poll_id uuid not null references public.polls (id) on delete cascade,
   position smallint not null check (position between 0 and 4),
-  -- 만든 사람이 코스로 이어 갈 때만 쓴다. 공개 조회에는 싣지 않는다
+  -- 만든 사람이 정한 곳을 코스로 저장할 때만 사용한다. 공개 조회에는 포함하지 않는다
   place_id uuid references public.places (id) on delete set null,
   place_name text not null check (char_length(place_name) between 1 and 200 and not public.poll_text_is_unsafe(place_name) and place_name !~ '://'),
   address text check (address is null or (char_length(address) <= 300 and not public.poll_text_is_unsafe(address) and address !~ '://')),
@@ -97,7 +97,7 @@ create table public.poll_reports (
   reason text not null check (reason in ('privacy', 'spam', 'other')),
   -- 신고할 때 이 투표에 투표한 브라우저였는지
   voter boolean not null,
-  -- 링크를 닫는 데 세는 신고인지 (투표한 브라우저이거나, 마감된 투표의 개인정보 신고). 아니면 기록만 한다
+  -- 링크를 닫는 기준에 집계하는 신고인지 (투표한 브라우저이거나, 마감된 투표의 개인정보 신고). 아니면 기록만 한다
   counted boolean not null,
   created_at timestamptz not null default now(),
   primary key (poll_id, voter_key)
@@ -119,7 +119,7 @@ revoke all on table public.polls, public.poll_options, public.poll_voters, publi
   from public, anon, authenticated, service_role;
 
 -- 2. 내부 함수 -------------------------------------------------------------------
--- 삭제 시점이 지난 투표를 지운다 (polls 함수가 조회·목록·만들기 요청마다 부르고, pg_cron 이 설치돼 있으면 매시간도 돈다. 7절). 다른 요청이 잡은 행은 건너뛴다. 지우기 전에도 공개 조회는 purge_at 이 지나면 없는 것으로 본다
+-- 삭제 시점이 지난 투표를 지운다 (polls 함수가 조회·목록·만들기 요청마다 호출하고 pg_cron 이 설치돼 있으면 매시간도 실행한다. 7절). 다른 요청이 잠근 행은 건너뛴다. 지우기 전에도 공개 조회는 purge_at 이 지나면 없는 투표로 처리한다
 create or replace function public.purge_expired_polls()
 returns void
 language sql
@@ -185,8 +185,8 @@ as $$
 $$;
 
 -- 3. 만든 사람 -------------------------------------------------------------------
--- Edge Function만 부른다 (p_user_id = 검증한 회원). 검색 결과는 함수가 서명을 확인한 값이다.
--- p_request_id: 같은 값으로 다시 부르면 먼저 만든 투표를 돌려준다
+-- Edge Function만 호출한다 (p_user_id = 검증한 회원). 검색 결과는 함수가 서명을 확인한 값이다.
+-- p_request_id: 같은 값으로 다시 호출하면 먼저 만든 투표를 돌려준다
 -- p_options: [{ place_id }] (저장 장소: 정보를 서버가 복사) 또는 [{ place_name, address, category, lat, lng }] (검색 결과), 2~5개
 -- 직접 추가하거나 고친 장소(origin 'user')가 있으면 그 id가 p_confirmed 에 있어야 한다 (집 주소일 수 있음)
 create or replace function public.create_poll(p_user_id uuid, p_request_id uuid, p_region text, p_date date, p_kind text, p_options jsonb, p_confirmed uuid[] default '{}')
@@ -205,7 +205,7 @@ declare
   v_names text[] := '{}';
   v_key text;
 begin
-  -- 익명 로그인·정지·탈퇴 계정은 만들 수 없다 (토큰이 아직 유효해도 DB에서 다시 본다)
+  -- 익명 로그인·정지·탈퇴 계정은 만들 수 없다 (토큰이 아직 유효해도 DB에서 다시 확인한다)
   if not exists (select 1 from auth.users u where u.id = v_uid and not coalesce(u.is_anonymous, false)
                  and u.deleted_at is null and (u.banned_until is null or u.banned_until <= now())) then
     raise exception 'AUTH_REQUIRED' using errcode = '42501';
@@ -219,19 +219,19 @@ begin
   if jsonb_array_length(p_options) not between 2 and 5 then
     raise exception 'BAD_REQUEST' using errcode = '22023';
   end if;
-  -- 같은 회원의 동시 요청이 상한을 넘지 못하게 줄 세운다
+  -- 같은 회원의 동시 요청이 상한을 넘지 못하도록 순서대로 처리한다
   perform pg_advisory_xact_lock(hashtextextended('create_poll:' || v_uid::text, 0));
   select * into v_poll from public.polls p where p.user_id = v_uid and p.request_id = p_request_id and p.purge_at > now();
   if found then
     return public.poll_owner_json(v_poll);
   end if;
-  -- 하루 횟수는 카운터로 센다 (지우고 다시 만들어도 줄지 않는다)
+  -- 지우고 다시 만들어도 하루 횟수가 줄지 않도록 카운터로 집계한다
   if (select count(*) from public.polls p where p.user_id = v_uid and p.purge_at > now()) >= 30
      or public.analyze_consume_quota(array['poll-create:user:' || v_uid || ':d:' || to_char(now() at time zone 'Asia/Seoul', 'YYYY-MM-DD')], array[10], array[172800]) > 0 then
     raise exception 'LIMIT_EXCEEDED' using errcode = '22023';
   end if;
 
-  -- 마감: 약속 날짜가 끝날 때(한국 자정)와 7일 뒤 중 이른 쪽
+  -- 마감: 약속 날짜가 끝날 때(한국 자정)와 7일 뒤 중 이른 때
   insert into public.polls (user_id, request_id, region_label, poll_date, kind, closes_at)
   values (v_uid, p_request_id, v_region, p_date, p_kind, least(now() + interval '7 days', (p_date + 1)::timestamp at time zone 'Asia/Seoul'))
   returning * into v_poll;
@@ -339,7 +339,7 @@ begin
 end;
 $$;
 
--- 신고로 닫힌 링크를 한 번 다시 연다. 다시 열기 전의 신고는 세지 않는다
+-- 신고로 닫힌 링크를 한 번 다시 연다. 다시 열기 전의 신고는 집계하지 않는다
 create or replace function public.reopen_poll(p_poll_id uuid)
 returns jsonb
 language plpgsql
@@ -393,7 +393,7 @@ end;
 $$;
 
 -- 4. 친구 (Edge Function만) --------------------------------------------------------
--- 득표 수는 투표했거나 마감된 뒤에만 보인다 (먼저 본 결과에 끌려가지 않게)
+-- 다른 사람의 선택에 영향을 받지 않도록 득표 수는 투표했거나 마감된 뒤에만 보여 준다
 create or replace function public.poll_public_view(p_token text, p_voter_key text)
 returns jsonb
 language plpgsql
@@ -421,7 +421,7 @@ begin
 end;
 $$;
 
--- 고른 곳 전체를 바꿔 쓴다 (1~5곳). 한 브라우저는 한 표 묶음, 같은 IP는 8명, 투표 하나는 100명까지.
+-- 고른 곳 전체를 새 선택으로 바꾼다 (1~5곳). 한 브라우저는 한 표 묶음, 같은 IP는 8명, 투표 하나는 100명까지.
 -- 투표 행을 잠가 동시 요청이 상한을 넘지 못하게 한다
 create or replace function public.poll_cast_vote(p_token text, p_voter_key text, p_ip_key text, p_positions smallint[])
 returns jsonb
@@ -461,10 +461,10 @@ begin
 end;
 $$;
 
--- 투표한 브라우저의 신고를 센다. 개인정보 신고는 한 건이면 바로, 나머지는 서로 다른 IP 3곳이면 링크를 닫는다.
--- 마감된 투표에는 새로 투표할 수 없으므로 투표하지 않은 브라우저의 개인정보 신고도 세고, 서로 다른 IP 3곳이면 닫는다.
--- 한 번 센 신고는 만든 사람이 표를 초기화한 뒤 다시 신고해도 센 것으로 남긴다.
--- 만든 사람이 다시 연 뒤에는 개인정보 신고도 3곳을 채워야 닫힌다 (한 사람이 계속 닫지 못하게). 두 번째로 닫히면 SQL Editor 에서만 연다
+-- 투표한 브라우저의 신고를 집계한다. 개인정보 신고는 한 건이면 바로, 나머지는 서로 다른 IP 3곳이면 링크를 닫는다.
+-- 마감된 투표에는 새로 투표할 수 없으므로 투표하지 않은 브라우저의 개인정보 신고도 집계하고 서로 다른 IP 3곳이면 닫는다.
+-- 한 번 집계한 신고는 만든 사람이 표를 초기화한 뒤 다시 신고해도 집계에 남긴다.
+-- 한 사람이 계속 닫지 못하도록 만든 사람이 다시 연 뒤에는 개인정보 신고도 3곳을 채워야 닫는다. 두 번째로 닫히면 SQL Editor 에서만 연다
 create or replace function public.poll_report(p_token text, p_voter_key text, p_ip_key text, p_reason text)
 returns boolean
 language plpgsql
@@ -486,7 +486,7 @@ begin
   end if;
   v_voter := exists (select 1 from public.poll_voters v where v.poll_id = v_poll.id and v.voter_key = p_voter_key);
   v_counted := v_voter or (p_reason = 'privacy' and public.poll_is_closed(v_poll));
-  -- 같은 브라우저는 한 행. 투표하지 않은 브라우저가 표를 채워 투표한 사람의 신고를 막지 못하게 따로 세고, IP마다 5행, 투표마다 300행까지만 남긴다
+  -- 같은 브라우저는 한 행. 투표하지 않은 브라우저가 표를 채워 투표한 사람의 신고를 막지 못하도록 따로 집계하고 IP마다 5행, 투표마다 300행까지만 남긴다
   if not exists (select 1 from public.poll_reports r where r.poll_id = v_poll.id and r.voter_key = p_voter_key) and (
        (select count(*) from public.poll_reports r where r.poll_id = v_poll.id and r.ip_key = p_ip_key and r.voter = v_voter) >= 5
     or (select count(*) from public.poll_reports r where r.poll_id = v_poll.id and r.voter = v_voter) >= 300) then
@@ -537,8 +537,8 @@ grant execute on function public.poll_cast_vote(text, text, text, smallint[]) to
 grant execute on function public.poll_report(text, text, text, text) to service_role;
 
 -- 6. 저장 장소를 지우거나 고치면 후보 사본도 지운다 ------------------------------------------
--- 후보와 그 후보에 간 표를 지우고 빠진 개수만 남긴다. 다른 후보의 표는 그대로다.
--- 남은 후보가 1곳이면 마감하고, 없으면 투표를 지운다. 고친 내용은 공개 확인을 받지 않았으므로 새 값으로 바꾸지 않는다
+-- 후보와 그 후보의 표를 지우고 빠진 개수만 남긴다. 다른 후보의 표는 유지한다.
+-- 남은 후보가 1곳이면 마감하고 없으면 투표를 지운다. 고친 내용은 공개 확인을 받지 않았으므로 새 값으로 바꾸지 않는다
 create or replace function public.poll_forget_place()
 returns trigger
 language plpgsql
@@ -549,7 +549,7 @@ declare
   v_id uuid;
   v_left integer;
 begin
-  -- 회원 탈퇴 cascade: 투표도 곧 함께 지워진다. 여기서 polls 를 고치면 이미 없는 회원을 가리켜 외래 키 위반으로 탈퇴가 실패한다
+  -- 회원 탈퇴 cascade 중에는 투표도 곧 함께 지우므로 polls 를 고치지 않는다. 고치면 이미 없는 회원을 참조해 외래 키 위반으로 탈퇴가 실패한다
   if tg_op = 'DELETE' and not exists (select 1 from auth.users u where u.id = old.user_id) then
     return old;
   end if;
@@ -578,7 +578,7 @@ end;
 $$;
 revoke all on function public.poll_forget_place() from public, anon, authenticated, service_role;
 
--- place_id 외래 키(set null)보다 먼저 봐야 하므로 before delete
+-- place_id 외래 키(set null)보다 먼저 실행해야 하므로 before delete
 create trigger places_forget_poll_copy_on_delete before delete on public.places
   for each row execute function public.poll_forget_place();
 create trigger places_forget_poll_copy_on_update after update of place_name, address, lat, lng on public.places
@@ -586,7 +586,7 @@ create trigger places_forget_poll_copy_on_update after update of place_name, add
   when ((old.place_name, old.address, old.lat, old.lng) is distinct from (new.place_name, new.address, new.lat, new.lng))
   execute function public.poll_forget_place();
 
--- 종류는 장소를 가리키는 값이 아니어서 후보와 표를 남기고 예전 종류만 비운다. 고친 종류는 공개 확인을 받지 않았으므로 넣지 않는다
+-- 종류는 장소를 식별하는 값이 아니므로 후보와 표를 남기고 예전 종류만 비운다. 고친 종류는 공개 확인을 받지 않았으므로 넣지 않는다
 create or replace function public.poll_forget_category()
 returns trigger
 language plpgsql

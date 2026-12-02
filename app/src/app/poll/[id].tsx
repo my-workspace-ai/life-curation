@@ -26,7 +26,7 @@ export default function PollScreen() {
   const [refreshing, setRefreshing] = useState(false);
 
   const [courseId, setCourseId] = useState<string | null>(null);
-  // 늦게 온 목록이 방금 마감한 결과를 되돌리지 않게 한다
+  /** 늦게 도착한 목록이 방금 마감한 결과를 덮어쓰지 않게 하는 요청 번호 */
   const turn = useRef(0);
 
   const load = useCallback(async () => {

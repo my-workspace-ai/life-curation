@@ -182,7 +182,7 @@ cd web/poll && npx wrangler login
 cd web/poll && npx wrangler deploy
 ```
 
-3. 나온 주소를 서버에 알린다. 끝에 `/p`를 붙이지 않는다.
+3. 배포 명령이 출력한 주소를 서버에 설정한다. 주소 끝에 `/p`를 붙이지 않는다.
 
 ```bash
 supabase secrets set POLL_WEB_BASE_URL=https://life-curation-poll.<서브도메인>.workers.dev
@@ -190,15 +190,15 @@ supabase secrets set POLL_WEB_BASE_URL=https://life-curation-poll.<서브도메�
 
 4. 마이그레이션(`20261202200000_prompt_polls.sql`)을 올리고 `supabase functions deploy polls --no-verify-jwt`로 배포한다.
 
-5. 준비 상태를 확인한다. `{"ok":true,"ready":true}`가 나와야 한다. `ready`가 `false`면 secret이나 마이그레이션이 빠졌다. 30초 뒤 다시 확인한다.
+5. 준비 상태를 확인한다. `{"ok":true,"ready":true}`가 나와야 한다. `ready`가 `false`면 secret이나 마이그레이션이 빠진 상태이며 30초 뒤 다시 확인한다.
 
 ```bash
 curl -s -X POST https://txxxapjwlakspgzydgtl.supabase.co/functions/v1/polls -H 'content-type: application/json' -d '{"action":"status"}'
 ```
 
-6. 링크를 보내기 전에 투표자의 IP가 제대로 구분되는지 확인한다. 함수는 `cf-connecting-ip`를 쓰고, 없으면 `x-forwarded-for` 마지막 항목을 쓴다. Supabase 앞단이 어떤 값을 넘기는지는 배포한 뒤에만 알 수 있다. 이 값이 사용자마다 다르지 않고 프록시 주소로 묶이면 투표 하나에 8명까지만 투표할 수 있고 9번째 사람부터 `LIMIT_EXCEEDED`를 받는다. 조회(IP당 시간 240회)와 투표·신고(60회) 한도도 모든 사람이 나눠 쓰게 된다.
+6. 링크를 보내기 전에 투표자의 IP가 제대로 구분되는지 확인한다. 함수는 `cf-connecting-ip`를 읽고 없으면 `x-forwarded-for` 마지막 항목을 읽는다. Supabase 앞단이 어떤 값을 넘기는지는 배포한 뒤에만 알 수 있다. 이 값이 사용자마다 다르지 않고 프록시 주소로 묶이면 투표 하나에 8명까지만 투표할 수 있고 9번째 사람부터 `LIMIT_EXCEEDED`를 받는다. 조회(IP당 시간 240회)와 투표·신고(60회) 한도도 모든 사람이 함께 사용하게 된다.
 
-   1. 앱에서 확인용 투표를 하나 만들고, 같은 링크를 와이파이를 쓰는 컴퓨터와 와이파이를 끈 휴대전화(통신사 망)에서 열어 한 번씩 투표한다.
+   1. 앱에서 확인용 투표를 하나 만들고 같은 링크를 와이파이를 쓰는 컴퓨터와 와이파이를 끈 휴대전화(통신사 망)에서 열어 한 번씩 투표한다.
    2. SQL Editor에서 확인한다. `voters`와 `ips`가 모두 2면 정상이다. `ips`가 1이면 프록시 주소로 묶인 것이므로 링크를 보내지 말고 다음 단계로 간다.
 
    ```sql
@@ -207,7 +207,7 @@ curl -s -X POST https://txxxapjwlakspgzydgtl.supabase.co/functions/v1/polls -H '
    where v.poll_id = (select id from public.polls order by created_at desc limit 1);
    ```
 
-   3. 부르는 쪽이 헤더를 지어낼 수 있는지 확인한다. 아래 명령의 `<토큰>`에 링크의 32자를 넣어 두 번 실행한다(두 번째는 `voterId` 끝자리와 `cf-connecting-ip` 값을 바꾼다). 그 뒤 위 SQL에서 `voters`가 2 늘고 `ips`가 1 이하로 늘면 정상이다. `ips`가 2 늘면 지어낸 IP를 받은 것이라 IP 한도를 피할 수 있다.
+   3. 호출하는 쪽이 헤더를 위조할 수 있는지 확인한다. 아래 명령의 `<토큰>`에 링크의 32자를 넣어 두 번 실행한다(두 번째는 `voterId` 끝자리와 `cf-connecting-ip` 값을 바꾼다). 그 뒤 위 SQL에서 `voters`가 2 늘고 `ips`가 1 이하로 늘면 정상이다. `ips`가 2 늘면 함수가 위조한 IP를 받은 것이라 IP 한도를 피할 수 있다.
 
    ```bash
    curl -s -X POST https://txxxapjwlakspgzydgtl.supabase.co/functions/v1/polls -H 'content-type: application/json' -H 'cf-connecting-ip: 203.0.113.1' -H 'x-forwarded-for: 203.0.113.1' -d '{"action":"vote","token":"<토큰>","voterId":"00000000-0000-4000-8000-000000000001","positions":[0]}'

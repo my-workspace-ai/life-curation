@@ -34,15 +34,15 @@ export interface Candidate {
   lng: number | null;
   naver_map_url: string;
   kakao_map_url: string;
-  /** 고른 이유 (앱에만 보인다) */
+  /** 고른 이유. 앱에서만 보여 준다 */
   reason: string;
-  /** 직접 추가하거나 고친 장소 (집 주소일 수 있어 보내기 전에 확인한다) */
+  /** 직접 추가하거나 고친 장소. 집 주소일 수 있어 보내기 전에 확인한다 */
   manual: boolean;
-  /** 검색 결과가 서버가 준 그대로라는 서명. 투표를 만들 때 되돌려 보낸다 (저장 장소는 null) */
+  /** 검색 결과가 서버 응답과 같음을 증명하는 서명. 투표를 만들 때 서버로 다시 보낸다 (저장 장소는 null) */
   sig: string | null;
 }
 
-/** 투표 제목에 들어갈 지역. 서버가 확인하고 서명한 값이라 create 에 그대로 되돌려 보낸다 */
+/** 투표 제목에 들어갈 지역. 서버가 확인하고 서명한 값이므로 create 에 그대로 다시 보낸다 */
 export interface SignedRegion {
   label: string;
   sig: string;
@@ -82,7 +82,7 @@ export interface OwnerPoll {
 }
 
 export type ParseReason = null | 'unclear' | 'limit' | 'failed' | 'off';
-/** 문장에서 반영하지 못한 것 */
+/** 문장에서 반영하지 못한 내용 */
 export interface ParseExtra {
   dateMissed: boolean;
   /** 여러 날을 적어 첫날을 골랐다 */
@@ -285,7 +285,7 @@ export interface PollsAuthDeps {
   refreshAccessToken: () => Promise<string | null>;
 }
 
-/** 현재 토큰으로 부르고, 세션이 만료됐으면 새로 고쳐 한 번 더 부른다 */
+/** 현재 토큰으로 호출하고 세션이 만료됐으면 갱신해 한 번 더 호출한다 */
 export async function withPollsAuth<T extends { ok: true }>(run: (token: string | null) => Promise<T | PollsFailure>, deps: PollsAuthDeps): Promise<T | PollsFailure> {
   const token = await deps.getAccessToken().catch(() => null);
   const first = await run(token);
@@ -319,7 +319,7 @@ export function describePollsFailure(f: PollsFailure): { title: string; message:
   return (f.error.code === 'BAD_REQUEST' || f.error.code === 'RATE_LIMITED') && own !== '' ? { ...d, message: own } : d;
 }
 
-/** 칩 위에 보여 줄 안내: 이해하지 못한 이유, 빠진 지역, 읽지 못한 날짜, 추천에 쓰지 않는 말 */
+/** 칩 위에 보여 줄 안내: 이해하지 못한 이유, 빠진 지역, 읽지 못한 날짜, 추천에 반영하지 않는 말 */
 export function parseNotice(understood: boolean, reason: ParseReason, c: Conditions, extra: ParseExtra = { dateMissed: false, dateRange: false, ignored: [] }): string | null {
   if (reason === 'limit') return '오늘은 문장으로 더 찾을 수 없어요. 아래에서 직접 골라 주세요.';
   if (reason === 'failed' || reason === 'off') return '지금은 문장을 읽을 수 없어요. 아래에서 직접 골라 주세요.';
@@ -332,16 +332,15 @@ export function parseNotice(understood: boolean, reason: ParseReason, c: Conditi
   return out.length > 0 ? out.join(' ') : null;
 }
 
-/** 어느 지역으로 봤는지 */
 export const areaNotice = (area: string | null): string | null =>
   area === null ? null : `${area} 주변에서 찾았어요. 다른 곳이면 '부산 중구'처럼 시·도를 함께 적어 주세요.`;
 
 // ---- 준비 상태 ----
-/** 준비됨은 5분, 안 됨은 30초 동안 다시 묻지 않는다 (홈에 올 때마다 서버를 부르지 않게) */
+/** 홈에 올 때마다 서버를 호출하지 않도록 준비됨은 5분, 안 됨은 30초 동안 다시 묻지 않는다 */
 export const READY_TTL_MS = 5 * 60_000;
 export const NOT_READY_TTL_MS = 30_000;
 
-/** 준비 상태를 잠시 기억한다. 연결 실패와 일시 장애는 준비 안 됨으로 보지 않고 마지막 상태를 쓴다 */
+/** 준비 상태를 잠시 기억한다. 연결 실패와 일시 장애는 준비 안 됨으로 판정하지 않고 마지막 상태를 사용한다 */
 export function createReadyCache(status: () => Promise<Ok<{ ready: boolean }> | PollsFailure>, now: () => number = Date.now) {
   let ready = false;
   let at: number | null = null;
@@ -359,7 +358,7 @@ export function createReadyCache(status: () => Promise<Ok<{ ready: boolean }> | 
   };
 }
 
-/** 투표 만들기 요청 id (다시 보내도 투표가 하나만 생기게). 추측을 막는 값이 아니라 Math.random 으로 충분하다 */
+/** 다시 보내도 투표를 하나만 만들게 하는 요청 id. 추측을 막는 값이 아니므로 Math.random 으로 만든다 */
 export function newRequestId(): string {
   return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (ch) => {
     const r = Math.floor(Math.random() * 16);
@@ -368,7 +367,7 @@ export function newRequestId(): string {
 }
 
 // ---- 홈 → 추천 화면 문장 넘기기 ----
-// 주소 파라미터로 넘기지 않는다: 외부 딥링크가 확인 없이 Claude를 부르지 못하게 한다
+// 외부 딥링크가 확인 없이 Claude를 호출하지 못하도록 주소 파라미터로 넘기지 않는다
 const HANDOFF_TTL_MS = 5 * 60_000;
 let handoff: { text: string; at: number } | null = null;
 
@@ -376,7 +375,7 @@ export function putHandoffPrompt(text: string, now: number = Date.now()): void {
   handoff = { text: text.trim().slice(0, PROMPT_MAX), at: now };
 }
 
-/** 홈에서 방금 넘긴 문장. 한 번 꺼내면 비운다 */
+/** 홈에서 방금 넘긴 문장. 한 번 읽으면 비운다 */
 export function takeHandoffPrompt(now: number = Date.now()): string | null {
   const h = handoff;
   handoff = null;
@@ -402,7 +401,7 @@ export function regionChoices(addresses: readonly (string | null | undefined)[],
 
 /** 날짜 칩: 코스와 같은 선택지 + 문장에서 찾은 날짜 */
 export function dateChoices(selected: string | null, now: Date = new Date()): Array<{ value: string; label: string }> {
-  // 서버와 같은 한국 날짜로 센다
+  // 서버와 같은 한국 날짜로 계산한다
   const kst = new Date(now.getTime() + 9 * 3600_000);
   const today = new Date(kst.getUTCFullYear(), kst.getUTCMonth(), kst.getUTCDate());
   const base = courseDateOptions(today).map((o) => ({ value: o.value ?? '', label: o.label }));
@@ -422,7 +421,7 @@ export function removePick(p: Picks, index: number): Picks {
   return c ? { picked: p.picked.filter((_, i) => i !== index), spares: [...p.spares, c] } : p;
 }
 
-/** 예비 맨 앞과 바꾼다 (바꾼 곳은 예비 맨 뒤로). 예비가 없으면 그대로 */
+/** 예비 맨 앞과 바꾸고 뺀 곳은 예비 맨 뒤로 보낸다. 예비가 없으면 그대로 */
 export function swapPick(p: Picks, index: number): Picks {
   const [next, ...rest] = p.spares;
   const c = p.picked[index];
@@ -456,7 +455,6 @@ export function pollStatus(p: Pick<OwnerPoll, 'closed' | 'decided' | 'hidden' | 
   return p.closed ? `마감했어요 · ${people}` : people;
 }
 
-/** 공유 창에 보낼 글 */
 export function shareMessage(p: Pick<OwnerPoll, 'title' | 'shareUrl'>): string | null {
   return p.shareUrl ? `${p.title}\n가고 싶은 곳을 골라 주세요. 앱이나 로그인 없이 투표할 수 있어요.\n${p.shareUrl}` : null;
 }

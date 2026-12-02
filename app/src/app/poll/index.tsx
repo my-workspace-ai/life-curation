@@ -10,7 +10,7 @@ import { describePollsFailure, pollsClient, pollStatus, withPollsAuth, type Owne
 import { fontSize, fontWeight, lineHeight, radius, spacing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
-/** 보낸 투표 목록 (/poll). 만든 지 14일이 지난 투표는 보이지 않고 순차 삭제된다 */
+/** 보낸 투표 목록 (/poll). 만든 지 14일이 지난 투표는 보여 주지 않고 순차 삭제한다 */
 export default function PollListScreen() {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);

@@ -1,5 +1,5 @@
-// 조건 → 투표 후보. 설계 docs/product/prompt-poll.md 4절. 규칙만 쓴다 (AI 없음).
-// 안 간 저장 장소를 먼저 넣고, 3곳이 안 되면 카카오 검색 결과로 4곳까지 채운다.
+// 조건 → 투표 후보. 설계 docs/product/prompt-poll.md 4절. 규칙으로만 고른다 (AI 없음).
+// 가 보지 않은 저장 장소를 먼저 넣고 3곳이 안 되면 카카오 검색 결과로 4곳까지 채운다.
 import { kindOfCategory } from "./course.ts";
 import { KAKAO_KEYWORD_URL, KAKAO_SEARCH_TIMEOUT_MS, KakaoError, kakaoDocuments, matchKey, normalizeSido, toSearchResult } from "./kakao.ts";
 import type { SearchResult } from "./kakao.ts";
@@ -20,7 +20,7 @@ export const RADIUS_NEAR_M = 1_500;
 export const RADIUS_WIDE_M = 10_000;
 /** 시·도 (카카오 반경 상한) */
 export const RADIUS_SIDO_M = 20_000;
-/** 주소로 같은 지역이라고 봐도 중심에서 이보다 멀면 뺀다 (좌표나 주소가 틀린 장소, 같은 이름의 다른 지역) */
+/** 주소로 같은 지역이라고 판정해도 중심에서 이보다 멀면 뺀다 (좌표나 주소가 틀린 장소, 같은 이름의 다른 지역) */
 const FAR_WIDE_M = 40_000;
 const FAR_SIDO_M = 150_000;
 
@@ -49,7 +49,7 @@ export interface Candidate {
   kakao_map_url: string;
   reason: string;
   manual: boolean;
-  /** 추천 검색 결과가 서버에서 온 값 그대로라는 서명 (polls 함수가 붙인다) */
+  /** 추천 검색 결과가 서버 응답과 같음을 증명하는 서명 (polls 함수가 추가한다) */
   sig?: string;
 }
 
@@ -59,7 +59,7 @@ export interface Center {
   radiusM: number;
   /** 시·도 짧은 이름 ("서울"). 모르면 null */
   sido?: string | null;
-  /** 어느 지역으로 봤는지 (화면 표시용) */
+  /** 해석한 지역 (화면 표시용) */
   label?: string | null;
 }
 
@@ -136,7 +136,7 @@ function sameArea(token: string, region: string): boolean {
 
 const regionParts = (region: string): Address => parseAddress(region.trim().replace(/(?<=\S)역$/, ""));
 
-/** 주소에 지역 이름의 모든 덩어리가 있는지 ("서울 성수동" → "서울 성동구 성수동1가"). 부분 문자열은 보지 않는다 */
+/** 주소에 지역 이름의 모든 덩어리가 있는지 ("서울 성수동" → "서울 성동구 성수동1가"). 부분 문자열은 비교하지 않는다 */
 export function addressHas(address: string | null, region: string): boolean {
   if (address === null) return false;
   const a = parseAddress(address);
@@ -153,8 +153,8 @@ export function addressHas(address: string | null, region: string): boolean {
 }
 
 /**
- * 같은 지역인지. 좌표와 중심이 있으면 반경을 먼저 본다.
- * 시·군·구 이상 넓은 지역은 반경 밖이라도 주소의 지역과 시·도가 같고 너무 멀지 않으면 같은 지역으로 본다
+ * 같은 지역인지. 좌표와 중심이 있으면 반경을 먼저 확인한다.
+ * 시·군·구 이상 넓은 지역은 반경 밖이라도 주소의 지역과 시·도가 같고 너무 멀지 않으면 같은 지역으로 판정한다
  */
 function inRegion(r: SavedRow, region: string, center: Center | null): boolean {
   if (center === null) return addressHas(r.address, region);
@@ -167,7 +167,7 @@ function inRegion(r: SavedRow, region: string, center: Center | null): boolean {
   return sameSido && addressHas(r.address, region);
 }
 
-/** 중심도 시·도도 모르면("중구") 여러 도시의 장소가 섞인다 → 가장 많이 저장한 시·도만 남긴다 (같으면 가장 최근에 저장한 시·도, 그것도 같으면 이름순) */
+/** 중심도 시·도도 모르면("중구") 여러 도시의 장소가 섞이므로 가장 많이 저장한 시·도만 남긴다 (같으면 가장 최근에 저장한 시·도, 그것도 같으면 이름순) */
 function oneSido(rows: SavedRow[], region: string, center: Center | null): SavedRow[] {
   if (center !== null || regionParts(region).sido !== null) return rows;
   const count = new Map<string | null, number>();
@@ -182,7 +182,6 @@ const DAY_MS = 86_400_000;
 const KST = 9 * 3600_000;
 const dayNo = (t: number) => Math.floor((t + KST) / DAY_MS);
 
-/** 고른 이유 한 줄 (템플릿) */
 export function savedReason(r: Pick<SavedRow, "created_at" | "ends_on">, now: Date): string {
   const days = Math.max(0, dayNo(now.getTime()) - dayNo(Date.parse(r.created_at)));
   const when = days === 0 ? "오늘" : days < 7 ? `${days}일 전에` : days < 30 ? `${Math.floor(days / 7)}주 전에` : days < 365 ? `${Math.floor(days / 30)}달 전에` : "1년도 더 전에";
@@ -192,7 +191,7 @@ export function savedReason(r: Pick<SavedRow, "created_at" | "ends_on">, now: Da
   return `${when} 저장하고 아직 안 간 곳`;
 }
 
-/** 약속 날짜(없으면 오늘)에 이미 끝난 곳을 빼고, 마감이 가까운 순 → 오래 잊은 순. 같은 이름은 한 번만 */
+/** 약속 날짜(없으면 오늘)에 이미 끝난 곳을 빼고 마감이 가까운 순, 저장한 지 오래된 순으로 고른다. 같은 이름은 한 번만 */
 export function pickSaved(rows: readonly SavedRow[], c: Conditions & { region: string }, center: Center | null, now: Date): SavedRow[] {
   const day = c.date ?? new Date(now.getTime() + KST).toISOString().slice(0, 10);
   const seen = new Set<string>();
@@ -252,7 +251,7 @@ export function pickCenter(region: string, keywordDocs: readonly unknown[], addr
   };
   const named = areas.find(isSido) ?? areas.find((d) => {
     const t = tail(d);
-    // "강남"은 구 이름이기도 하지만 대개 역 주변을 뜻한다 → 구는 접미사까지 적었을 때만
+    // "강남"은 구 이름이기도 하지만 대개 역 주변을 뜻하므로 구는 접미사까지 적었을 때만 판정한다
     return t === last ? /[시군구]$/.test(t) : t === `${last}시` || t === `${last}군`;
   });
   if (named) return at(named, isSido(named) ? RADIUS_SIDO_M : RADIUS_WIDE_M, str(named.address_name));
@@ -271,7 +270,7 @@ export function pickCenter(region: string, keywordDocs: readonly unknown[], addr
   return exact ? at(exact, RADIUS_NEAR_M, near(exact, String(exact.place_name))) : null;
 }
 
-/** 어느 지역으로 봤는지 한 줄. 중심을 못 찾았으면 고른 저장 장소의 시·도 + 지역 이름 */
+/** 해석한 지역 한 줄. 중심을 찾지 못했으면 고른 저장 장소의 시·도 + 지역 이름 */
 export function areaLabel(region: string, center: Center | null, saved: readonly SavedRow[]): string | null {
   if (center?.label) return center.label;
   if (saved.length === 0) return null;
@@ -284,8 +283,8 @@ const TITLE_REGION_FALLBACK = "우리 동네";
 const titleSafe = (s: string | null | undefined): s is string => s != null && cleanRegion(s) === s && !/\d{3}/.test(s);
 
 /**
- * 투표 제목의 지역. 회원이 적은 글자를 그대로 쓰지 않는다: 카카오가 같은 이름의 지역·역·장소를 찾았을 때(center)만 쓰고,
- * 아니면 저장 장소 주소의 시·도 이름, 그것도 없으면 정해진 말을 쓴다 (주소는 회원이 고칠 수 있어 시·도만 믿는다)
+ * 투표 제목의 지역. 회원이 적은 글자는 카카오가 같은 이름의 지역·역·장소를 찾았을 때(center)만 사용하고
+ * 찾지 못했으면 저장 장소 주소의 시·도 이름, 시·도도 없으면 정해진 말을 사용한다 (주소는 회원이 고칠 수 있어 시·도만 사용한다)
  */
 export function titleRegion(region: string, center: Center | null, saved: readonly SavedRow[]): string {
   const known = center === null ? [] : [region, center.label, center.sido];
@@ -320,7 +319,7 @@ export function suggestUrls(c: Conditions, center: Center): string[] {
   });
 }
 
-/** 투표로 공개할 수 있는 글자만 남긴다 (create_poll 제약과 같은 길이·글자). 이름이 남지 않으면 뺀다 */
+/** 투표로 공개할 수 있는 글자만 남긴다 (create_poll 제약과 같은 길이·글자). 이름이 남지 않으면 null */
 export function safeResult(r: SearchResult | null): SearchResult | null {
   if (r === null) return null;
   const pick = (v: string | null, max: number) => {

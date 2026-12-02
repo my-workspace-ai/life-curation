@@ -1,4 +1,4 @@
-// 독립 재검증 지적(날짜·제목 지역·준비 상태·동점 지역)을 재현하는 테스트
+// 날짜·제목 지역·준비 상태·동점 지역의 경계 조건 테스트
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { handlePolls } from "../../polls/handler.ts";
@@ -139,7 +139,7 @@ test("제목 지역은 서버가 서명한 값만 쓴다 (저장 장소만 넣�
   const body = (region: unknown, options: unknown, conditions: unknown = {}) => ({ action: "create", region, conditions, options, requestId: RID });
   assert.equal((await s.call(body(rec.region, opt))).status, 200);
   assert.equal(sent!.p_region, "성수");
-  // 조건에 적은 지역 글자는 쓰지 않는다
+  // 조건에 적은 지역 글자는 사용하지 않는다
   assert.equal((await s.call(body(rec.region, saved, { region: "김철수 바람났대" }))).status, 200);
   assert.equal(sent!.p_region, "성수");
   sent = null;
@@ -161,7 +161,7 @@ test("임의 문장을 지역으로 넣어 추천받아도 제목에는 확인�
     return (await (await s.call({ action: "recommend", conditions: { region } })).json()).region?.label;
   };
   assert.equal(await label("김철수 바람났대", kakao([])), "우리 동네");
-  // 저장 장소 주소는 회원이 고칠 수 있어 그 글자를 제목으로 쓰지 않는다
+  // 저장 장소 주소는 회원이 고칠 수 있어 그 글자를 제목에 넣지 않는다
   assert.equal(await label("바람났대", kakao([]), [row({ address: "서울 성동구 바람났대", origin: "user" })]), "서울");
   assert.equal(await label("바람났대", kakao([]), [row({ address: "바람났대", origin: "user" })]), "우리 동네");
   // 동 이름 뒤 숫자로 전화번호를 넣지 못한다
@@ -185,7 +185,7 @@ test("status는 DB 준비까지 확인하고 결과를 잠시 기억한다", asy
   assert.deepEqual(await (await s.call({ action: "status" }, null)).json(), { ok: true, ready: false });
   await s.call({ action: "status" }, null);
   assert.equal(s.f.calls.filter((c) => c.url.includes("polls_ready")).length, 1, "짧게 기억한다");
-  // Claude·카카오를 부르기 전에 막는다
+  // Claude·카카오를 호출하기 전에 막는다
   for (const action of ["parse", "recommend", "create"]) {
     assert.equal((await (await s.call({ action, text: "성수", conditions: { region: "성수" } })).json()).error.code, "CONFIG_MISSING", action);
   }

@@ -3,6 +3,6 @@
   "name": "life-curation-poll",
   "compatibility_date": "2026-12-01",
   "assets": { "directory": "./public", "not_found_handling": "single-page-application" },
-  // 요청 로그에 링크 토큰이 남지 않게 끈다
+  // 요청 로그에 링크 토큰이 남지 않도록 비활성화한다
   "observability": { "enabled": false }
 }

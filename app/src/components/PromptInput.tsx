@@ -4,7 +4,7 @@ import { PROMPT_MAX } from '@/lib/polls';
 import { fontSize, lineHeight, radius, size, spacing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
-/** 추천 문장 입력칸 + 처리 고지. 음성은 iPhone 키보드의 받아쓰기를 쓴다 (앱이 마이크 권한을 요청하지 않는다) */
+/** 추천 문장 입력칸 + 처리 고지. 음성은 앱이 마이크 권한을 요청하지 않도록 iPhone 키보드의 받아쓰기로 입력받는다 */
 export function PromptInput({ value, onChange, onSubmit }: { value: string; onChange: (t: string) => void; onSubmit: () => void }) {
   const { scheme, colors } = useTheme();
   const styles = useThemedStyles(makeStyles);

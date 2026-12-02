@@ -15,5 +15,5 @@ verify_jwt = false
 verify_jwt = false
 
 [functions.polls]
-# 문장 추천과 투표. 회원 액션은 places와 같은 방식으로 사용자 토큰을 확인하고, 웹 투표 페이지의 공개 액션(view·vote·report)은 토큰 없이 받는다.
+# 문장 추천과 투표. 회원 액션은 places와 같은 방식으로 사용자 토큰을 확인하고 웹 투표 페이지의 공개 액션(view·vote·report)은 토큰 없이 받는다.
 verify_jwt = false
