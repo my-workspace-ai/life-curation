@@ -50,7 +50,7 @@ export default function Home() {
           <Text style={styles.subtitle}>쇼츠, 릴스, 틱톡 링크를 넣으면 캡션에서 장소를 찾아 카드로 보여 드려요.</Text>
         </View>
 
-        {authAvailable ? <PromptCard signedIn={!!session} /> : null}
+        {authAvailable ? <PromptCard userId={session?.user.id ?? null} /> : null}
 
         <Card style={styles.inputCard}>
           <Text style={styles.cardTitle} accessibilityRole="header">

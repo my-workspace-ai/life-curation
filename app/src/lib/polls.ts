@@ -358,6 +358,9 @@ export function createReadyCache(status: () => Promise<Ok<{ ready: boolean }> | 
   };
 }
 
+/** 앱 실행 중 마지막으로 확인한 준비 상태. 홈에 돌아올 때 카드가 깜빡이지 않게 한다 */
+export const pollsReady = createReadyCache(() => pollsClient.status());
+
 /** 다시 보내도 투표를 하나만 만들게 하는 요청 id. 추측을 막는 값이 아니므로 Math.random 으로 만든다 */
 export function newRequestId(): string {
   return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (ch) => {
@@ -372,6 +375,7 @@ const HANDOFF_TTL_MS = 5 * 60_000;
 let handoff: { text: string; at: number } | null = null;
 
 export function putHandoffPrompt(text: string, now: number = Date.now()): void {
+  handoffPlaces = null;
   handoff = { text: text.trim().slice(0, PROMPT_MAX), at: now };
 }
 
@@ -380,6 +384,80 @@ export function takeHandoffPrompt(now: number = Date.now()): string | null {
   const h = handoff;
   handoff = null;
   return h && h.text !== '' && now - h.at < HANDOFF_TTL_MS ? h.text : null;
+}
+
+// ---- 둘 다 찜한 곳 → 추천 화면 ----
+/** 주소 파라미터로 장소를 채우지 못하도록 앱 안에서만 id를 넘긴다. 내용은 추천 화면이 본인 장소에서 다시 읽는다 */
+let handoffPlaces: { ids: string[]; at: number } | null = null;
+
+export function putHandoffPlaces(ids: readonly string[], now: number = Date.now()): void {
+  handoff = null;
+  handoffPlaces = { ids: ids.slice(0, OPTIONS_MAX), at: now };
+}
+
+/** 방금 넘긴 장소 id. 한 번 읽으면 비운다 */
+export function takeHandoffPlaces(now: number = Date.now()): string[] {
+  const h = handoffPlaces;
+  handoffPlaces = null;
+  return h && now - h.at < HANDOFF_TTL_MS ? h.ids : [];
+}
+
+export const PINNED_COLUMNS = 'id,place_name,address,category,lat,lng,naver_map_url,kakao_map_url,origin';
+
+/** 본인 장소 행 → 후보. 넘긴 순서를 지키고 지운 장소는 뺀다 */
+export function pinnedCandidates(rows: unknown, ids: readonly string[]): Candidate[] {
+  const found = new Map<string, Candidate>();
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!isObject(row)) continue;
+    const q = encodeURIComponent(str(row.place_name) ?? '');
+    const c = toCandidate({
+      ...row, source: 'saved', place_id: row.id, manual: row.origin !== 'ai', reason: '같이 가려고 고른 곳이에요',
+      naver_map_url: row.naver_map_url ?? `https://map.naver.com/p/search/${q}`, kakao_map_url: row.kakao_map_url ?? `https://map.kakao.com/link/search/${q}`,
+    });
+    if (c?.place_id) found.set(c.place_id, c);
+  }
+  const seen = new Set<string>();
+  return ids.map((id) => found.get(id)).filter((c): c is Candidate => c !== undefined && !seen.has(samePlaceKey(c)) && Boolean(seen.add(samePlaceKey(c))));
+}
+
+/** 서버(create_poll)가 같은 후보로 거절하는 기준 */
+const samePlaceKey = (c: Candidate): string => `${c.place_name.replace(/\s+/g, '').toLowerCase()}|${c.address ?? ''}`;
+
+/** 넘겨받은 장소를 추천 결과 앞에 넣는다. 다섯 곳을 넘으면 예비로 보낸다 */
+export function withPinned(pinned: readonly Candidate[], p: Picks): Picks {
+  const ids = new Set(pinned.map((c) => c.place_id));
+  const keys = new Set(pinned.map(samePlaceKey));
+  const rest = (list: readonly Candidate[]) => list.filter((c) => !(c.place_id !== null && ids.has(c.place_id)) && !keys.has(samePlaceKey(c)));
+  const all = [...pinned, ...rest(p.picked)];
+  return { picked: all.slice(0, OPTIONS_MAX), spares: [...all.slice(OPTIONS_MAX), ...rest(p.spares)] };
+}
+
+// ---- 고르던 후보 ----
+/** 뒤로 밀어 화면을 떠나도 고르던 후보를 잃지 않게 앱이 켜져 있는 동안만 기억한다. 연결을 끊은 뒤 보이지 않도록 둘 다 찜한 곳이라는 표시는 넣지 않는다 */
+export interface PollDraft {
+  text: string;
+  conditions: Conditions;
+  picks: Picks;
+  area: string | null;
+  region: SignedRegion;
+  kakao: KakaoState;
+  /** 같은 후보를 다시 보내도 투표가 하나만 생기게 하는 요청 id. 보낸 적이 없으면 null */
+  requestId: string | null;
+}
+export const DRAFT_TTL_MS = 30 * 60_000;
+let draft: { userId: string; value: PollDraft; at: number } | null = null;
+
+export function keepPollDraft(userId: string, value: PollDraft, now: number = Date.now()): void {
+  draft = { userId, value, at: now };
+}
+
+export function clearPollDraft(): void {
+  draft = null;
+}
+
+/** 이 회원이 고르던 후보. 오래됐거나 다른 회원의 것이면 null */
+export function readPollDraft(userId: string | null, now: number = Date.now()): PollDraft | null {
+  return draft && draft.userId === userId && now - draft.at < DRAFT_TTL_MS ? draft.value : null;
 }
 
 // ---- 조건 칩 ----

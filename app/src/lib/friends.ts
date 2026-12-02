@@ -3,6 +3,8 @@
  * 설계·위협 모델 docs/product/friends-overlap.md, 명세 docs/api-contract.md "친구".
  * 친구에게서 오는 값은 이름뿐이다. 겹친 곳은 서버가 내 장소 행으로 돌려준다.
  */
+import { OPTIONS_MAX, regionChoices } from './polls.ts';
+
 export interface FriendState {
   /** 친구 이름을 아직 정하지 않았으면 null */
   profile: { nickname: string; paused: boolean; hiddenUntil: string | null } | null;
@@ -282,7 +284,14 @@ export function mondayLabel(iso: string | null): string | null {
   return `${d.getUTCMonth() + 1}월 ${d.getUTCDate()}일 ${WEEKDAYS[d.getUTCDay()]}요일`;
 }
 
-/** 겹친 곳에서 약속으로: 친구에게 보내는 글. 친구의 정보는 들어가지 않는다 */
+/** 투표 후보로 넘길 곳: 누른 곳 먼저, 이어서 같은 지역의 아직 가 보지 않은 겹친 곳 */
+export function planPlaceIds(places: readonly OverlapPlace[], chosen: OverlapPlace): string[] {
+  const region = regionChoices([chosen.address], 1)[0];
+  const near = region ? places.filter((p) => p.placeId !== chosen.placeId && !p.visited && regionChoices([p.address], 1)[0] === region) : [];
+  return [chosen, ...near].slice(0, OPTIONS_MAX).map((p) => p.placeId);
+}
+
+/** 투표를 사용할 수 없을 때 겹친 곳에서 약속으로: 친구에게 보내는 글. 친구의 정보는 들어가지 않는다 */
 export function planMessage(place: Pick<OverlapPlace, 'placeName' | 'kakaoMapUrl' | 'naverMapUrl'>): string {
   const link = place.kakaoMapUrl ?? place.naverMapUrl;
   return `${place.placeName}, 시들기 전에 같이 가요.${link ? `\n${link}` : ''}`;

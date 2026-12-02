@@ -5,9 +5,10 @@ import { ActivityIndicator, Alert, Linking, Share, Switch } from 'react-native';
 import { Button } from '@/components/Button';
 import { FriendScreen, FriendSection, LinkRow, Muted, Name, TextLink } from '@/components/friends/FriendUi';
 import { Message } from '@/components/Message';
-import { describeFriendError, mutualLabel, nextRevealLabel, planMessage, refreshOrClear, type FriendError, type FriendOverlaps, type OverlapPlace } from '@/lib/friends';
+import { describeFriendError, mutualLabel, nextRevealLabel, planMessage, planPlaceIds, refreshOrClear, type FriendError, type FriendOverlaps, type OverlapPlace } from '@/lib/friends';
 import { friendsApi, type FriendResult } from '@/lib/friendsApi';
 import { alertFailure, haptic } from '@/lib/haptics';
+import { pollsReady, putHandoffPlaces } from '@/lib/polls';
 import { useForegroundFocus } from '@/lib/useForegroundFocus';
 import { useTheme } from '@/theme/useTheme';
 
@@ -32,6 +33,7 @@ function Overlaps({ pairId }: { pairId: string }) {
   const running = useRef(false);
 
   const load = useCallback(async () => {
+    void pollsReady.check();
     const mine = ++turn.current;
     const r = await refreshOrClear(friendsApi.overlaps(pairId), () => {
       if (mine !== turn.current) return;
@@ -112,9 +114,15 @@ function Overlaps({ pairId }: { pairId: string }) {
             <Name>{p.placeName}</Name>
             {p.address ? <Muted>{p.address}</Muted> : null}
             <Button
-              label="같이 가자고 보내기"
-              accessibilityLabel={`${p.placeName} 같이 가자고 보내기`}
+              label="같이 가자고 하기"
+              accessibilityLabel={`${p.placeName} 같이 가자고 하기`}
+              accessibilityHint="이 장소를 후보로 넣은 투표를 만들어요. 준비 중이면 장소를 글로 보내요"
               onPress={() => {
+                if (pollsReady.last()) {
+                  putHandoffPlaces(planPlaceIds(data.places, p));
+                  router.push('/poll/new');
+                  return;
+                }
                 Share.share({ message: planMessage(p) }).catch(() => undefined);
               }}
             />
@@ -133,7 +141,7 @@ function Overlaps({ pairId }: { pairId: string }) {
         <Switch
           value={data.alertOn}
           onValueChange={(v) => void act(() => friendsApi.setAlert(pairId, v), () => void load(), 'selection')}
-          trackColor={{ true: colors.accent }}
+          trackColor={{ true: colors.accent, false: colors.surfaceMuted }}
           accessibilityLabel={`${data.nickname}님과 겹치면 알리기`}
         />
       </FriendSection>

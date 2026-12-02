@@ -13,8 +13,9 @@ import { PromptInput } from '@/components/PromptInput';
 import { authDeps, useSession } from '@/lib/auth';
 import { haptic } from '@/lib/haptics';
 import {
-  addPick, areaNotice, dateChoices, describePollsFailure, EMPTY_CONDITIONS, KEYWORD_MAX, manualNames, mergeConditions, newRequestId, OPTIONS_MAX, OPTIONS_MIN, parseNotice, POLL_KIND_LABEL, POLL_KINDS,
-  pollsClient, REGION_MAX, regionChoices, removePick, swapPick, takeHandoffPrompt, withPollsAuth, type Conditions, type KakaoState, type Picks, type PollKind, type SignedRegion,
+  addPick, areaNotice, clearPollDraft, dateChoices, describePollsFailure, EMPTY_CONDITIONS, keepPollDraft, KEYWORD_MAX, manualNames, mergeConditions, newRequestId, OPTIONS_MAX, OPTIONS_MIN, parseNotice, PINNED_COLUMNS, pinnedCandidates, POLL_KIND_LABEL, POLL_KINDS,
+  pollsClient, readPollDraft, REGION_MAX, regionChoices, removePick, swapPick, takeHandoffPlaces, takeHandoffPrompt, withPinned, withPollsAuth, type Candidate, type Conditions, type KakaoState, type Picks, type PollKind,
+  type SignedRegion,
 } from '@/lib/polls';
 import { sharePoll } from '@/lib/pollShare';
 import { supabase } from '@/lib/supabase';
@@ -48,29 +49,40 @@ export default function NewPollScreen() {
       </View>
     );
   }
-  return <NewPoll />;
+  return <NewPoll key={session.user.id} userId={session.user.id} />;
 }
 
-function NewPoll() {
-  // 홈에서 넘긴 문장만 자동으로 실행한다 (외부 링크로 열면 빈 입력칸)
-  const [initial] = useState(() => takeHandoffPrompt() ?? '');
+function NewPoll({ userId }: { userId: string }) {
+  // 홈에서 넘긴 문장과 둘 다 찜한 곳에서 넘긴 장소만 자동으로 실행한다 (외부 링크로 열면 빈 입력칸이나 고르던 후보)
+  const [start] = useState(() => {
+    const text = takeHandoffPrompt() ?? '';
+    const places = takeHandoffPlaces();
+    const kept = places.length === 0 ? readPollDraft(userId) : null;
+    // 같은 문장을 다시 눌렀으면 Claude를 호출하지 않고 고르던 후보를 다시 보여 준다
+    return { text, places, draft: kept && (text === '' || text === kept.text) ? kept : null };
+  });
+  const { draft } = start;
   const { scheme, colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const [text, setText] = useState(initial);
-  const [cond, setCond] = useState<Conditions>(EMPTY_CONDITIONS);
+  const [text, setText] = useState(draft?.text ?? start.text);
+  const [cond, setCond] = useState<Conditions>(draft?.conditions ?? EMPTY_CONDITIONS);
   const [regions, setRegions] = useState<string[]>([]);
   const [hint, setHint] = useState<string | null>(null);
   const [busy, setBusy] = useState<'parse' | 'recommend' | 'send' | null>(null);
   const [error, setError] = useState<Notice | null>(null);
-  const [picks, setPicks] = useState<Picks | null>(null);
-  const [area, setArea] = useState<string | null>(null);
+  const [picks, setPicks] = useState<Picks | null>(draft?.picks ?? null);
+  const [area, setArea] = useState<string | null>(draft?.area ?? null);
   /** 후보와 함께 받은 제목 지역. create 에 그대로 보낸다 */
-  const [region, setRegion] = useState<SignedRegion | null>(null);
-  const [kakao, setKakao] = useState<KakaoState>('ok');
+  const [region, setRegion] = useState<SignedRegion | null>(draft?.region ?? null);
+  const [kakao, setKakao] = useState<KakaoState>(draft?.kakao ?? 'ok');
+  /** 둘 다 찜한 곳에서 넘긴 장소. 조건을 바꿔 다시 추천받아도 빼기 전까지 후보에 넣는다 */
+  const [pinned, setPinned] = useState<Candidate[]>([]);
+  const pinnedRef = useRef(pinned);
+  pinnedRef.current = pinned;
   const scroll = useRef<ScrollViewInstance>(null);
   const reduced = useReducedMotion();
   /** 키보드가 닫힌 뒤 화면 아래에 생긴 후보를 놓치지 않도록 새 후보를 그린 뒤 그 위치로 스크롤할지 여부 */
-  const revealPicks = useRef(false);
+  const revealPicks = useRef(draft !== null);
   /** 늦게 도착한 응답이 새 조건의 결과를 덮어쓰지 않게 하는 요청 번호 */
   const turn = useRef(0);
   // 투표는 한 번에 하나만 만든다. 보내는 동안 화면을 떠났으면 공유 창을 열지 않는다
@@ -110,18 +122,21 @@ function NewPoll() {
     setKakao(r.kakao);
     setArea(r.area);
     setRegion(r.region);
-    if (r.candidates.length === 0) {
+    const next = withPinned(pinnedRef.current, { picked: r.candidates, spares: r.spares });
+    if (next.picked.length === 0) {
       setError({ title: '조건에 맞는 곳을 찾지 못했어요', message: '동네 이름을 역이나 동으로 바꾸거나 종류를 넓혀 보세요.', at });
       return;
     }
     revealPicks.current = true;
-    setPicks({ picked: r.candidates, spares: r.spares });
+    setPicks(next);
   }, []);
 
   const parse = useCallback(async (raw: string) => {
     const t = raw.trim();
     if (t === '' || sending.current) return;
     const mine = ++turn.current;
+    // 결과와 실패 안내, 버튼이 키보드 뒤로 가지 않게 한다
+    Keyboard.dismiss();
     setBusy('parse');
     setError(null);
     setPicks(null);
@@ -147,12 +162,53 @@ function NewPoll() {
     return () => cancelAnimationFrame(frame);
   }, [error, reduced]);
 
+  /** 장소 내용은 본인 장소에서 다시 읽는다. 읽지 못하면 null */
+  const loadPinned = useCallback(async (ids: readonly string[]): Promise<Candidate[] | null> => {
+    const r = await supabase?.from('places').select(PINNED_COLUMNS).eq('user_id', userId).in('id', [...ids]);
+    if (!r || r.error) return null;
+    const list = pinnedCandidates(r.data, ids);
+    pinnedRef.current = list;
+    setPinned(list);
+    return list;
+  }, [userId]);
+
+  /** 둘 다 찜한 곳에서 왔을 때: 그 장소의 지역으로 나머지 후보를 추천받는다 */
+  const openPinned = useCallback(async (ids: readonly string[]) => {
+    const mine = ++turn.current;
+    setBusy('parse');
+    const list = await loadPinned(ids);
+    if (mine !== turn.current) return;
+    setBusy(null);
+    if (!list || list.length === 0) {
+      setError({ title: '둘 다 찜한 곳을 불러오지 못했어요', message: '뒤로 가서 다시 눌러 주세요.', at: 'parse' });
+      return;
+    }
+    const c = { ...EMPTY_CONDITIONS, region: regionChoices([list[0].address], 1)[0] ?? null };
+    setHint(`둘 다 찜한 곳 ${list.length}곳을 후보에 넣어요.${c.region === null ? ' 지역을 적고 추천 받기를 눌러 주세요.' : ''}`);
+    setCond(c);
+    if (c.region !== null) void recommend(c, 'parse');
+  }, [loadPinned, recommend]);
+
   const started = useRef(false);
   useEffect(() => {
-    if (started.current || initial === '') return;
+    if (started.current || draft) return;
     started.current = true;
-    void parse(initial);
-  }, [initial, parse]);
+    if (start.places.length > 0) void openPinned(start.places);
+    else if (start.text !== '') void parse(start.text);
+  }, [start, draft, parse, openPinned]);
+
+  // 화면을 떠날 때 고르던 후보를 기억한다. 보낸 뒤에는 지운다
+  const sent = useRef(false);
+  const request = useRef<{ picks: Picks; id: string } | null>(draft?.requestId ? { picks: draft.picks, id: draft.requestId } : null);
+  const latest = useRef<Parameters<typeof keepPollDraft>[1] | null>(null);
+  latest.current = picks && region ? { text, conditions: cond, picks, area, region, kakao, requestId: request.current?.picks === picks ? request.current.id : null } : null;
+  useEffect(
+    () => () => {
+      if (latest.current && !sent.current) keepPollDraft(userId, latest.current);
+      else clearPollDraft();
+    },
+    [userId],
+  );
 
   const change = (patch: Partial<Conditions>) => {
     if (sending.current) return;
@@ -168,7 +224,6 @@ function NewPoll() {
   const regionOptions = useMemo(() => regions.map((r) => ({ value: r, label: r, accessibilityLabel: `지역 ${r}` })), [regions]);
 
   // 응답을 받지 못해 다시 보내도 투표가 두 개 생기지 않도록 같은 후보에는 같은 요청 id를 사용한다
-  const request = useRef<{ picks: Picks; id: string } | null>(null);
   const send = async (confirmedPlaceIds: string[]) => {
     if (!picks || !region || sending.current) return;
     sending.current = true;
@@ -182,11 +237,16 @@ function NewPoll() {
       setBusy(null);
       haptic('error');
       // 추천받은 뒤 장소를 고쳤으면 바뀐 내용으로 다시 확인을 요청한다
-      if (r.error.code === 'CONFIRM_REQUIRED') await recommend(ready, 'recommend');
+      if (r.error.code === 'CONFIRM_REQUIRED') {
+        if (pinnedRef.current.length > 0) await loadPinned(pinnedRef.current.map((c) => c.place_id).filter((v): v is string => v !== null));
+        await recommend(ready, 'recommend');
+      }
       setError({ ...describePollsFailure(r), at: 'send' });
       return;
     }
     haptic('success');
+    sent.current = true;
+    clearPollDraft();
     if (focused.current) {
       await sharePoll(r.poll);
       router.replace(`/poll/${r.poll.id}`);
@@ -210,6 +270,18 @@ function NewPoll() {
     );
   };
 
+  /** 문장을 고치기 시작하면 앞 문장의 안내를 지워 버튼이 다시 키보드 위로 올라오게 한다 */
+  const changeText = (t: string) => {
+    setText(t);
+    setHint(null);
+    setError((e) => (e?.at === 'parse' ? null : e));
+  };
+  /** 후보에서 뺀 둘 다 찜한 곳은 다시 추천받아도 넣지 않는다 */
+  const drop = (c: Candidate, next: Picks) => {
+    setPinned((list) => list.filter((p) => p.place_id !== c.place_id));
+    setPicks(next);
+  };
+
   const count = picks?.picked.length ?? 0;
   const savedCount = picks?.picked.filter((c) => c.source === 'saved').length ?? 0;
 
@@ -218,7 +290,7 @@ function NewPoll() {
   return (
     <KeyboardFormScroll ref={scroll} style={styles.flex} contentContainerStyle={styles.padded}>
       <Card style={styles.card}>
-        <PromptInput value={text} onChange={setText} onSubmit={() => {
+        <PromptInput value={text} onChange={changeText} onSubmit={() => {
           if (busy === null) void parse(text);
         }} />
         {hint ? (
@@ -287,15 +359,15 @@ function NewPoll() {
             requestAnimationFrame(() => scroll.current?.scrollTo({ y, animated: !reduced }));
           }}
         >
-          <Text style={styles.sectionTitle} accessibilityRole="header">
+          <Text style={styles.sectionTitle} accessibilityRole="header" lineBreakStrategyIOS="hangul-word">
             {savedCount > 0 ? `${count}곳 중 ${savedCount}곳은 저장해 둔 곳이에요` : `새로운 곳 ${count}곳을 찾았어요`}
           </Text>
           {areaNotice(area) ? <Text style={styles.hint}>{areaNotice(area)}</Text> : null}
           {kakao !== 'ok' ? <Text style={styles.hint}>카카오 검색 결과를 모두 가져오지 못해 찾은 곳만 보여 드려요.</Text> : null}
           {picks.picked.map((c, i) => (
-            <PollPlaceCard key={`${c.source}-${c.place_id ?? c.place_name}-${c.address ?? ''}`} place={c} line={c.reason} badge={c.source === 'saved' ? '저장한 곳' : undefined}>
-              <TextLink label="바꾸기" a11y={`${c.place_name} 다른 곳으로 바꾸기`} disabled={busy !== null || picks.spares.length === 0} onPress={() => setPicks(swapPick(picks, i))} />
-              <TextLink label="빼기" a11y={`${c.place_name} 후보에서 빼기`} disabled={busy !== null} onPress={() => setPicks(removePick(picks, i))} />
+            <PollPlaceCard key={`${c.source}-${c.place_id ?? c.place_name}-${c.address ?? ''}`} place={c} line={c.reason} badge={pinned.some((p) => p.place_id === c.place_id) ? '둘 다 찜한 곳' : c.source === 'saved' ? '저장한 곳' : undefined}>
+              <TextLink label="바꾸기" a11y={`${c.place_name} 다른 곳으로 바꾸기`} disabled={busy !== null || picks.spares.length === 0} onPress={() => drop(c, swapPick(picks, i))} />
+              <TextLink label="빼기" a11y={`${c.place_name} 후보에서 빼기`} disabled={busy !== null} onPress={() => drop(c, removePick(picks, i))} />
             </PollPlaceCard>
           ))}
           {count < OPTIONS_MAX && picks.spares.length > 0 ? <Button label="후보 하나 더 넣기" variant="secondary" disabled={busy !== null} onPress={() => setPicks(addPick(picks))} /> : null}

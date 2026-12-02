@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  addPick, areaNotice, courseArgsOf, createReadyCache, newRequestId, putHandoffPrompt, takeHandoffPrompt, createPollsClient, dateChoices, describePollsFailure, EMPTY_CONDITIONS, leaders, manualNames, mergeConditions, optionsPayload, parseNotice,
+  addPick, areaNotice, courseArgsOf, createReadyCache, newRequestId, clearPollDraft, keepPollDraft, pinnedCandidates, putHandoffPlaces, putHandoffPrompt, readPollDraft, takeHandoffPlaces, takeHandoffPrompt, withPinned, createPollsClient, dateChoices, describePollsFailure, EMPTY_CONDITIONS, leaders, manualNames, mergeConditions, optionsPayload, parseNotice,
   pollStatus, regionChoices, removePick, shareMessage, swapPick, toCandidate, toOwnerPoll, withPollsAuth, type Candidate, type PollOption,
 } from '../polls.ts';
 import { palettes } from '../../theme/tokens.ts';
@@ -77,6 +77,40 @@ test('문장은 홈에서 넘긴 것만 한 번 실행한다', () => {
   // 외부 딥링크의 text 파라미터로 Claude를 호출하지 않는다
   const screen = readFileSync(new URL('../../app/poll/new.tsx', import.meta.url), 'utf8');
   assert.ok(!/useLocalSearchParams/.test(screen));
+});
+
+test('둘 다 찜한 곳은 앱 안에서 id만 넘기고 내용은 본인 장소에서 읽는다', () => {
+  putHandoffPrompt('성수', 0);
+  putHandoffPlaces(['1', '2', '3', '4', '5', '6'], 0);
+  assert.equal(takeHandoffPrompt(1), null, '마지막에 넘긴 것만 남는다');
+  assert.deepEqual(takeHandoffPlaces(1), ['1', '2', '3', '4', '5']);
+  assert.deepEqual(takeHandoffPlaces(2), []);
+  putHandoffPlaces(['1'], 0);
+  assert.deepEqual(takeHandoffPlaces(10 * 60_000), []);
+  const row = (id: string, o: object = {}) => ({ id, place_name: `집 ${id}`, address: '서울 성동구', category: null, lat: null, lng: null, ...MAPS, origin: 'ai', ...o });
+  const list = pinnedCandidates([row('b', { origin: 'user' }), row('a', { kakao_map_url: null }), row('c', { place_name: '집a' })], ['a', 'x', 'b', 'c']);
+  assert.deepEqual(list.map((c) => [c.place_id, c.manual, c.source]), [['a', false, 'saved'], ['b', true, 'saved']], '없는 장소와 같은 가게는 뺀다');
+  assert.ok(list[0].kakao_map_url.startsWith('https://map.kakao.com/'));
+  assert.deepEqual(pinnedCandidates(null, ['a']), []);
+});
+
+test('넘겨받은 장소를 앞에 넣고 겹치는 추천은 뺀다', () => {
+  const pins = [cand('a'), cand('b', { address: '서울' })];
+  const p = withPinned(pins, { picked: [cand('a'), cand('c'), cand('d'), cand('e'), cand('f')], spares: [cand('B', { place_id: 'other', address: '서울' }), cand('g')] });
+  assert.deepEqual(p.picked.map((c) => c.place_name), ['a', 'b', 'c', 'd', 'e']);
+  assert.deepEqual(p.spares.map((c) => c.place_name), ['f', 'g']);
+  assert.deepEqual(withPinned([], { picked: [cand('c')], spares: [] }).picked.length, 1);
+});
+
+test('고르던 후보는 같은 회원에게 30분만 남는다', () => {
+  const d = { text: '성수', conditions: EMPTY_CONDITIONS, picks: { picked: [cand('a')], spares: [] }, area: null, region: { label: '성수', sig: 's' }, kakao: 'ok' as const, requestId: 'r' };
+  keepPollDraft('u', d, 0);
+  assert.equal(readPollDraft('u', 1), d);
+  assert.equal(readPollDraft('other', 1), null);
+  assert.equal(readPollDraft(null, 1), null);
+  assert.equal(readPollDraft('u', 30 * 60_000), null);
+  clearPollDraft();
+  assert.equal(readPollDraft('u', 1), null);
 });
 
 test('요청 id는 uuid v4', () => {

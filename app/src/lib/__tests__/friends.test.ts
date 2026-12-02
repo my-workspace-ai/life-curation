@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 import {
   checkNickname, classifyFriendError, describeFriendError, formatInviteCode, inviteMessage, mutualLabel, nextRevealLabel, parseCandidates, parseConfirm,
-  parseFriendState, parseInvite, parseInviteCode, parseOverlaps, planMessage, refreshOrClear, withTimeout,
+  parseFriendState, parseInvite, parseInviteCode, parseOverlaps, planMessage, planPlaceIds, refreshOrClear, withTimeout,
 } from '../friends.ts';
 
 const CODE = '0A1B2C3D4E5F6G7H';
@@ -125,4 +125,12 @@ test('다시 불러오기: 늦어지면 앞서 본 값을 지우고, 제때 오�
   assert.equal(await refreshOrClear(Promise.resolve(2), () => (cleared += 1), 5), 2);
   await new Promise((r) => setTimeout(r, 15));
   assert.equal(cleared, 1);
+});
+
+test('같이 가자고 하기: 누른 곳 먼저, 같은 지역의 안 가 본 겹친 곳을 다섯 곳까지', () => {
+  const place = (placeId: string, address: string | null, visited = false) => ({ placeId, postId: null, placeName: placeId, address, category: null, naverMapUrl: null, kakaoMapUrl: null, visited });
+  const all = [place('a', '서울 성동구 1'), place('b', '부산 해운대구 1'), place('c', '서울 성동구 2', true), ...['d', 'e', 'f', 'g', 'h'].map((x) => place(x, '서울 성동구 3'))];
+  assert.deepEqual(planPlaceIds(all, all[2]), ['c', 'a', 'd', 'e', 'f']);
+  assert.deepEqual(planPlaceIds(all, all[1]), ['b']);
+  assert.deepEqual(planPlaceIds([...all, place('z', null)], place('y', null)), ['y']);
 });
