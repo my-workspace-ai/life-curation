@@ -64,7 +64,7 @@ createServer(async (req, res) => {
     }
     if (path === '/dev-token') return await send(json({ access_token: USER, user }));
     if (path === '/config.js') return await send(new Response("window.POLL_API = '/functions/v1/polls';", { headers: { 'content-type': 'text/javascript' } }));
-    const file = extname(path) && /^\/[a-z]+\.(js|css)$/.test(path) ? path : '/index.html';
+    const file = extname(path) && /^\/[a-z]+\.(js|css)$/.test(path) ? path : path === '/privacy' ? '/privacy.html' : '/index.html';
     const data = await readFile(join(new URL('../../web/poll/public', import.meta.url).pathname, file));
     return await send(new Response(data, { headers: { 'content-type': TYPES[extname(file)], 'content-security-policy': csp, 'referrer-policy': 'no-referrer' } }));
   } catch (e) {

@@ -2,26 +2,27 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  addPick, courseArgsOf, createPollsClient, dateChoices, describePollsFailure, EMPTY_CONDITIONS, leaders, manualNames, mergeConditions, optionsPayload, parseNotice,
+  addPick, areaNotice, courseArgsOf, newRequestId, putHandoffPrompt, takeHandoffPrompt, createPollsClient, dateChoices, describePollsFailure, EMPTY_CONDITIONS, leaders, manualNames, mergeConditions, optionsPayload, parseNotice,
   pollStatus, regionChoices, removePick, shareMessage, swapPick, toCandidate, toOwnerPoll, withPollsAuth, type Candidate, type PollOption,
 } from '../polls.ts';
 import { palettes } from '../../theme/tokens.ts';
 
 const MAPS = { naver_map_url: 'https://map.naver.com/p/search/a', kakao_map_url: 'https://map.kakao.com/link/search/a' };
-const cand = (n: string, o: Partial<Candidate> = {}): Candidate => ({ source: 'saved', place_id: `id-${n}`, place_name: n, address: null, category: null, lat: null, lng: null, ...MAPS, reason: '', manual: false, ...o });
+const cand = (n: string, o: Partial<Candidate> = {}): Candidate => ({ source: 'saved', place_id: `id-${n}`, place_name: n, address: null, category: null, lat: null, lng: null, ...MAPS, reason: '', manual: false, sig: null, ...o });
 const opt = (position: number, votes: number, o: Partial<PollOption> = {}): PollOption => ({ position, votes, place_id: null, place_name: `집${position}`, address: null, category: null, lat: 37, lng: 127, ...MAPS, ...o });
 
 test('후보 응답: 지도 주소가 다르거나 보낼 수 없는 후보는 버린다', () => {
   assert.equal(toCandidate({ ...cand('a'), naver_map_url: 'https://evil.example' }), null);
   assert.equal(toCandidate({ ...cand('a'), place_id: null }), null);
   assert.equal(toCandidate({ ...cand('a'), source: 'suggested' }), null);
-  assert.equal(toCandidate({ ...cand('a'), source: 'suggested', lat: 1, lng: 2 })?.place_id, null);
+  assert.equal(toCandidate({ ...cand('a'), source: 'suggested', lat: 1, lng: 2, sig: '1.a' })?.place_id, null);
+  assert.equal(toCandidate({ ...cand('a'), source: 'suggested', lat: 1, lng: 2 }), null, '서명 없는 검색 결과는 보낼 수 없다');
   assert.equal(toCandidate(cand('a', { manual: true }))?.manual, true);
 });
 
 test('투표 만들기는 저장 장소의 id만 보낸다', () => {
-  assert.deepEqual(optionsPayload([cand('a'), cand('b', { place_id: null, lat: 1, lng: 2 })]), [
-    { place_id: 'id-a' }, { place_name: 'b', address: null, category: null, lat: 1, lng: 2 },
+  assert.deepEqual(optionsPayload([cand('a'), cand('b', { place_id: null, lat: 1, lng: 2, sig: '1.a' })]), [
+    { place_id: 'id-a' }, { place_name: 'b', address: null, category: null, lat: 1, lng: 2, sig: '1.a' },
   ]);
   assert.deepEqual(manualNames([cand('a'), cand('집', { manual: true })]), ['집']);
 });
@@ -49,6 +50,52 @@ test('조건 칩', () => {
   assert.match(parseNotice(true, null, EMPTY_CONDITIONS) ?? '', /동네/);
   assert.match(parseNotice(false, 'limit', EMPTY_CONDITIONS) ?? '', /직접/);
   assert.match(parseNotice(false, 'unclear', EMPTY_CONDITIONS) ?? '', /직접/);
+});
+
+test('지역 칩: 여러 도시에 있는 이름은 시·도를 붙인다', () => {
+  assert.deepEqual(regionChoices(['부산 중구 남포동', '대전광역시 동구 1', '경기도 광주시 1', '서울 성동구 1']), ['경기 광주시', '대전 동구', '부산 중구', '성동구'].sort((a, b) => a.localeCompare(b, 'ko')));
+});
+
+test('읽지 못한 날짜와 반영하지 않는 말, 어느 지역인지 알린다', () => {
+  const c = { ...EMPTY_CONDITIONS, region: '성수' };
+  assert.match(parseNotice(true, null, c, { dateMissed: true, ignored: [] }) ?? '', /날짜/);
+  assert.match(parseNotice(true, null, c, { dateMissed: false, ignored: ['조용한', '4명'] }) ?? '', /조용한, 4명/);
+  assert.match(parseNotice(true, null, EMPTY_CONDITIONS, { dateMissed: true, ignored: ['4명'] }) ?? '', /동네.*날짜.*4명/);
+  assert.equal(parseNotice(true, null, c, { dateMissed: false, ignored: [] }), null);
+  assert.match(areaNotice('서울 중구') ?? '', /서울 중구/);
+  assert.equal(areaNotice(null), null);
+});
+
+test('문장은 홈에서 넘긴 것만 한 번 실행한다', () => {
+  assert.equal(takeHandoffPrompt(0), null);
+  putHandoffPrompt(' 성수 맛집 ', 1000);
+  assert.equal(takeHandoffPrompt(2000), '성수 맛집');
+  assert.equal(takeHandoffPrompt(2000), null);
+  putHandoffPrompt('성수', 0);
+  assert.equal(takeHandoffPrompt(10 * 60_000), null, '오래된 문장은 실행하지 않는다');
+  // 외부 딥링크의 text 파라미터로 Claude를 부르지 않는다
+  const screen = readFileSync(new URL('../../app/poll/new.tsx', import.meta.url), 'utf8');
+  assert.ok(!/useLocalSearchParams/.test(screen));
+});
+
+test('요청 id는 uuid v4', () => {
+  assert.match(newRequestId(), /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.notEqual(newRequestId(), newRequestId());
+});
+
+test('준비 상태는 로그인 없이 확인하고 요청 id를 함께 보낸다', async () => {
+  const sent: Array<{ body: Record<string, unknown>; headers: Record<string, string> }> = [];
+  const c = createPollsClient({ supabaseUrl: 'https://x.supabase.co', anonKey: 'k', fetch: async (_u, init) => {
+    sent.push({ body: JSON.parse(String(init.body)), headers: init.headers as Record<string, string> });
+    return json({ ok: true, ready: true });
+  } });
+  const r = await c.status();
+  assert.equal(r.ok && r.ready, true);
+  assert.equal(sent[0].headers.Authorization, undefined);
+  await c.create(EMPTY_CONDITIONS, [], [], 'rid', 't');
+  assert.equal(sent[1].body.requestId, 'rid');
+  assert.equal(toOwnerPoll({ id: 'p', title: 't', region: '성수', can_reopen: true, removed: 2 })?.canReopen, true);
+  assert.equal(toOwnerPoll({ id: 'p', title: 't', region: '성수', removed: 2 })?.removed, 2);
 });
 
 test('결과와 공유 문구', () => {
@@ -116,6 +163,17 @@ test('웹 색은 앱 토큰과 같다', () => {
     assert.ok(vars.length >= 13);
     for (const [, name, value] of vars) assert.equal(value.trim(), p[name as keyof typeof p], name);
   }
+});
+
+test('웹: 처리방침 링크와 사실대로 적은 고지', () => {
+  const js = web('app.js');
+  assert.match(js, /\/privacy/);
+  assert.ok(!/되돌릴 수 없게/.test(js));
+  assert.ok(!/지나면 투표와 함께 지워요/.test(js));
+  const page = web('privacy.html');
+  assert.match(page, /noindex/);
+  assert.ok(!/<script/.test(page));
+  assert.match(web('style.css'), /\.links \{[^}]*flex-wrap: wrap/);
 });
 
 test('웹: HTML 문자열 삽입·인라인 스크립트·색인을 쓰지 않는다', () => {

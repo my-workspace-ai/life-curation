@@ -36,7 +36,7 @@ h1:focus { outline: none; }
 .option:focus-within { outline: 2px solid var(--accentText); outline-offset: 2px; }
 .name { display: block; font-size: 1.0625rem; font-weight: 600; }
 .meta { display: block; font-size: .875rem; color: var(--textSecondary); }
-.links { display: flex; gap: .25rem; padding: 0 1rem .5rem 3.25rem; }
+.links { display: flex; flex-wrap: wrap; gap: 0 .25rem; padding: 0 1rem .5rem 3.25rem; }
 .links a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 .5rem; color: var(--accentText); font-size: .875rem; font-weight: 600; text-underline-offset: 3px; }
 .result { padding: 0 1rem 1rem; font-size: .875rem; }
 .result strong { color: var(--accentText); }
@@ -52,3 +52,8 @@ footer { margin-top: 2rem; padding-top: 1rem; border-top: 1px solid var(--border
 footer fieldset { margin-top: .5rem; }
 footer label { display: flex; gap: .5rem; align-items: center; min-height: 44px; }
 .static ~ .links { padding-left: .5rem; }
+h2 { margin: 1.5rem 0 .25rem; font-size: 1.0625rem; }
+ul { margin: 0 0 .75rem; padding-left: 1.25rem; }
+main a { color: var(--accentText); }
+footer a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 .25rem; }
+@media (max-width: 22rem) { .links { padding-left: .5rem; } main { padding-left: 1rem; padding-right: 1rem; } }

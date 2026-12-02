@@ -49,9 +49,9 @@ export default function PollScreen() {
     setError(describePollsFailure(f));
   };
 
-  const close = async (position: number | null) => {
+  const apply = async (run: (token: string | null) => Promise<{ ok: true; poll: OwnerPoll } | PollsFailure>) => {
     setBusy(true);
-    const r = await withPollsAuth((t) => pollsClient.close(id, position, t), authDeps);
+    const r = await withPollsAuth(run, authDeps);
     turn.current += 1;
     setBusy(false);
     if (!r.ok) return showFailure(r);
@@ -59,6 +59,21 @@ export default function PollScreen() {
     setError(null);
     setPoll(r.poll);
     setCourseId(null);
+  };
+  const close = (position: number | null) => apply((t) => pollsClient.close(id, position, t));
+
+  const confirmReset = () => {
+    Alert.alert('투표를 초기화할까요?', '지금까지 받은 표를 모두 지워요. 친구들은 같은 링크에서 다시 투표할 수 있어요.', [
+      { text: '취소', style: 'cancel' },
+      { text: '초기화', style: 'destructive', onPress: () => void apply((t) => pollsClient.reset(id, t)) },
+    ]);
+  };
+
+  const confirmReopen = () => {
+    Alert.alert('링크를 다시 열까요?', '공개하면 안 되는 주소나 이름이 없는지 확인해 주세요. 다시 열기는 한 번만 할 수 있어요.', [
+      { text: '취소', style: 'cancel' },
+      { text: '다시 열기', onPress: () => void apply((t) => pollsClient.reopen(id, t)) },
+    ]);
   };
 
   const confirmClose = (o: PollOption | null) => {
@@ -132,7 +147,12 @@ export default function PollScreen() {
             <Text style={styles.title} accessibilityRole="header">{poll.title}</Text>
             <Text style={styles.status} accessibilityLiveRegion="polite">{pollStatus(poll)}</Text>
           </View>
-          {poll.hidden ? <Message title="링크를 닫았어요" body="신고가 여러 번 접수됐어요. 친구들은 이 투표를 볼 수 없어요." /> : null}
+          {poll.hidden ? (
+            <Message title="링크를 닫았어요" body="개인 정보가 보인다는 신고나 여러 건의 신고를 받았어요. 친구들은 이 투표를 볼 수 없어요.">
+              {poll.canReopen ? <Button label="다시 열기" variant="secondary" onPress={confirmReopen} disabled={busy} /> : null}
+            </Message>
+          ) : null}
+          {poll.removed > 0 ? <Text style={styles.status}>저장한 장소를 지우거나 고쳐서 후보 {poll.removed}곳이 투표에서 빠졌어요.</Text> : null}
           {!poll.closed && !poll.hidden ? <Button label="링크 보내기" onPress={() => void sharePoll(poll)} disabled={busy || poll.shareUrl === null} accessibilityHint="카카오톡 같은 앱으로 투표 링크를 공유해요" /> : null}
           {poll.options.map((o) => (
             <PollPlaceCard
@@ -153,6 +173,7 @@ export default function PollScreen() {
             )
           ) : null}
           {!poll.closed ? <Button label="정하지 않고 마감하기" variant="secondary" onPress={() => confirmClose(null)} disabled={busy} /> : null}
+          {!poll.closed && poll.voters > 0 ? <Button label="투표 초기화" variant="secondary" onPress={confirmReset} disabled={busy} accessibilityHint="받은 표를 모두 지우고 다시 투표를 받아요" /> : null}
           <Button label="투표 삭제" variant="secondary" onPress={remove} disabled={busy} />
         </>
       ) : null}

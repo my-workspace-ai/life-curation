@@ -8,7 +8,7 @@ create schema extensions;
 grant usage on schema public, auth, storage, extensions to anon, authenticated, service_role;
 -- Supabase 기본 권한: 새 함수는 API 역할이 실행할 수 있고, 이 프로젝트의 새 테이블에는 기본 권한이 없다
 alter default privileges in schema public grant execute on functions to anon, authenticated, service_role;
-create table auth.users (id uuid primary key default gen_random_uuid(), email text, raw_user_meta_data jsonb, raw_app_meta_data jsonb, created_at timestamptz default now(), last_sign_in_at timestamptz, is_anonymous boolean default false);
+create table auth.users (id uuid primary key default gen_random_uuid(), email text, raw_user_meta_data jsonb, raw_app_meta_data jsonb, created_at timestamptz default now(), last_sign_in_at timestamptz, is_anonymous boolean not null default false, banned_until timestamptz, deleted_at timestamptz);
 create table auth.identities (id uuid primary key default gen_random_uuid(), user_id uuid references auth.users (id) on delete cascade, provider text, identity_data jsonb, created_at timestamptz default now());
 create function auth.uid() returns uuid language sql stable as $$ select coalesce(nullif(current_setting('request.jwt.claim.sub', true), ''), nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub')::uuid $$;
 create function auth.role() returns text language sql stable as $$ select current_user::text $$;

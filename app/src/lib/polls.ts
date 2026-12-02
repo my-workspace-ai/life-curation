@@ -38,6 +38,8 @@ export interface Candidate {
   reason: string;
   /** 직접 추가하거나 고친 장소 (집 주소일 수 있어 보내기 전에 확인한다) */
   manual: boolean;
+  /** 검색 결과가 서버가 준 그대로라는 서명. 투표를 만들 때 되돌려 보낸다 (저장 장소는 null) */
+  sig: string | null;
 }
 
 export interface PollOption {
@@ -65,15 +67,24 @@ export interface OwnerPoll {
   closed: boolean;
   decided: number | null;
   hidden: boolean;
+  /** 신고로 닫힌 링크를 다시 열 수 있는지 (한 번) */
+  canReopen: boolean;
+  /** 저장 장소를 지우거나 고쳐서 빠진 후보 수 */
+  removed: number;
   voters: number;
   options: PollOption[];
 }
 
 export type ParseReason = null | 'unclear' | 'limit' | 'failed' | 'off';
+/** 문장에서 반영하지 못한 것 */
+export interface ParseExtra {
+  dateMissed: boolean;
+  ignored: string[];
+}
 export type KakaoState = 'ok' | 'partial' | 'fail' | 'off';
 
 export type PollsErrorCode =
-  | 'BAD_REQUEST' | 'AUTH_REQUIRED' | 'NOT_FOUND' | 'CONFIRM_REQUIRED' | 'LIMIT_EXCEEDED' | 'CLOSED' | 'RATE_LIMITED'
+  | 'BAD_REQUEST' | 'AUTH_REQUIRED' | 'FORBIDDEN' | 'NOT_FOUND' | 'CONFIRM_REQUIRED' | 'LIMIT_EXCEEDED' | 'CLOSED' | 'RATE_LIMITED'
   | 'CONFIG_MISSING' | 'SEARCH_FAILED' | 'SERVICE_UNAVAILABLE'
   // 앱 쪽에서만 생기는 실패
   | 'NOT_DEPLOYED' | 'TIMEOUT' | 'NETWORK_ERROR' | 'INVALID_RESPONSE';
@@ -86,7 +97,7 @@ export interface PollsFailure {
 type Ok<T> = { ok: true } & T;
 
 const SERVER_CODES: ReadonlySet<string> = new Set([
-  'BAD_REQUEST', 'AUTH_REQUIRED', 'NOT_FOUND', 'CONFIRM_REQUIRED', 'LIMIT_EXCEEDED', 'CLOSED', 'RATE_LIMITED', 'CONFIG_MISSING', 'SEARCH_FAILED', 'SERVICE_UNAVAILABLE',
+  'BAD_REQUEST', 'AUTH_REQUIRED', 'FORBIDDEN', 'NOT_FOUND', 'CONFIRM_REQUIRED', 'LIMIT_EXCEEDED', 'CLOSED', 'RATE_LIMITED', 'CONFIG_MISSING', 'SEARCH_FAILED', 'SERVICE_UNAVAILABLE',
 ]);
 
 type Obj = Record<string, unknown>;
@@ -119,9 +130,10 @@ export function toCandidate(raw: unknown): Candidate | null {
   const base = toPlaceBase(raw);
   if (!base || !isObject(raw)) return null;
   const saved = raw.source === 'saved';
-  // 저장 장소는 id로, 검색 결과는 좌표와 함께 보내야 투표를 만들 수 있다
-  if (saved ? base.place_id === null : base.lat === null) return null;
-  return { ...base, place_id: saved ? base.place_id : null, source: saved ? 'saved' : 'suggested', reason: str(raw.reason) ?? '', manual: raw.manual === true };
+  // 저장 장소는 id로, 검색 결과는 좌표·서명과 함께 보내야 투표를 만들 수 있다
+  const sig = saved ? null : str(raw.sig);
+  if (saved ? base.place_id === null : base.lat === null || sig === null) return null;
+  return { ...base, place_id: saved ? base.place_id : null, source: saved ? 'saved' : 'suggested', reason: str(raw.reason) ?? '', manual: raw.manual === true, sig };
 }
 
 const list = <T>(raw: unknown, f: (x: unknown) => T | null): T[] => (Array.isArray(raw) ? raw.map(f).filter((x): x is T => x !== null) : []);
@@ -137,7 +149,7 @@ export function toOwnerPoll(raw: unknown): OwnerPoll | null {
     id, title, region,
     shareUrl: url && /^(https:\/\/|http:\/\/localhost[:/])/.test(url) ? url : null,
     date: str(raw.date), kind: isKind(raw.kind) ? raw.kind : null, closesAt: str(raw.closes_at), purgeAt: str(raw.purge_at),
-    closed: raw.closed === true, decided: num(raw.decided), hidden: raw.hidden === true, voters: num(raw.voters) ?? 0,
+    closed: raw.closed === true, decided: num(raw.decided), hidden: raw.hidden === true, canReopen: raw.can_reopen === true, removed: num(raw.removed) ?? 0, voters: num(raw.voters) ?? 0,
     options: list(raw.options, (o) => {
       const base = toPlaceBase(o);
       const position = isObject(o) ? num(o.position) : null;
@@ -150,7 +162,7 @@ export function toOwnerPoll(raw: unknown): OwnerPoll | null {
 export function optionsPayload(cs: readonly Candidate[]): Obj[] {
   return cs.map((c) => c.place_id !== null
     ? { place_id: c.place_id }
-    : { place_name: c.place_name, address: c.address, category: c.category, lat: c.lat, lng: c.lng });
+    : { place_name: c.place_name, address: c.address, category: c.category, lat: c.lat, lng: c.lng, sig: c.sig });
 }
 
 // ---- 클라이언트 ----
@@ -164,15 +176,15 @@ export interface PollsConfig {
 }
 
 export function createPollsClient(config: PollsConfig) {
-  async function call(body: Obj, token: string | null): Promise<Ok<{ body: Obj }> | PollsFailure> {
+  async function call(body: Obj, token: string | null, needsToken = true): Promise<Ok<{ body: Obj }> | PollsFailure> {
     if (!config.supabaseUrl || !config.anonKey) return fail('CONFIG_MISSING');
-    if (!token) return fail('AUTH_REQUIRED');
+    if (needsToken && !token) return fail('AUTH_REQUIRED');
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), config.timeoutMs ?? POLLS_TIMEOUT_MS);
     try {
       const res = await config.fetch(`${config.supabaseUrl.replace(/\/+$/, '')}/functions/v1/polls`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, apikey: config.anonKey },
+        headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}), apikey: config.anonKey },
         body: JSON.stringify(body),
         signal: controller.signal,
       });
@@ -197,27 +209,33 @@ export function createPollsClient(config: PollsConfig) {
     return poll ? { ok: true, poll } : fail('INVALID_RESPONSE');
   };
   return {
-    async parse(text: string, token: string | null): Promise<Ok<{ conditions: Conditions; understood: boolean; reason: ParseReason }> | PollsFailure> {
+    /** 투표까지 보낼 수 있는 상태인지 (로그인 불필요) */
+    async status(): Promise<Ok<{ ready: boolean }> | PollsFailure> {
+      const r = await call({ action: 'status' }, null, false);
+      return r.ok ? { ok: true, ready: r.body.ready === true } : r;
+    },
+    async parse(text: string, token: string | null): Promise<Ok<{ conditions: Conditions; understood: boolean; reason: ParseReason } & ParseExtra> | PollsFailure> {
       const r = await call({ action: 'parse', text }, token);
       if (!r.ok) return r;
       const reason = r.body.reason;
       return {
         ok: true, conditions: toConditions(r.body.conditions), understood: r.body.understood === true,
         reason: reason === 'unclear' || reason === 'limit' || reason === 'failed' || reason === 'off' ? reason : null,
+        dateMissed: r.body.dateMissed === true, ignored: list(r.body.ignored, str),
       };
     },
-    async recommend(conditions: Conditions, token: string | null): Promise<Ok<{ candidates: Candidate[]; spares: Candidate[]; kakao: KakaoState }> | PollsFailure> {
+    async recommend(conditions: Conditions, token: string | null): Promise<Ok<{ candidates: Candidate[]; spares: Candidate[]; kakao: KakaoState; area: string | null }> | PollsFailure> {
       const r = await call({ action: 'recommend', conditions }, token);
       if (!r.ok) return r;
       if (!Array.isArray(r.body.candidates)) return fail('INVALID_RESPONSE');
       const k = r.body.kakao;
       return {
         ok: true, candidates: list(r.body.candidates, toCandidate), spares: list(r.body.spares, toCandidate),
-        kakao: k === 'partial' || k === 'fail' || k === 'off' ? k : 'ok',
+        kakao: k === 'partial' || k === 'fail' || k === 'off' ? k : 'ok', area: str(r.body.area),
       };
     },
-    create(conditions: Conditions, cs: readonly Candidate[], confirmedPlaceIds: string[], token: string | null) {
-      return onePoll({ action: 'create', conditions, options: optionsPayload(cs), confirmedPlaceIds }, token);
+    create(conditions: Conditions, cs: readonly Candidate[], confirmedPlaceIds: string[], requestId: string, token: string | null) {
+      return onePoll({ action: 'create', conditions, options: optionsPayload(cs), confirmedPlaceIds, requestId }, token);
     },
     async mine(token: string | null): Promise<Ok<{ polls: OwnerPoll[] }> | PollsFailure> {
       const r = await call({ action: 'mine' }, token);
@@ -226,6 +244,12 @@ export function createPollsClient(config: PollsConfig) {
     },
     close(pollId: string, position: number | null, token: string | null) {
       return onePoll({ action: 'close', pollId, position }, token);
+    },
+    reopen(pollId: string, token: string | null) {
+      return onePoll({ action: 'reopen', pollId }, token);
+    },
+    reset(pollId: string, token: string | null) {
+      return onePoll({ action: 'reset', pollId }, token);
     },
     async remove(pollId: string, token: string | null): Promise<{ ok: true } | PollsFailure> {
       const r = await call({ action: 'delete', pollId }, token);
@@ -259,12 +283,13 @@ export async function withPollsAuth<T extends { ok: true }>(run: (token: string 
 const FAILURE: Record<PollsErrorCode, { title: string; message: string }> = {
   BAD_REQUEST: { title: '입력한 내용을 확인해 주세요', message: '조건을 바꿔 다시 시도해 주세요.' },
   AUTH_REQUIRED: { title: '로그인이 필요해요', message: '내 장소 화면에서 카카오로 다시 로그인해 주세요.' },
+  FORBIDDEN: { title: '쓸 수 없는 기능이에요', message: '앱을 업데이트한 뒤 다시 시도해 주세요.' },
   NOT_FOUND: { title: '찾을 수 없어요', message: '투표 기간이 지났거나 장소가 삭제됐을 수 있어요.' },
   CONFIRM_REQUIRED: { title: '공개해도 되는지 확인해 주세요', message: '직접 추가하거나 고친 장소가 들어 있어 후보를 다시 불러왔어요. 확인한 뒤 보내 주세요.' },
   LIMIT_EXCEEDED: { title: '투표를 더 만들 수 없어요', message: '하루에 10개, 모두 30개까지 만들 수 있어요. 내일 다시 만들거나 지난 투표를 지워 주세요.' },
   CLOSED: { title: '마감된 투표예요', message: '새 투표를 만들어 주세요.' },
   RATE_LIMITED: { title: '요청이 너무 많아요', message: '잠시 후 다시 시도해 주세요.' },
-  CONFIG_MISSING: { title: '투표 보내기를 준비하고 있어요', message: '서버 설정이 끝나면 쓸 수 있어요.' },
+  CONFIG_MISSING: { title: '추천과 투표를 준비하고 있어요', message: '서버 설정이 끝나면 쓸 수 있어요.' },
   SEARCH_FAILED: { title: '장소를 찾지 못했어요', message: '잠시 후 다시 시도해 주세요.' },
   SERVICE_UNAVAILABLE: { title: '잠시 후 다시 시도해 주세요', message: '서버에 일시적인 문제가 있어요.' },
   NOT_DEPLOYED: { title: '아직 쓸 수 없어요', message: '서버 업데이트가 끝나면 쓸 수 있어요.' },
@@ -279,21 +304,59 @@ export function describePollsFailure(f: PollsFailure): { title: string; message:
   return (f.error.code === 'BAD_REQUEST' || f.error.code === 'RATE_LIMITED') && own !== '' ? { ...d, message: own } : d;
 }
 
-/** 문장을 이해하지 못했을 때 칩 위에 보여 줄 안내 */
-export function parseNotice(understood: boolean, reason: ParseReason, c: Conditions): string | null {
+/** 칩 위에 보여 줄 안내: 이해하지 못한 이유, 빠진 지역, 읽지 못한 날짜, 추천에 쓰지 않는 말 */
+export function parseNotice(understood: boolean, reason: ParseReason, c: Conditions, extra: ParseExtra = { dateMissed: false, ignored: [] }): string | null {
   if (reason === 'limit') return '오늘 문장으로 찾기를 다 썼어요. 아래에서 직접 골라 주세요.';
   if (reason === 'failed' || reason === 'off') return '지금은 문장을 읽을 수 없어요. 아래에서 직접 골라 주세요.';
-  if (!understood) return '무엇을 찾는지 알아듣지 못했어요. 아래에서 직접 골라 주세요.';
-  return c.region === null ? '어느 동네인지 알려 주세요.' : null;
+  const out: string[] = [];
+  if (!understood) out.push('무엇을 찾는지 알아듣지 못했어요. 아래에서 직접 골라 주세요.');
+  else if (c.region === null) out.push('어느 동네인지 알려 주세요.');
+  if (extra.dateMissed) out.push('날짜를 읽지 못했거나 이미 지난 날짜예요. 아래에서 고르거나 내년이면 연도까지 적어 주세요.');
+  if (extra.ignored.length > 0) out.push(`'${extra.ignored.join(', ')}'은(는) 추천에 반영하지 않았어요.`);
+  return out.length > 0 ? out.join(' ') : null;
+}
+
+/** 어느 지역으로 봤는지 */
+export const areaNotice = (area: string | null): string | null =>
+  area === null ? null : `${area} 주변에서 찾았어요. 다른 곳이면 '부산 중구'처럼 시·도를 함께 적어 주세요.`;
+
+/** 투표 만들기 요청 id (다시 보내도 투표가 하나만 생기게). 추측을 막는 값이 아니라 Math.random 으로 충분하다 */
+export function newRequestId(): string {
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (ch) => {
+    const r = Math.floor(Math.random() * 16);
+    return (ch === 'x' ? r : (r & 3) | 8).toString(16);
+  });
+}
+
+// ---- 홈 → 추천 화면 문장 넘기기 ----
+// 주소 파라미터로 넘기지 않는다: 외부 딥링크가 확인 없이 Claude를 부르지 못하게 한다
+const HANDOFF_TTL_MS = 5 * 60_000;
+let handoff: { text: string; at: number } | null = null;
+
+export function putHandoffPrompt(text: string, now: number = Date.now()): void {
+  handoff = { text: text.trim().slice(0, PROMPT_MAX), at: now };
+}
+
+/** 홈에서 방금 넘긴 문장. 한 번 꺼내면 비운다 */
+export function takeHandoffPrompt(now: number = Date.now()): string | null {
+  const h = handoff;
+  handoff = null;
+  return h && h.text !== '' && now - h.at < HANDOFF_TTL_MS ? h.text : null;
 }
 
 // ---- 조건 칩 ----
+/** 시·도가 달라도 이름이 같은 시·군·구. 칩에 시·도를 붙인다 */
+const SHARED_NAMES: ReadonlySet<string> = new Set(['중구', '동구', '서구', '남구', '북구', '강서구', '고성군', '광주시']);
+
 /** 지역 칩: 저장한 장소 주소의 시·군·구를 많은 순으로 (같으면 이름순) */
 export function regionChoices(addresses: readonly (string | null | undefined)[], max = 6): string[] {
   const count = new Map<string, number>();
   for (const a of addresses) {
-    const token = (a ?? '').trim().split(/\s+/).slice(1, 3).filter((t) => t.length >= 2 && /[시군구]$/.test(t)).pop();
-    if (token) count.set(token, (count.get(token) ?? 0) + 1);
+    const parts = (a ?? '').normalize('NFC').trim().split(/\s+/);
+    const name = parts.slice(1, 3).filter((t) => t.length >= 2 && /[시군구]$/.test(t)).pop();
+    if (!name) continue;
+    const token = SHARED_NAMES.has(name) ? `${parts[0].replace(/(특별자치시|특별자치도|특별시|광역시|도)$/, '')} ${name}` : name;
+    count.set(token, (count.get(token) ?? 0) + 1);
   }
   return [...count].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'ko')).slice(0, max).map(([t]) => t);
 }

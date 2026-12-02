@@ -51,7 +51,7 @@ test("날짜 코드는 한국 달력으로 서버가 계산한다", () => {
   assert.equal(resolveDay("next_mon", NOW), "2026-12-07");
   assert.equal(resolveDay("next_sun", NOW), "2026-12-13");
   assert.equal(resolveDay("12-24", NOW), "2026-12-24");
-  assert.equal(resolveDay("01-03", NOW), "2027-01-03");
+  assert.equal(resolveDay("01-03", NOW), null);
   assert.equal(resolveDay("02-31", NOW), null);
   assert.equal(resolveDay("weekend", NOW), "2026-12-05");
   assert.equal(resolveDay("weekend", new Date("2026-12-06T01:00:00Z")), "2026-12-06");
@@ -90,7 +90,7 @@ test("조건 입력 검증", () => {
 test("parse: 조건만 돌려주고 문장을 로그·이벤트에 남기지 않는다", async () => {
   const s = setup([[/api\.anthropic\.com/, () => claudeResponse('{"region":"성수","day":"sat","kind":"meal","keyword":null}')]]);
   const res = await s.call({ action: "parse", text: "성수 토요일 비밀약속 맛집" });
-  assert.deepEqual(await res.json(), { ok: true, conditions: { region: "성수", date: "2026-12-05", kind: "meal", keyword: null }, understood: true, reason: null });
+  assert.deepEqual(await res.json(), { ok: true, conditions: { region: "성수", date: "2026-12-05", kind: "meal", keyword: null }, understood: true, reason: null, dateMissed: false, ignored: [] });
   assert.ok(!s.lines.join("\n").includes("비밀약속"));
   assert.ok(!s.lines.join("\n").includes("성수"));
   assert.equal(s.store.events.length, 1);
@@ -133,7 +133,7 @@ test("추천: 안 간 저장 장소 우선, 마감·오래된 순, 종류·키�
   assert.deepEqual(pickSaved(rows, { ...COND, date: "2026-12-05" }, CENTER, NOW).map((r) => r.id), ["end", "old", "nocoord", "new"]);
   assert.deepEqual(pickSaved(rows, { ...COND, kind: "sight" }, CENTER, NOW).map((r) => r.id), ["end"]);
   assert.deepEqual(pickSaved([row({ recommended_menu: ["봉골레 파스타"], place_name: "가게" }), row({ id: "x", place_name: "국밥" })], { ...COND, keyword: "파스타" }, CENTER, NOW).map((r) => r.id), ["p1"]);
-  assert.deepEqual(pickSaved(rows, COND, null, NOW).map((r) => r.id), ["far", "nocoord"]);
+  assert.deepEqual(pickSaved(rows, COND, null, NOW).map((r) => r.id), ["nocoord"]);
 });
 
 test("종류 판정: 술집은 식사에서 빼고, 카테고리를 모르면 종류 조건에서 뺀다", () => {
@@ -153,7 +153,7 @@ test("고른 이유 문구는 저장일에서 만든다", () => {
 test("지역 중심: 역 → 지역 주소 → 이름이 같은 장소, 아무 가게는 쓰지 않는다", () => {
   const station = { place_name: "성수역 2호선", category_group_code: "SW8", x: "127.056", y: "37.5446" };
   const shop = { place_name: "성수네 분식", category_group_code: "FD6", x: "129", y: "35" };
-  assert.deepEqual(pickCenter("성수", [shop, station], []), CENTER);
+  assert.deepEqual(pickCenter("성수", [shop, station], []), { ...CENTER, sido: null, label: "성수역" });
   assert.equal(pickCenter("성수", [shop], []), null);
   assert.equal(pickCenter("강릉", [], [{ address_name: "강원특별자치도 강릉시", address_type: "REGION", x: "128.87", y: "37.75" }])?.radiusM, 10_000);
   assert.equal(pickCenter("성수동", [], [{ address_name: "서울 성동구 성수동1가", address_type: "REGION", x: "127.05", y: "37.54" }])?.radiusM, 1_500);
@@ -230,19 +230,20 @@ const ownerRow = {
 test("create: 링크 주소, 저장 장소는 id만 보내고 클라이언트 이름은 버린다", async () => {
   let sent: Record<string, unknown> = {};
   const s = setup([[/rpc\/create_poll/, (_u, init) => { sent = JSON.parse(String(init?.body)); return jsonResponse(ownerRow); }]]);
-  const opts = [{ place_id: PID, place_name: "거짓 이름" }, { place_name: "카페", lat: 1, lng: 2, note: "x" }];
-  const body = await (await s.call({ action: "create", conditions: { region: "성수", date: "2026-12-05", kind: "meal" }, options: opts })).json();
+  const opts = [{ place_id: PID, place_name: "거짓 이름" }, { place_id: VOTER }];
+  const requestId = PID;
+  const body = await (await s.call({ action: "create", conditions: { region: "성수", date: "2026-12-05", kind: "meal" }, options: opts, requestId })).json();
   assert.equal(body.poll.share_url, `https://poll.example.dev/p/${TOK}`);
   assert.equal(body.poll.title, "성수 맛집, 12월 5일 (토) 어디로 갈까요?");
   assert.ok(!JSON.stringify(body).includes("비밀"));
-  assert.deepEqual(sent.p_options, [{ place_id: PID }, { place_name: "카페", address: null, category: null, lat: 1, lng: 2 }]);
+  assert.deepEqual(sent.p_options, [{ place_id: PID }, { place_id: VOTER }]);
   assert.deepEqual(sent.p_confirmed, []);
   assert.ok(!s.lines.join().includes(TOK));
   const off = setup([], { webBaseUrl: undefined });
-  assert.equal((await off.call({ action: "create", conditions: { region: "성수" }, options: opts })).status, 500);
-  assert.equal((await s.call({ action: "create", conditions: { region: "성수" }, options: [opts[0]] })).status, 400);
+  assert.equal((await off.call({ action: "create", conditions: { region: "성수" }, options: opts, requestId })).status, 500);
+  assert.equal((await s.call({ action: "create", conditions: { region: "성수" }, options: [opts[0]], requestId })).status, 400);
   const confirm = setup([[/create_poll/, () => jsonResponse({ code: "22023", message: "CONFIRM_REQUIRED" }, 400)]]);
-  const c = await confirm.call({ action: "create", conditions: { region: "성수" }, options: opts });
+  const c = await confirm.call({ action: "create", conditions: { region: "성수" }, options: opts, requestId });
   assert.equal(c.status, 409);
   assert.equal((await c.json()).error.code, "CONFIRM_REQUIRED");
 });
@@ -313,8 +314,8 @@ test("공개 액션: 이상한 토큰은 DB를 부르지 않고 404, 한도·솔
 });
 
 test("report: 사유를 검사한다", async () => {
-  const s = setup([[/poll_report/, () => new Response(null, { status: 204 })]]);
-  assert.deepEqual(await (await s.call({ action: "report", token: TOK, voterId: VOTER, reason: "spam" }, { token: null })).json(), { ok: true });
+  const s = setup([[/poll_report/, () => jsonResponse(true)]]);
+  assert.deepEqual(await (await s.call({ action: "report", token: TOK, voterId: VOTER, reason: "spam" }, { token: null })).json(), { ok: true, counted: true });
   assert.equal((await s.call({ action: "report", token: TOK, voterId: VOTER, reason: "<x>" }, { token: null })).status, 400);
 });
 

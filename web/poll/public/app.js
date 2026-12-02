@@ -143,6 +143,7 @@ function render(poll, notice, focus = false) {
   app.replaceChildren(...[
     title,
     el('p', { class: 'muted', text: status + people }),
+    poll.removed > 0 ? el('p', { class: 'muted', text: `만든 사람이 장소를 지우거나 고쳐서 후보 ${poll.removed}곳이 빠졌어요.` }) : null,
     notice ? el('p', { role: 'status', text: notice }) : null,
     form,
     !poll.closed && voted && !editing ? el('button', { class: 'text', type: 'button', text: '다시 고르기', onclick: () => { editing = true; seq += 1; render(poll, undefined, true); } }) : null,
@@ -169,8 +170,8 @@ function footer() {
     send.onclick = async () => {
       send.disabled = true;
       try {
-        await api('report', { reason });
-        box.replaceChildren(el('p', { role: 'status', text: '신고를 받았어요. 알려 주셔서 고마워요.' }));
+        const r = await api('report', { reason });
+        box.replaceChildren(el('p', { role: 'status', text: r.counted ? '신고를 받았어요. 알려 주셔서 고마워요.' : '신고를 받았어요. 장난 신고를 막으려고 투표한 사람의 신고로만 링크를 바로 닫아요. 급하면 아래 안내의 이메일로 알려 주세요.' }));
       } catch (err) {
         send.disabled = false;
         fail(box, err.message);
@@ -184,8 +185,9 @@ function footer() {
     })), send);
   };
   return el('footer', {},
-    el('p', { class: 'small', text: '이름이나 로그인 없이 투표해요. 중복 투표와 도배를 막으려고 되돌릴 수 없게 바꾼 접속 정보를 저장하고, 투표를 만든 지 14일이 지나면 투표와 함께 지워요.' }),
-    open, box);
+    el('p', { class: 'small', text: '이름이나 로그인 없이 투표해요. 중복 투표와 도배를 막으려고 IP 주소와 브라우저 값의 해시를 저장해요. 만든 지 14일이 지나면 투표를 열 수 없고, 그 뒤 순서대로 지워요.' }),
+    open, box,
+    el('p', {}, el('a', { class: 'small', href: '/privacy', target: '_blank', rel: 'noopener', text: '개인정보 처리 안내' })));
 }
 
 function problem(title, message, retry) {

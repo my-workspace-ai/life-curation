@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import { ActivityIndicator, Alert, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { Button } from '@/components/Button';
@@ -11,8 +11,8 @@ import { PromptInput } from '@/components/PromptInput';
 import { authDeps, useSession } from '@/lib/auth';
 import { haptic } from '@/lib/haptics';
 import {
-  addPick, dateChoices, describePollsFailure, EMPTY_CONDITIONS, KEYWORD_MAX, manualNames, mergeConditions, OPTIONS_MAX, OPTIONS_MIN, parseNotice, POLL_KIND_LABEL, POLL_KINDS,
-  pollsClient, REGION_MAX, regionChoices, removePick, swapPick, withPollsAuth, type Conditions, type KakaoState, type Picks, type PollKind,
+  addPick, areaNotice, dateChoices, describePollsFailure, EMPTY_CONDITIONS, KEYWORD_MAX, manualNames, mergeConditions, newRequestId, OPTIONS_MAX, OPTIONS_MIN, parseNotice, POLL_KIND_LABEL, POLL_KINDS,
+  pollsClient, REGION_MAX, regionChoices, removePick, swapPick, takeHandoffPrompt, withPollsAuth, type Conditions, type KakaoState, type Picks, type PollKind,
 } from '@/lib/polls';
 import { sharePoll } from '@/lib/pollShare';
 import { supabase } from '@/lib/supabase';
@@ -49,8 +49,8 @@ export default function NewPollScreen() {
 }
 
 function NewPoll() {
-  const params = useLocalSearchParams<{ text?: string }>();
-  const initial = typeof params.text === 'string' ? params.text.trim() : '';
+  // 홈에서 넘긴 문장만 자동으로 실행한다 (외부 링크로 열면 빈 입력칸)
+  const [initial] = useState(() => takeHandoffPrompt() ?? '');
   const { scheme, colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const [text, setText] = useState(initial);
@@ -60,6 +60,7 @@ function NewPoll() {
   const [busy, setBusy] = useState<'parse' | 'recommend' | 'send' | null>(null);
   const [error, setError] = useState<Notice | null>(null);
   const [picks, setPicks] = useState<Picks | null>(null);
+  const [area, setArea] = useState<string | null>(null);
   const [kakao, setKakao] = useState<KakaoState>('ok');
   // 늦게 온 응답이 새 조건의 결과를 덮지 않게 한다
   const turn = useRef(0);
@@ -97,6 +98,7 @@ function NewPoll() {
       return;
     }
     setKakao(r.kakao);
+    setArea(r.area);
     if (r.candidates.length === 0) {
       setError({ title: '조건에 맞는 곳을 찾지 못했어요', message: '동네 이름을 역이나 동으로 바꾸거나 종류를 넓혀 보세요.' });
       return;
@@ -120,7 +122,7 @@ function NewPoll() {
       return;
     }
     const merged = r.understood ? mergeConditions(condRef.current, r.conditions) : condRef.current;
-    setHint(parseNotice(r.understood, r.reason, merged));
+    setHint(parseNotice(r.understood, r.reason, merged, r));
     if (!r.understood) return;
     setCond(merged);
     if (merged.region !== null) void recommend(merged);
@@ -147,12 +149,16 @@ function NewPoll() {
   const dates = useMemo(() => dateChoices(cond.date), [cond.date]);
   const regionOptions = useMemo(() => regions.map((r) => ({ value: r, label: r, accessibilityLabel: `지역 ${r}` })), [regions]);
 
+  // 같은 후보로 다시 보내면 같은 요청 id를 쓴다 (응답만 못 받은 투표가 두 개 생기지 않게)
+  const request = useRef<{ picks: Picks; id: string } | null>(null);
   const send = async (confirmedPlaceIds: string[]) => {
     if (!picks || sending.current) return;
     sending.current = true;
     setBusy('send');
     setError(null);
-    const r = await withPollsAuth((t) => pollsClient.create(ready, picks.picked, confirmedPlaceIds, t), authDeps);
+    if (request.current?.picks !== picks) request.current = { picks, id: newRequestId() };
+    const requestId = request.current.id;
+    const r = await withPollsAuth((t) => pollsClient.create(ready, picks.picked, confirmedPlaceIds, requestId, t), authDeps);
     if (!r.ok) {
       sending.current = false;
       setBusy(null);
@@ -254,6 +260,7 @@ function NewPoll() {
             <Text style={styles.sectionTitle} accessibilityRole="header">
               {savedCount > 0 ? `${count}곳 중 ${savedCount}곳은 저장해 둔 곳이에요` : `새로운 곳 ${count}곳을 찾았어요`}
             </Text>
+            {areaNotice(area) ? <Text style={styles.hint}>{areaNotice(area)}</Text> : null}
             {kakao !== 'ok' ? <Text style={styles.hint}>카카오 검색을 다 쓰지 못해 찾은 곳만 보여 드려요.</Text> : null}
             {picks.picked.map((c, i) => (
               <PollPlaceCard key={`${c.source}-${c.place_id ?? c.place_name}-${c.address ?? ''}`} place={c} line={c.reason} badge={c.source === 'saved' ? '저장한 곳' : undefined}>
@@ -263,7 +270,7 @@ function NewPoll() {
             ))}
             {count < OPTIONS_MAX && picks.spares.length > 0 ? <Button label="후보 하나 더 넣기" variant="secondary" disabled={busy !== null} onPress={() => setPicks(addPick(picks))} /> : null}
             {count < OPTIONS_MIN ? <Text style={styles.hint}>투표로 보내려면 후보가 {OPTIONS_MIN}곳 이상 있어야 해요.</Text> : null}
-            <Text style={styles.hint}>링크를 받은 사람은 장소의 이름, 주소, 종류, 지도 링크를 볼 수 있어요. 내 이름과 메모, 저장한 영상은 보이지 않아요. 투표는 7일 뒤에 마감하고 14일 뒤에 지워요.</Text>
+            <Text style={styles.hint}>링크를 받은 사람은 장소의 이름, 주소, 종류, 지도 링크를 볼 수 있어요. 내 이름과 메모, 저장한 영상은 보이지 않아요. 약속 날짜가 끝나거나 7일이 지나면 마감해요. 14일이 지나면 링크가 열리지 않고 투표는 순서대로 지워져요.</Text>
             <Button label={busy === 'send' ? '링크 만드는 중…' : '투표로 보내기'} onPress={onSend} disabled={busy !== null || count < OPTIONS_MIN} accessibilityHint="투표 링크를 만들고 카카오톡 같은 앱으로 공유해요" />
           </View>
         ) : null}
