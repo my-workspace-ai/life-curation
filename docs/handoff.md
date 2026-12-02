@@ -11,7 +11,7 @@
 - TestFlight 빌드는 커밋 상태를 `~/flex/worktrees/life-curation-testflight`에 꺼내 `eas build -p ios --profile production --auto-submit --non-interactive`로 한다. EAS 무료 제출 대기열이 1시간 넘게 걸릴 수 있다.
 - 공유 백그라운드 저장(iOS): 로그인 + 알림 허용이면 공유 확장이 앱을 열지 않고 `analyze`를 호출하고 로컬 알림으로 결과를 알린다. 세션은 App Group 공유 키체인(`expo-secure-store`), 확장 코드는 `app/plugins/share-extension/`(config plugin). 설계·한계·실기기 시나리오는 `docs/product/background-share.md`. 실기기 미검증.
 - 코스 자동 추천·후기(브랜치 `claude/course-review-0c2bb9`): 설계 `docs/product/course-and-review.md`. 1차(규칙 기반 코스 생성 `places` course 액션, `courses`·`course_stops`·`reviews` + RPC, 코스 탭·만들기·상세, 장소별 후기) 구현 완료, 운영 미반영. 사용자 결정 5건은 2026-12-02 모두 A로 확정(다른 사람 코스 무료 3개 미리보기·프리미엄 전체, Always 위치 권한은 코스 활성화 때만, 코스 공개는 선택·익명, Haiku 취향 문장 사용자당 하루 10회 + 전체 상한, 후기는 별점만 공개). 2차(지오펜싱 방문 알림·취향 문장), 3차(공개 코스·요금제 잠금) 진행.
-- 친구 연결·둘 다 찜한 곳(브랜치 `claude/friends-overlap-b455db`, 빌드 9): 설계와 위협 모델 `docs/product/friends-overlap.md`, DB 검사 `tests/friends/run.sh`. 운영 미반영.
+- 친구 연결·둘 다 찜한 곳(브랜치 `claude/friends-overlap-b455db`, 빌드 9): 설계와 위협 모델 `docs/product/friends-overlap.md`, DB 검사 `tests/friends/run.sh`. 운영 미반영. 저장할 때의 겹침 안내와 저녁 알림(마이그레이션 `20261202230000`, 함수 `friend-alerts`, `enableRemoteNotifications: true`)을 추가했다. APNs 키·시크릿·cron 등록은 사용자가 `docs/setup.md` 6-3 순서로 한다. 실기기와 실제 푸시는 미검증이다.
 - 남은 사용자 결정: 앱 안 지도, 유료 기능 구분, 공개 링크 전 전체 하루 분석 한도(150) 상향, 첫 빌드의 실기기 확인.
 
 ## 이 세션에서 한 일 (요약)

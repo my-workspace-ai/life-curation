@@ -73,6 +73,7 @@ supabase secrets set KAKAO_REST_API_KEY=<REST API 키>
 | `20261202110000_place_editing.sql` | 장소 추가·수정 RPC, `origin`·`updated_at` |
 | `20261202120000_place_visits.sql` | 가 봤어요(`visited_at`·`visit_note`), `set_place_visit` |
 | `20261202220000_friends_overlap.sql` | 친구 연결, 둘 다 찜한 곳 |
+| `20261202230000_friend_alerts.sql` | 저장할 때의 겹침 안내, 저녁 알림 |
 Project ref와 publishable 키 위치는 스크립트가 안내한다. **secret / service_role 키는 앱에 넣지 않는다.**
 
 ## 5. 내 폰에서 앱 실행
@@ -167,6 +168,36 @@ npx expo run:ios --device <UDID> --configuration Release
 - 사용 현황·비용은 `analyze_events` 기록으로 계산한다. 기록은 이 마이그레이션과 함수를 배포한 뒤부터 쌓인다. URL·캡션·IP는 저장하지 않고 180일 뒤 지운다.
 - 비용 단가(환율 ₩1,400, Haiku 5.5 입력 $0.10·출력 $0.50 / 100만 토큰, HikerAPI 무료 100회)는 `app/src/lib/adminCost.ts`의 `COST_RATES`에 있다. HikerAPI 호출당 단가를 정하면 `hikerapiUsdPerCall`에 넣고 앱을 다시 빌드한다. 정하기 전에는 비용이 "₩—"로 나온다.
 - 지표·한도·실패 탭(마이그레이션 `20261202180000_admin_insights.sql`, 함수 `admin`): `supabase db push --linked` → `analyze`·`places`·`admin` 함수 배포(병합 시 CI 자동) → 앱 새 빌드 순서로 반영한다. 새 secret은 없다(`admin`은 analyze와 같은 `HIKERAPI_KEY`를 사용한다). 한도는 관리자 화면 "한도" 탭에서 바꾸고, 바꾼 값은 1분 안에 함수에 적용된다. 지표 정의와 판단 근거는 `docs/product/admin.md`에 있다.
+
+## 6-3. 저녁 겹침 알림 (빌드 9, 사용자가 직접)
+아래를 마치기 전에는 알림을 보내지 않는다. 저장할 때의 안내와 친구 목록은 마이그레이션과 빌드 9만으로 동작한다. 시크릿 값은 대화나 저장소에 적지 않는다.
+
+1. **APNs 키**: `cd app && eas credentials -p ios` → production → Push Notifications에서 키를 만들거나 올린다. Apple 개발자 팀에 APNs 키가 이미 있으면 그 키를 고른다. 앱 식별자의 Push Notifications capability는 다음 EAS 빌드에서 함께 켜지며, 이때 프로비저닝 프로필을 다시 만들겠다고 물으면 동의한다.
+2. **Expo 액세스 토큰**: expo.dev → 조직 → Robot users에서 이 프로젝트용 토큰을 만들고 Project settings → Push notifications에서 Enhanced Push Security를 켠다. 켜면 토큰을 아는 다른 사람이 알림을 보낼 수 없다.
+3. **함수 시크릿**: 전용 시크릿을 만들어 등록한다. `service_role` 키를 cron에 넣지 않는다(pg_net 대기열에 헤더가 잠시 남는다).
+   ```bash
+   openssl rand -hex 32          # 출력한 값을 4번에서도 사용한다
+   supabase secrets set FRIEND_ALERT_SECRET=<값> EXPO_ACCESS_TOKEN=<2번 토큰>
+   supabase functions deploy friend-alerts --no-verify-jwt
+   ```
+   이 함수는 CI 자동 배포에 넣지 않았다.
+4. **예약 실행**: 대시보드 → Integrations에서 Cron(`pg_cron`)과 `pg_net`을 켜고 SQL Editor에서 실행한다. cron은 UTC 기준이라 10~11시가 한국 시간 19~20시다. 보낼 시각과 중복은 서버가 확인하므로 20분마다 불러도 하루 한 통이다.
+   ```sql
+   select vault.create_secret('https://<project-ref>.supabase.co', 'friend_alert_url');
+   select vault.create_secret('<3번 값>', 'friend_alert_secret');
+   select cron.schedule('friend-alerts', '*/20 10-11 * * *', $$
+     select net.http_post(
+       url := (select decrypted_secret from vault.decrypted_secrets where name = 'friend_alert_url') || '/functions/v1/friend-alerts',
+       headers := jsonb_build_object('Content-Type', 'application/json',
+         'x-friend-alert-secret', (select decrypted_secret from vault.decrypted_secrets where name = 'friend_alert_secret')),
+       body := '{}'::jsonb,
+       timeout_milliseconds := 120000)
+   $$);
+   ```
+5. **확인**: 19시 이후 `select status_code, error_msg from net._http_response order by created desc limit 5;`가 200이고 함수 로그에 `[friend-alerts] prepared=… sent=…`가 있는지 본다. 404면 시크릿이 다르거나 등록되지 않았다.
+6. **멈추기**: `select cron.unschedule('friend-alerts');` 또는 `supabase secrets unset FRIEND_ALERT_SECRET`.
+
+빌드 9부터 `aps-environment` 자격이 들어가 무료 Apple 계정(Personal Team)으로는 실기기 로컬 빌드에 서명할 수 없다. 유료 팀으로 서명한다.
 
 ## 7. (선택) `redesign/expo-supabase`에 병합되면 자동 배포
 GitHub 저장소 → Settings → Secrets and variables → Actions 에 추가:
