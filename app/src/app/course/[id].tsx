@@ -50,7 +50,8 @@ import {
 import { afterSelect, draftOf, dropDraft, putDraft, type CourseSelection, type ReviewDrafts } from '@/lib/reviewDraft';
 import { supabase } from '@/lib/supabase';
 import { useWalkRoutes } from '@/lib/useWalkRoutes';
-import { routeNotice, totalText, type WalkRoutes } from '@/lib/walkRoute';
+import { routeLoader } from '@/lib/walkingRouteNative';
+import { routeNotice, shortLegCount, totalText, type WalkRoutes } from '@/lib/walkRoute';
 import { courseMap, duration, fontSize, fontWeight, lineHeight, radius, spacing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
@@ -91,6 +92,7 @@ export default function CourseDetailScreen() {
   const [watchNotice, setWatchNotice] = useState<{ title: string; message: string; openSettings?: boolean } | null>(null);
   const [publicBusy, setPublicBusy] = useState(false);
   const [locationVersion, setLocationVersion] = useState(0);
+  const [routeAttempt, setRouteAttempt] = useState(0);
   const [snap, setSnap] = useState<SheetSnap>('half');
   const [bodyHeight, setBodyHeight] = useState(0);
   const listRef = useRef<ScrollViewInstance>(null);
@@ -99,7 +101,7 @@ export default function CourseDetailScreen() {
   const pendingRow = useRef<string | null>(null);
   const hasMap = !!course && courseMapVisible(Platform.OS, course.stops);
   // 경로는 Apple 지도 위에서만 쓰므로 지도가 없으면 받지 않는다
-  const routes = useWalkRoutes(hasMap && course ? course.stops : null, course?.transport ?? 'walk');
+  const routes = useWalkRoutes(hasMap && course ? course.stops : null, course?.transport ?? 'walk', routeAttempt);
   // 반이나 접힌 높이에서는 키보드가 시트를 모두 가린다
   useEffect(() => {
     if (snap !== 'full') Keyboard.dismiss();
@@ -178,11 +180,14 @@ export default function CourseDetailScreen() {
   useFocusEffect(
     useCallback(() => {
       if (session) void load();
+      setRouteAttempt((n) => n + 1);
     }, [load, session]),
   );
 
   const onRefresh = async () => {
     setRefreshing(true);
+    routeLoader?.retryFailed();
+    setRouteAttempt((n) => n + 1);
     await load();
     setRefreshing(false);
   };
@@ -555,7 +560,7 @@ function RouteFooter({ course, routes, hasMap }: { course: SavedCourse; routes: 
   const styles = useThemedStyles(makeStyles);
   const url = course.stops.length > 2 ? kakaoRouteUrl(course.stops, course.transport) : null;
   const missing = hasMap ? unmappedNotice(course.stops) : null;
-  const notice = routeNotice(course.stops.length, routes.size, hasMap);
+  const notice = routeNotice(course.stops.length, routes.size, hasMap, shortLegCount(course.stops.map((x) => x.leg_distance_m)));
   return (
     <View style={styles.footer}>
       {missing ? <Text style={styles.meta}>{missing}</Text> : null}

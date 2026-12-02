@@ -12,6 +12,7 @@ import {
   routeRequests,
   ROUTE_CACHE_MAX,
   ROUTE_RETRY_MS,
+  shortLegCount,
   totalText,
   toWalkRoute,
   type RouteRequest,
@@ -105,9 +106,76 @@ test('createRouteLoader: 동기 예외·시간 초과에도 다음 구간을 부
 test('createRouteLoader: 화면을 나가면 부르지 않고 실패로 남기지 않는다', async () => {
   let calls = 0;
   const l = createRouteLoader(async () => (calls++, raw()));
-  assert.equal(await l.load(req(), () => true), null);
+  assert.equal(await l.load(req(), AbortSignal.abort()), null);
   assert.equal(calls, 0);
   assert.ok(await l.load(req()));
+});
+
+test('createRouteLoader: 진행 중에 화면을 나가면 요청을 취소하고 다음 화면이 기다리지 않는다', async () => {
+  const signals: AbortSignal[] = [];
+  const l = createRouteLoader((_f, _d, signal) => {
+    signals.push(signal);
+    return signals.length === 1 ? new Promise(() => {}) : Promise.resolve(raw());
+  });
+  const leave = new AbortController();
+  const first = l.load(req(1), leave.signal);
+  await new Promise((r) => setTimeout(r, 1));
+  leave.abort();
+  assert.equal(await first, null);
+  assert.equal(signals[0].aborted, true);
+  // 나간 것은 실패로 남기지 않는다
+  assert.ok(await l.load(req(1)));
+  assert.equal(signals[1].aborted, false);
+});
+
+test('createRouteLoader: 시간 초과면 진행 중인 요청을 취소한다', async () => {
+  let signal: AbortSignal | undefined;
+  const l = createRouteLoader((_f, _d, s) => ((signal = s), new Promise(() => {})), () => 0, 5);
+  assert.equal(await l.load(req()), null);
+  assert.equal(signal?.aborted, true);
+});
+
+test('createRouteLoader: 호출 제한에 걸리면 모든 구간을 잠시 쉰다', async () => {
+  let t = 0;
+  let calls = 0;
+  let limited = true;
+  const l = createRouteLoader(async () => {
+    calls++;
+    if (limited) throw Object.assign(new Error('limit'), { code: 'ERR_THROTTLED' });
+    return raw();
+  }, () => t);
+  assert.equal(await l.load(req(1)), null);
+  limited = false;
+  l.retryFailed();
+  assert.equal(await l.load(req(2)), null);
+  assert.equal(calls, 1);
+  t = ROUTE_RETRY_MS;
+  assert.ok(await l.load(req(1)));
+  assert.ok(await l.load(req(2)));
+});
+
+test('createRouteLoader: retryFailed 뒤에는 실패한 구간을 바로 다시 부른다', async () => {
+  let fail = true;
+  const l = createRouteLoader(async () => {
+    if (fail) throw new Error('offline');
+    return raw();
+  }, () => 0);
+  assert.equal(await l.load(req()), null);
+  fail = false;
+  assert.equal(await l.load(req()), null);
+  l.retryFailed();
+  assert.ok(await l.load(req()));
+});
+
+test('totalText·routeNotice: 바로 옆 구간은 직선 거리로 더하고 실제 값으로 본다', () => {
+  const r = new Map([[2, route({ distanceM: 900, minutes: 12 })]]);
+  assert.equal(totalText([null, 9, 800], 'walk', r), '총 909m · 걸어서 13분');
+  assert.equal(totalText([null, 0, 800], 'walk', r), '총 900m · 걸어서 12분');
+  assert.equal(totalText([null, 9], 'walk', NO_ROUTES), '총 9m · 걸어서 약 1분');
+  assert.equal(totalText([null, 30, 800], 'walk', r), '총 830m · 걸어서 약 16분');
+  assert.equal(shortLegCount([null, 9, 800, 29]), 2);
+  assert.match(routeNotice(3, 1, true, 1)!, /바로 옆 장소/);
+  assert.match(routeNotice(4, 1, true, 1)!, /실선은.*점선은/);
 });
 
 test('createRouteLoader: 오래된 구간부터 비운다', async () => {
