@@ -319,6 +319,19 @@
 - 실패 `{ "ok": false, "error": { "code", "message" } }`: `BAD_REQUEST` 400, `AUTH_REQUIRED` 401(토큰 없음·잘못됨), `FORBIDDEN` 403(최고 관리자 아님), `CONFIG_MISSING` 500(`HIKERAPI_KEY` 없음), `UPSTREAM_FAILED` 502.
 - 함수는 사용자 토큰으로 `rpc/is_super_admin`을 불러 권한을 확인한다. HikerAPI 키는 응답·로그에 남기지 않는다. 게이트웨이 JWT 검증은 끈다(`verify_jwt = false`).
 
+## 서랍 (2026-12-02 추가, 마이그레이션 `20261202210000_bookmark_drawer.sql`, 설계 `docs/product/bookmark-drawer.md`)
+
+앱이 supabase-js로 직접 부른다. 모두 로그인 회원만 실행할 수 있고 본인 장소만 다룬다. 로그인하지 않았으면 42501, 입력 형식이 틀리면 22023 `BAD_REQUEST`다.
+
+| 함수 | 입력 | 결과 |
+| --- | --- | --- |
+| `start_drawer()` | 없음 | 서랍을 시작한 시각. 예정일이 없는 안 간 장소에 예정일을 정한다. 여러 번 불러도 시작 시각은 그대로다 |
+| `drawer_holds()` | 없음 | `[{place_id, kind, until_on}]`. 약속에 들어 시듦을 멈춘 장소와 마지막 날(한국 날짜). `kind`는 `course`, `poll`이며 앱은 모르는 값도 약속으로 처리한다. 약속이 끝나고 7일까지 포함한다 |
+| `take_out_places(p_place_ids)` | 장소 id 1~1000개 | 바뀐 장소의 `[{id, fade_from, drawer_on}]`. 없는 장소, 남의 장소, 가 본 곳, 나중에 갈 곳은 건너뛴다 |
+| `set_place_later(p_place_id, p_later)` | 장소 id, 여부 | `[{id, fade_from, later_at, drawer_on}]`. 장소가 없으면 P0002 `NOT_FOUND` |
+
+`places`에 `fade_from`, `later_at`, `drawer_on`이 추가됐고 조회 권한은 기존과 같다(본인 행). `drawer_on`은 서랍으로 내려갈 예정일(한국 날짜)이며 null이면 예정이 없다. 지금 서랍에 있는지는 앱이 예정일, 마감일, 약속으로 계산한다(`app/src/lib/fading.ts` `placeFadeStage`).
+
 ## 알려진 한계 (2026-12-01)
 - 사용자 토큰처럼 보이는 위조 JWT 중 서명 키로 판단할 수 없는 것(HS256, 모르는 `kid`)을 보내면 요청마다 `GET /auth/v1/user`를 한 번 부른다. 그 경로의 한도가 차도 ES256 토큰을 가진 회원은 영향이 없다. 이 호출 자체에는 호출 제한이 없다 (IP 한도는 분석 단계에서만 쓴다).
 - 계정을 삭제해도(`auth.users` cascade) Storage `thumbnails/{user_id}/` 파일은 남는다. 계정 삭제 기능을 만들 때 함께 지운다.

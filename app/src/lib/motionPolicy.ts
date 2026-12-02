@@ -1,9 +1,9 @@
 /**
  * 모션·햅틱 규칙 (순수 함수). 원칙은 docs/product/motion.md 2절, 값은 theme/tokens.ts.
- * staggerDelay·flyAwayFrame 은 UI 스레드(worklet)에서도 부른다.
+ * staggerDelay·flyAwayFrame·drawerFrame 은 UI 스레드(worklet)에서도 부른다.
  * 화면은 이 규칙을 직접 부르지 않고 components/PressableScale.tsx · components/Motion.tsx · lib/haptics.ts 를 쓴다.
  */
-import { momentMotion, motion, press } from '../theme/tokens.ts';
+import { drawerMotion, momentMotion, motion, press } from '../theme/tokens.ts';
 
 /** 누름 피드백 종류 (tokens.press 의 키) */
 export type PressFeedback = keyof typeof press.scale;
@@ -107,4 +107,12 @@ export function flyAwayFrame(progress: number, screenWidth: number, reduceMotion
     translateX: p * screenWidth * motion.flyAwayDistance,
     rotateDeg: p * motion.flyAwayRotateDeg,
   };
+}
+
+/** 서랍으로 내려가거나(down) 꺼내지는(up) 진행률(0~1)의 모습. '동작 줄이기'면 제자리에서 옅어지기만 한다 */
+export function drawerFrame(progress: number, direction: 'down' | 'up', reduceMotion: boolean) {
+  'worklet';
+  const p = Math.min(1, Math.max(0, progress));
+  const distance = direction === 'down' ? drawerMotion.dropDistance : -drawerMotion.riseDistance;
+  return { opacity: 1 - p, translateY: reduceMotion ? 0 : p * distance };
 }

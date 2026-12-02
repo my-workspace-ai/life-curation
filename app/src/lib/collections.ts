@@ -220,7 +220,7 @@ export type CollectionCard =
 
 const TIMING_SUBTITLE: Record<TimingStatus, string> = {
   endingSoon: '일주일 안에 끝나는 곳',
-  soonForgotten: '저장하고 한 달 넘게 안 간 곳',
+  soonForgotten: '일주일 안에 서랍으로 내려갈 곳',
 };
 
 /**

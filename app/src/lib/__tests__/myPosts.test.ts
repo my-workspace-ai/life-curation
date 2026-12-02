@@ -6,6 +6,7 @@ import {
   POSTS_SELECT,
   POSTS_SELECT_LEGACY,
   POSTS_SELECT_NO_DEADLINE,
+  POSTS_SELECT_NO_DRAWER,
   POSTS_SELECT_NO_VISITS,
   selectPostsWithFallback,
   thumbnailPublicUrl,
@@ -232,7 +233,7 @@ test('selectPostsWithFallback: 컬럼 이름 없는 42703 이 두 번이면 기�
     used.push(select);
     return select === POSTS_SELECT_LEGACY ? { data: [], error: null } : { data: null, error: { code: '42703', message: 'undefined column' } };
   });
-  assert.deepEqual(used, [POSTS_SELECT, POSTS_SELECT_NO_DEADLINE, POSTS_SELECT_NO_VISITS, POSTS_SELECT_LEGACY]);
+  assert.deepEqual(used, [POSTS_SELECT, POSTS_SELECT_NO_DRAWER, POSTS_SELECT_NO_DEADLINE, POSTS_SELECT_NO_VISITS, POSTS_SELECT_LEGACY]);
   assert.equal(r.error, null);
 
   // 중간 조회가 다른 이유로 실패하면 그 결과를 그대로 돌려준다

@@ -23,6 +23,7 @@ import { analyzeWithAuth } from '@/lib/analyzeWithAuth';
 import { LINK_SOURCE, shortLinkLabel } from '@/lib/analyzeDeepLink';
 import { haptic } from '@/lib/haptics';
 import { OPEN_ALL_MAX } from '@/lib/placeList';
+import { takeOutPost } from '@/lib/drawerClient';
 import { extractUrlFromPayloads } from '@/lib/extractUrl';
 import { loadForgottenReminder, type ForgottenReminder } from '@/lib/forgottenReminder';
 import { markReminderShown } from '@/lib/reminderLogStorage';
@@ -180,6 +181,19 @@ export default function HandleShare() {
       cancelled = true;
     };
   }, [outcome, notice]);
+
+  // 이미 저장한 게시물을 다시 공유했으면 서랍에 있던 장소를 꺼낸다 (docs/product/bookmark-drawer.md 6절)
+  const existingPostId = outcome?.ok && notice?.kind === 'existing' ? (outcome.saved?.postId ?? null) : null;
+  useEffect(() => {
+    if (!existingPostId) return;
+    let cancelled = false;
+    void takeOutPost(existingPostId).then((n) => {
+      if (n > 0 && !cancelled) setNotice({ kind: 'existing', text: `이미 저장한 게시물이에요. 서랍에 있던 ${n}곳을 꺼냈어요` });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [existingPostId]);
 
   const failure = outcome && !outcome.ok ? describeFailure(outcome) : null;
   const httpStatus =

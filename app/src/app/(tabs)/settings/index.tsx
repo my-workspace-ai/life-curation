@@ -5,6 +5,7 @@ import { ActivityIndicator, Alert, Platform, ScrollView, StyleSheet, Text, View 
 
 import { BackgroundShareCard } from '@/components/BackgroundShareCard';
 import { Button } from '@/components/Button';
+import { DrawerNudgeSetting } from '@/components/DrawerNudgeSetting';
 import { FasterSaveGuide } from '@/components/FasterSaveGuide';
 import { KakaoLoginButton } from '@/components/KakaoLoginButton';
 import { Message } from '@/components/Message';
@@ -43,6 +44,11 @@ export default function SettingsScreen() {
         ) : null}
         <FasterSaveGuide />
       </Section>
+      {authAvailable ? (
+        <Section title="알림">
+          <DrawerNudgeSetting />
+        </Section>
+      ) : null}
       <SchemeSection />
       <Section title="도움말">
         <PressableScale

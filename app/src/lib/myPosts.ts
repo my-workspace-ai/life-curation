@@ -13,9 +13,12 @@ const PLACE_COLUMNS = 'id, position, place_name, address, category, recommended_
 /**
  * supabase-js select 문 (places 는 position 순으로 다시 정렬한다).
  * origin·updated_at 은 장소 편집 마이그레이션(20261202110000), visited_at·visit_note 는 가 봤어요 마이그레이션(20261202120000),
- * ends_on·ends_reason 은 마감일 마이그레이션(20261202160000) 이후 컬럼
+ * ends_on·ends_reason 은 마감일 마이그레이션(20261202160000), fade_from·later_at·drawer_on 은 서랍 마이그레이션(20261202210000) 이후 컬럼
  */
-export const POSTS_SELECT = `${POST_COLUMNS}, places(${PLACE_COLUMNS}, origin, updated_at, visited_at, visit_note, ends_on, ends_reason)`;
+export const POSTS_SELECT = `${POST_COLUMNS}, places(${PLACE_COLUMNS}, origin, updated_at, visited_at, visit_note, ends_on, ends_reason, fade_from, later_at, drawer_on)`;
+
+/** 서랍 마이그레이션 전 서버용 (fade_from·later_at·drawer_on 없음) */
+export const POSTS_SELECT_NO_DRAWER = `${POST_COLUMNS}, places(${PLACE_COLUMNS}, origin, updated_at, visited_at, visit_note, ends_on, ends_reason)`;
 
 /** 마감일 마이그레이션 전 서버용 (ends_on·ends_reason 없음) */
 export const POSTS_SELECT_NO_DEADLINE = `${POST_COLUMNS}, places(${PLACE_COLUMNS}, origin, updated_at, visited_at, visit_note)`;
@@ -27,10 +30,10 @@ export const POSTS_SELECT_NO_VISITS = `${POST_COLUMNS}, places(${PLACE_COLUMNS},
 export const POSTS_SELECT_LEGACY = `${POST_COLUMNS}, places(${PLACE_COLUMNS})`;
 
 /** 새 문 → 옛 문 순서 */
-const POSTS_SELECTS = [POSTS_SELECT, POSTS_SELECT_NO_DEADLINE, POSTS_SELECT_NO_VISITS, POSTS_SELECT_LEGACY] as const;
+const POSTS_SELECTS = [POSTS_SELECT, POSTS_SELECT_NO_DRAWER, POSTS_SELECT_NO_DEADLINE, POSTS_SELECT_NO_VISITS, POSTS_SELECT_LEGACY] as const;
 
 /** 마이그레이션으로 늘어난 컬럼 (오류 메시지에서 찾는다) */
-const OPTIONAL_COLUMNS = ['origin', 'updated_at', 'visited_at', 'visit_note', 'ends_on', 'ends_reason'] as const;
+const OPTIONAL_COLUMNS = ['origin', 'updated_at', 'visited_at', 'visit_note', 'ends_on', 'ends_reason', 'fade_from', 'later_at', 'drawer_on'] as const;
 const MISSING = /does not exist|could not find/i;
 
 const columnPattern = (col: string) => new RegExp(`\\b${col}\\b`);
@@ -55,7 +58,7 @@ type SelectResult = { data: unknown; error: { message: string; code?: string } |
 /**
  * 새 select 문으로 조회하고, 컬럼이 없어 실패하면 더 적은 컬럼으로 다시 조회한다.
  * - 없다는 컬럼 이름이 메시지에 있으면 그 컬럼이 빠진 첫 문으로 (예: origin 이면 바로 LEGACY, visited_at 이면 NO_VISITS)
- * - 이름이 없으면 한 단계씩 (NO_DEADLINE → NO_VISITS → LEGACY)
+ * - 이름이 없으면 한 단계씩 (NO_DRAWER → NO_DEADLINE → NO_VISITS → LEGACY)
  * `run` 은 select 문을 받아 supabase-js 쿼리를 실행하는 함수 (테스트에서는 가짜).
  */
 export async function selectPostsWithFallback(run: (select: string) => PromiseLike<SelectResult>): Promise<SelectResult> {
@@ -89,6 +92,14 @@ export interface SavedPlace extends Place {
   /** 마감일 'YYYY-MM-DD' (팝업·기간 한정). 없거나 마이그레이션 전 서버면 null */
   endsOn?: string | null;
   endsReason?: EndsReason | null;
+  /** 시듦을 다시 센 시각(ISO). null 이면 저장 시각부터 센다 */
+  fadeFrom?: string | null;
+  /** 나중에 갈 곳으로 표시한 시각(ISO) */
+  laterAt?: string | null;
+  /** 서랍으로 내려갈 예정일 'YYYY-MM-DD' (한국 날짜). null = 예정 없음 */
+  drawerOn?: string | null;
+  /** 약속(코스·투표)에 들어가 시듦을 멈춘 정보. 앱이 drawer_holds 결과를 합쳐 넣는다 (drawer.ts) */
+  hold?: { kind: string; until: string } | null;
 }
 
 /** places 행(또는 places 함수 응답의 place) → SavedPlace. 이름이 없으면 null */
@@ -105,6 +116,9 @@ export function toSavedPlace(raw: unknown): SavedPlace | null {
     visitNote: typeof raw.visit_note === 'string' && raw.visit_note.trim() !== '' ? raw.visit_note : null,
     endsOn: deadline?.endsOn ?? null,
     endsReason: deadline?.endsReason ?? null,
+    fadeFrom: typeof raw.fade_from === 'string' && raw.fade_from !== '' ? raw.fade_from : null,
+    laterAt: typeof raw.later_at === 'string' && raw.later_at !== '' ? raw.later_at : null,
+    drawerOn: typeof raw.drawer_on === 'string' && raw.drawer_on !== '' ? raw.drawer_on : null,
   };
 }
 
