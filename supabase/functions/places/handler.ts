@@ -10,6 +10,11 @@ import type { KakaoCategoryCode, NearbySuggestion, SearchResult } from "../_shar
 import { NEARBY_SAVED_RADIUS_M, boundingBox, haversineMeters, mergeSuggestions, pickNearbySaved, toPlaceRow } from "../_shared/nearby.ts";
 import type { NearbyCenter, NearbySaved, PlaceRow } from "../_shared/nearby.ts";
 import { buildMapLinks } from "../_shared/maps.ts";
+import {
+  COURSE_CANDIDATES_MAX, SLOT_FILL_CODES, TRANSPORTS, TRANSPORT_RULES,
+  arrangeSaved, centroid, fillAnchor, legDistances, neighbors, normalizeSlots, pickFill,
+} from "../_shared/course.ts";
+import type { CourseCandidate, CourseSlot, LatLng, Transport } from "../_shared/course.ts";
 import type { MapLinks } from "../_shared/maps.ts";
 import { RPC_TIMEOUT_MS, SAVE_LIMITS } from "../_shared/posts.ts";
 import { authHeaders, normalizeSupabaseUrl } from "../_shared/supabase.ts";
@@ -111,8 +116,30 @@ export interface NearbyBody {
   suggestions: NearbySuggestion[];
 }
 
+/** 계약 CourseStop (코스 미리보기 한 칸) */
+export interface CourseStop {
+  slot: CourseSlot;
+  source: "saved" | "suggested";
+  place_id: string | null;
+  place_name: string;
+  address: string | null;
+  category: string | null;
+  lat: number;
+  lng: number;
+  naver_map_url: string;
+  kakao_map_url: string;
+  /** 바로 앞 칸에서 직선 거리 (m). 첫 칸은 null */
+  leg_distance_m: number | null;
+}
+
+export interface CourseBody {
+  ok: true;
+  course: { transport: Transport; stops: CourseStop[]; missing: CourseSlot[]; total_distance_m: number };
+}
+
 type Body =
   | { ok: true; results: SearchResult[] }
+  | CourseBody
   | { ok: true; place: SavedPlace }
   | NearbyBody
   | { ok: false; error: { code: PlacesErrorCode; message: string } };
@@ -451,8 +478,10 @@ async function runPlaces(req: Request, deps: PlacesDeps, log: (l: string) => voi
     }
     case "nearby":
       return await nearby(body, deps, log, userId, ctx);
+    case "course":
+      return await course(body, deps, log, userId, ctx);
     default:
-      throw new PlacesFailure("BAD_REQUEST", "action은 search·add·update·nearby 중 하나여야 합니다");
+      throw new PlacesFailure("BAD_REQUEST", "action은 search·add·update·nearby·course 중 하나여야 합니다");
   }
 }
 
@@ -588,4 +617,115 @@ async function nearby(body: Record<string, unknown>, deps: PlacesDeps, log: (l: 
       (failDetail ? ` detail=${JSON.stringify(truncate(redact(failDetail, [apiKey, ctx.token, ctx.anonKey]), LOG_TEXT_MAX))}` : ""),
   );
   return json({ ok: true, center: { place_name: center.place_name, lat: center.lat, lng: center.lng }, saved, suggestions }, 200);
+}
+
+// ---------------------------------------------------------------- course
+
+/** course 요청 본문 검증 → 후보 id·칸·이동수단 */
+export function parseCourseRequest(body: Record<string, unknown>): { placeIds: string[]; slots: CourseSlot[]; transport: Transport } {
+  const ids = body.placeIds;
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > COURSE_CANDIDATES_MAX || !ids.every(isUuid)) {
+    throw new PlacesFailure("BAD_REQUEST", `placeIds는 1~${COURSE_CANDIDATES_MAX}개의 uuid 배열이어야 합니다`);
+  }
+  const rawSlots = body.slots;
+  const slots = Array.isArray(rawSlots) ? normalizeSlots(rawSlots) : [];
+  if (!Array.isArray(rawSlots) || slots.length === 0 || slots.length !== rawSlots.length) {
+    throw new PlacesFailure("BAD_REQUEST", "slots는 lunch·sight·cafe·dinner 중 1~4개(중복 없이)여야 합니다");
+  }
+  const transport = body.transport;
+  if (typeof transport !== "string" || !(TRANSPORTS as readonly string[]).includes(transport)) {
+    throw new PlacesFailure("BAD_REQUEST", "transport는 walk·transit·car 중 하나여야 합니다");
+  }
+  return { placeIds: [...new Set(ids as string[])], slots, transport: transport as Transport };
+}
+
+type FillOutcome = { ok: true; results: SearchResult[] } | { ok: false; detail: string };
+
+/** 빈 칸 하나의 카카오 후보: 코드 순서대로 시도해 결과가 있는 첫 코드 (실패는 detail만 남기고 다음 코드) */
+async function fillCandidates(slot: CourseSlot, anchor: LatLng, radiusM: number, apiKey: string, fetch: FetchLike): Promise<FillOutcome> {
+  const details: string[] = [];
+  for (const code of SLOT_FILL_CODES[slot]) {
+    try {
+      const docs = await searchCategory(code, anchor, { apiKey, fetch, timeoutMs: KAKAO_SEARCH_TIMEOUT_MS }, radiusM);
+      const results = docs.map(toSearchResult).filter((r): r is SearchResult => r !== null);
+      if (results.length > 0) return { ok: true, results };
+    } catch (e) {
+      const detail = e instanceof KakaoError ? `${e.message}${e.detail ? `: ${e.detail}` : ""}` : safeDetail(e, [apiKey]);
+      details.push(redact(`${code} ${detail}`, [apiKey]));
+    }
+  }
+  return details.length > 0 ? { ok: false, detail: details.join(" / ") } : { ok: true, results: [] };
+}
+
+async function course(body: Record<string, unknown>, deps: PlacesDeps, log: (l: string) => void, userId: string, ctx: SupabaseCtx): Promise<Response> {
+  const req = parseCourseRequest(body);
+  await consumeUserQuota(deps, userId, log);
+  const rule = TRANSPORT_RULES[req.transport];
+
+  // 1. 후보 (본인 장소만, RLS + user_id 조건). 남의 id·없는 id는 조용히 빠진다
+  const raw = await restSelect(ctx, "course candidates", new URLSearchParams({
+    select: PLACE_ROW_COLUMNS,
+    id: `in.(${req.placeIds.join(",")})`,
+    user_id: `eq.${userId}`,
+    limit: String(COURSE_CANDIDATES_MAX),
+  }));
+  const candidates: CourseCandidate[] = rows(raw)
+    .filter((r): r is PlaceRow & { lat: number; lng: number } => r.lat !== null && r.lng !== null)
+    .map((r) => ({ id: r.id, place_name: r.place_name, address: r.address, category: r.category, lat: r.lat, lng: r.lng }));
+  if (candidates.length === 0) {
+    throw new PlacesFailure("BAD_REQUEST", "지도 위치가 있는 저장 장소가 없어 코스를 짤 수 없어요 (좌표 없음)");
+  }
+
+  // 2. 저장 장소 배치
+  const arranged = arrangeSaved(candidates, req.slots, rule.legMaxM);
+  type Draft = Omit<CourseStop, "leg_distance_m" | "naver_map_url" | "kakao_map_url">;
+  const drafts: Array<Draft | null> = arranged.map((c, i) =>
+    c ? { slot: req.slots[i], source: "saved", place_id: c.id, place_name: c.place_name, address: c.address, category: c.category, lat: c.lat, lng: c.lng } : null
+  );
+
+  // 3. 빈 칸 채우기: 카카오 후보는 저장 장소 배치 기준점으로 병렬 조회, 고르기는 앞에서부터 (앞서 채운 곳을 이웃·제외에 반영)
+  const apiKey = deps.kakaoRestApiKey;
+  const fallback = centroid(candidates);
+  const emptyIdx = drafts.map((d, i) => (d ? -1 : i)).filter((i) => i >= 0);
+  const fetched = new Map<number, FillOutcome>();
+  if (apiKey && emptyIdx.length > 0) {
+    const outcomes = await Promise.all(emptyIdx.map((i) => {
+      const anchor = fillAnchor(drafts, i, fallback) as LatLng;
+      return fillCandidates(req.slots[i], anchor, rule.fillRadiusM, apiKey, deps.fetch);
+    }));
+    emptyIdx.forEach((i, k) => fetched.set(i, outcomes[k]));
+  }
+  const excludeNames = candidates.map((c) => c.place_name);
+  const failDetails: string[] = [];
+  for (const i of emptyIdx) {
+    const outcome = fetched.get(i);
+    if (!outcome) continue;
+    if (!outcome.ok) {
+      failDetails.push(outcome.detail);
+      continue;
+    }
+    const { prev, next } = neighbors(drafts, i);
+    const anchor = fillAnchor(drafts, i, fallback) as LatLng;
+    const taken = drafts.filter((d): d is Draft => d !== null).map((d) => d.place_name);
+    const r = pickFill(outcome.results, prev, next, anchor, [...excludeNames, ...taken]);
+    if (r) drafts[i] = { slot: req.slots[i], source: "suggested", place_id: null, place_name: r.place_name, address: r.address, category: r.category, lat: r.lat, lng: r.lng };
+  }
+
+  // 4. 거리·지도 링크
+  const filled = drafts.filter((d): d is Draft => d !== null);
+  const missing = req.slots.filter((_, i) => drafts[i] === null);
+  const { legs, total } = legDistances(filled);
+  const stops: CourseStop[] = filled.map((d, i) => ({
+    ...d,
+    ...placeMapLinks({ place_name: d.place_name, address: d.address, category: d.category, recommended_menu: [], mood: null, lat: d.lat, lng: d.lng }),
+    leg_distance_m: legs[i],
+  }));
+  const kakaoState = !apiKey ? "off" : failDetails.length === 0 ? "ok" : "partial";
+  log(
+    `[places] course candidates=${candidates.length} slots=${req.slots.join(",")} transport=${req.transport} ` +
+      `saved=${stops.filter((s) => s.source === "saved").length} suggested=${stops.filter((s) => s.source === "suggested").length} ` +
+      `missing=${missing.length} total_m=${total} kakao=${kakaoState}` +
+      (failDetails.length ? ` detail=${JSON.stringify(truncate(redact(failDetails.join(" / "), [apiKey, ctx.token, ctx.anonKey]), LOG_TEXT_MAX))}` : ""),
+  );
+  return json({ ok: true, course: { transport: req.transport, stops, missing, total_distance_m: total } }, 200);
 }

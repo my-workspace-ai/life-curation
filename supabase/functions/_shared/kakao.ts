@@ -95,8 +95,8 @@ async function kakaoDocuments(url: string, what: string, opts: KakaoSearchOption
 // ---------------------------------------------------------------- 카테고리 검색 (주변 추천)
 
 export const KAKAO_CATEGORY_URL = "https://dapi.kakao.com/v2/local/search/category.json";
-/** 음식점·카페 (카카오 category_group_code) */
-export type KakaoCategoryCode = "FD6" | "CE7";
+/** 음식점·카페·관광명소·문화시설 (카카오 category_group_code). AT4·CT1은 코스 볼거리 칸 채우기용 */
+export type KakaoCategoryCode = "FD6" | "CE7" | "AT4" | "CT1";
 /** 주변 추천 카테고리 검색 반경 (m, 계약) */
 export const NEARBY_KAKAO_RADIUS_M = 800;
 
@@ -119,9 +119,14 @@ export function categorySearchUrl(code: KakaoCategoryCode, lat: number, lng: num
   return `${KAKAO_CATEGORY_URL}?${params}`;
 }
 
-/** 카테고리 검색 → documents 배열 (원본, 거리순). 실패는 KakaoError (기본 타임아웃 3초) */
-export function searchCategory(code: KakaoCategoryCode, center: { lat: number; lng: number }, opts: KakaoSearchOptions): Promise<unknown[]> {
-  return kakaoDocuments(categorySearchUrl(code, center.lat, center.lng, NEARBY_KAKAO_RADIUS_M, opts.size ?? KAKAO_SIZE_MAX), "카카오 카테고리 검색", opts);
+/** 카테고리 검색 → documents 배열 (원본, 거리순). 반경 기본값은 주변 추천 800m. 실패는 KakaoError (기본 타임아웃 3초) */
+export function searchCategory(
+  code: KakaoCategoryCode,
+  center: { lat: number; lng: number },
+  opts: KakaoSearchOptions,
+  radiusM: number = NEARBY_KAKAO_RADIUS_M,
+): Promise<unknown[]> {
+  return kakaoDocuments(categorySearchUrl(code, center.lat, center.lng, radiusM, opts.size ?? KAKAO_SIZE_MAX), "카카오 카테고리 검색", opts);
 }
 
 /**

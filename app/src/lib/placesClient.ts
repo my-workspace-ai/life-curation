@@ -4,6 +4,7 @@
  */
 import { parseRetryAfter } from './analyzeClient.ts';
 import { toSavedPlace, type SavedPlace } from './myPosts.ts';
+import { parseCourseBody, type CoursePlan, type CourseSlot, type Transport } from './course.ts';
 
 // ---- 계약 타입 ----
 export type PlacesErrorCode =
@@ -87,6 +88,9 @@ export interface NearbyResult {
 }
 
 export type NearbyOutcome = ({ ok: true } & NearbyResult) | PlacesFailure;
+
+/** course action 결과 (계약 "코스 만들기 — course action") */
+export type CourseOutcome = { ok: true; plan: CoursePlan } | PlacesFailure;
 
 /** 입력 상한 (계약: 저장과 같음) */
 export const LIMITS = {
@@ -311,6 +315,14 @@ export function createPlacesClient(config: PlacesConfig) {
       const parsed = parseNearbyBody(r.body);
       if (parsed === null) return failure('INVALID_RESPONSE', '예상하지 못한 응답 형식이에요 (saved·suggestions).');
       return { ok: true, ...parsed };
+    },
+    /** 코스 미리보기 (읽기만 하므로 네트워크 오류는 짧게 다시 보낸다. 카카오 호출이 여러 번이라 응답이 늦을 수 있다) */
+    async course(placeIds: string[], slots: CourseSlot[], transport: Transport, accessToken: string | null): Promise<CourseOutcome> {
+      const r = await call({ action: 'course', placeIds, slots, transport }, accessToken, true);
+      if (r.kind === 'fail') return r.failure;
+      const plan = parseCourseBody(r.body);
+      if (plan === null) return failure('INVALID_RESPONSE', '예상하지 못한 응답 형식이에요 (course).');
+      return { ok: true, plan };
     },
   };
 }

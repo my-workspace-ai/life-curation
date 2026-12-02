@@ -190,7 +190,7 @@
 | `AUTH_REQUIRED` | 401 | 사용자 토큰이 없거나 검증 실패. RPC 401·403은 토큰 오류 코드(GoTrue `bad_jwt`·`session_not_found`·`session_expired`·`user_not_found`, PostgREST `PGRST301`~`PGRST303`)일 때만 |
 | `NOT_FOUND` | 404 | 게시물·장소가 없거나 본인 것이 아님 |
 | `LIMIT_EXCEEDED` | 409 | 게시물당 장소 20개 초과 |
-| `RATE_LIMITED` | 429 | 사용자당 `search`·`nearby` 합산 시간 60회·하루 300회 초과 (`Retry-After` 헤더). 한도는 요청 형식 검증 뒤, 기준 장소 조회 전에 차감하므로 404·좌표 없음 응답도 1회로 센다 |
+| `RATE_LIMITED` | 429 | 사용자당 `search`·`nearby`·`course` 합산 시간 60회·하루 300회 초과 (`Retry-After` 헤더). 한도는 요청 형식 검증 뒤, 기준 장소 조회 전에 차감하므로 404·좌표 없음 응답도 1회로 센다 |
 | `SEARCH_FAILED` | 502 | 카카오 검색 실패·시간 초과(3초) |
 | `CONFIG_MISSING` | 500 | `KAKAO_REST_API_KEY` 등 서버 설정 없음 |
 | `SERVICE_UNAVAILABLE` | 503 | auth 서버·PostgREST 장애, 게이트웨이 키 오류(`Invalid API key`), RPC 5xx·네트워크 오류. 서버 설정 문제로 앱이 로그아웃하지 않도록 401과 구분한다 |
@@ -210,6 +210,24 @@
 - `places`에 `visited_at timestamptz`(null = 아직 안 감), `visit_note text`(null 허용, 앞뒤 공백 뺀 1~200자) 추가.
 - 앱은 함수를 거치지 않고 supabase-js로 `rpc/set_place_visit(p_place_id uuid, p_visited boolean, p_note text)`를 부른다. security definer, `set search_path = ''`, 소유자 = `auth.uid()` 검증(아니면 예외 `NOT_FOUND`, errcode `P0002`), `p_note`는 앞뒤 공백 문자(탭·줄바꿈·CR·유니코드 공백 포함)를 지운 뒤 빈 문자열이면 null, 200자(코드 포인트) 초과면 예외 `BAD_REQUEST`(errcode `22023`). `p_visited = true`면 `visited_at`을 기존 값이 있으면 유지, 없으면 `now()`로 두고 `visit_note`를 p_note로 바꾼다. `false`면 `visited_at`·`visit_note`를 모두 null로. `updated_at = now()`. 반환은 바뀐 `public.places` 행. `authenticated`에게만 실행 권한.
 - My Page·상세 조회의 `places` select에 `visited_at`, `visit_note`를 더한다. 마이그레이션 전 서버에서는 기존 대체 조회(`selectPostsWithFallback`)가 컬럼 없음(42703)을 처리한다.
+
+### 코스 만들기 — `course` action (2026-12-02 추가)
+요청 `{ "action": "course", "placeIds": ["<uuid>", ...], "slots": ["lunch", "sight", "cafe", "dinner"], "transport": "walk" }` → 성공 `{ "ok": true, "course": { "transport", "stops": [CourseStop], "missing": [slot], "total_distance_m" } }`.
+- `placeIds`: 후보로 쓸 본인 저장 장소 1~30개(uuid, 중복은 하나로). 사용자 토큰으로 PostgREST를 조회하므로 남의 것·없는 id는 빠진다. 좌표가 있는 후보가 하나도 없으면 400 `BAD_REQUEST`(message에 좌표 없음).
+- `slots`: `lunch`(점심)·`sight`(볼거리)·`cafe`(카페)·`dinner`(저녁) 중 1~4개, 중복 불가. 응답은 항상 이 순서다. `transport`: `walk`·`transit`·`car`.
+- 장소 종류는 `category` 문자열로 정한다. 카페·커피·디저트·베이커리 등은 카페, 관광·공원·전시·미술관·데이트 등은 볼거리, 숙소·술집·주점·바는 후보에서 뺀다. 나머지 음식 카테고리는 식사(점심·저녁)다. category가 없는 장소는 배치하지 않는다.
+- 저장 장소 배치: 칸마다 그 종류의 후보 또는 빈 칸으로 모든 조합을 따져 ① 이동수단 구간 상한(직선 거리, 걷기 1.5km·대중교통 5km·자동차 15km)을 넘는 구간 수가 적은 순 ② 채운 칸이 많은 순 ③ 총 거리가 짧은 순으로 고른다. 한 장소는 한 칸에만 놓는다.
+- 빈 칸 채우기: 카카오 카테고리 검색(`FD6` 식사, `AT4` 뒤 결과가 없으면 `CT1` 볼거리, `CE7` 카페)을 빈 칸마다 호출한다. 기준점은 앞 칸 저장 장소, 없으면 뒤 칸, 둘 다 없으면 후보 좌표 평균이다. 반경은 걷기 800m·대중교통 2km·자동차 5km. 결과 중 이름이 후보 장소·코스의 다른 칸과 같은 곳은 빼고, 앞 칸과 뒤 칸까지 거리 합이 가장 짧은 곳을 고른다. 카카오 실패·결과 없음·`KAKAO_REST_API_KEY` 없음이면 그 칸은 `missing`에 넣고 200으로 응답한다.
+- `CourseStop` = `{ "slot", "source" ("saved" | "suggested"), "place_id" (saved면 places.id, 아니면 null), "place_name", "address", "category", "lat", "lng", "naver_map_url", "kakao_map_url", "leg_distance_m" (바로 앞 칸에서 직선 거리 m 정수, 첫 칸 null) }`. `total_distance_m`은 `leg_distance_m` 합.
+- 호출 한도는 `search`·`nearby`와 같은 사용자당 시간 60회·하루 300회를 함께 쓴다(`course` 1회 = 1회). 카카오 호출은 칸마다 3초, 최대 5번(볼거리 칸은 2번까지).
+
+### 코스 저장·후기 (2026-12-02 추가, 마이그레이션 `20261202130000_courses.sql`)
+- 테이블 `courses`(제목·동네·날짜·이동수단·인원·상태 `planned|active|done`·`is_public`·총 거리), `course_stops`(칸 순서·slot·source·`place_id` (places on delete set null)·이름·주소·카테고리·좌표·지도 링크·구간 거리), `reviews`(칸당 1개: `rating` 1~5, `body` null 또는 1~500자, `visited_at`). RLS 본인 행만. `authenticated` 권한은 `courses`·`reviews` select·delete, `course_stops` select. 코스를 지우면 칸·후기가 cascade로 지워진다.
+- 앱은 함수를 거치지 않고 supabase-js로 RPC를 부른다(모두 security definer, `set search_path = ''`, `authenticated`만 실행).
+  - `rpc/save_course(p_title text, p_region_label text, p_course_date date, p_transport text, p_party_size smallint, p_stops jsonb) → uuid`: `p_stops`는 `CourseStop` 배열(1~4개, 코스 순서, slot 중복 불가). 제목 1~60자, 동네 60자 이하, 인원 1~20. `place_id`가 본인 장소가 아니면 null로 저장한다. 사용자당 코스 200개를 넘으면 `LIMIT_EXCEEDED`(errcode `22023`), 형식 오류는 `BAD_REQUEST`(22023), 길이·지도 URL 접두사·좌표 범위는 테이블 check 제약(23514)이 막는다.
+  - `rpc/set_course_status(p_course_id uuid, p_status text) → courses`: `planned` ↔ `done`만 (`active`는 2차 방문 감지에서 연다). 없거나 남의 것이면 `NOT_FOUND`(P0002).
+  - `rpc/save_stop_review(p_stop_id uuid, p_rating smallint, p_body text) → reviews`: 칸 후기 저장·수정(있으면 덮어씀). 글은 앞뒤 공백을 지우고 비면 null, 500자 초과는 `BAD_REQUEST`. 칸이 저장 장소를 가리키면 그 장소의 `visited_at`이 비어 있을 때 `now()`로 채운다(`visit_note`는 그대로).
+- 조회: `courses` select + `course_stops(..., reviews(...))` 중첩 select. 삭제: `courses`·`reviews` 행 직접 삭제.
 
 ### DB (마이그레이션 `20261202110000_place_editing.sql`)
 - `places`에 `origin text not null default 'ai' check (origin in ('ai', 'user'))`, `updated_at timestamptz not null default now()` 추가. 함수로 추가·수정한 장소는 `origin = 'user'`.

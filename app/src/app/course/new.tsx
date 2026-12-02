@@ -1,0 +1,308 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { router, useFocusEffect } from 'expo-router';
+import { ActivityIndicator, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+
+import { Button } from '@/components/Button';
+import { ChoiceChips, type Choice } from '@/components/ChoiceChips';
+import { CourseStopRow } from '@/components/CourseStopRow';
+import { Message } from '@/components/Message';
+import { authDeps, useSession } from '@/lib/auth';
+import {
+  classifyCourseError,
+  COURSE_TITLE_MAX,
+  courseDateOptions,
+  courseRegions,
+  defaultCourseTitle,
+  describeCourseError,
+  SAVE_COURSE_RPC,
+  saveCourseArgs,
+  SLOT_LABEL,
+  SLOT_ORDER,
+  TRANSPORT_LABEL,
+  TRANSPORTS,
+  type CoursePlan,
+  type CourseSlot,
+  type Transport,
+} from '@/lib/course';
+import { selectPostsWithFallback, toSavedPosts, type SavedPost } from '@/lib/myPosts';
+import { formatDistance } from '@/lib/nearby';
+import { describePlacesFailure, placesClient, withPlacesAuth } from '@/lib/placesClient';
+import { SUPABASE_URL, supabase } from '@/lib/supabase';
+import { fontSize, fontWeight, lineHeight, radius, size, spacing, type Colors } from '@/theme/tokens';
+import { useTheme, useThemedStyles } from '@/theme/useTheme';
+
+const PARTY_CHOICES: Choice[] = [
+  { value: '', label: '정하지 않음', accessibilityLabel: '인원 정하지 않음' },
+  ...[1, 2, 3, 4].map((n) => ({ value: String(n), label: `${n}명` })),
+  { value: '5', label: '5명 이상' },
+];
+
+/**
+ * 코스 만들기 (/course/new): 동네 → 후보 장소 → 칸(점심·볼거리·카페·저녁) → 이동수단 → 날짜·인원 → "코스 짜기"
+ * → 미리보기(순서·직선 거리·지도) → 제목 → "이 코스 저장"(rpc/save_course) → /course/[id].
+ * 코스는 places 함수 course action 이 규칙 기반으로 짠다 (docs/api-contract.md "코스 만들기 — course action").
+ * 입력을 바꾸면 미리보기를 지운다 (다른 입력으로 짠 코스를 저장하지 않게).
+ */
+export default function NewCourseScreen() {
+  const session = useSession();
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
+  const [posts, setPosts] = useState<SavedPost[] | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    if (!supabase) return;
+    const client = supabase;
+    const { data, error } = await selectPostsWithFallback((select) =>
+      client.from('posts').select(select).order('created_at', { ascending: false }).order('position', { referencedTable: 'places', ascending: true }),
+    );
+    if (error) {
+      console.log(`[course] posts error=${error.message}`);
+      setLoadError(error.message);
+      return;
+    }
+    setLoadError(null);
+    setPosts(toSavedPosts(data, SUPABASE_URL));
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (session && posts === null) void load();
+    }, [load, session, posts]),
+  );
+
+  if (!session) {
+    return (
+      <View style={[styles.flex, styles.padded]}>
+        {session === undefined ? (
+          <ActivityIndicator color={colors.accent} accessibilityLabel="로그인 상태 확인 중" />
+        ) : (
+          <Message title="로그인이 필요해요" body="내 장소 탭에서 카카오로 로그인한 뒤 코스를 만들 수 있어요." />
+        )}
+      </View>
+    );
+  }
+  if (loadError) {
+    return (
+      <View style={[styles.flex, styles.padded]}>
+        <Message tone="error" title="저장한 장소를 불러오지 못했어요" body={loadError}>
+          <Button label="다시 시도" variant="secondary" onPress={() => void load()} />
+        </Message>
+      </View>
+    );
+  }
+  if (posts === null) {
+    return (
+      <View style={[styles.flex, styles.padded]}>
+        <ActivityIndicator color={colors.accent} accessibilityLabel="저장한 장소 불러오는 중" />
+      </View>
+    );
+  }
+  return <CourseForm posts={posts} />;
+}
+
+function CourseForm({ posts }: { posts: SavedPost[] }) {
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
+  const regions = useMemo(() => courseRegions(posts), [posts]);
+  const dateOptions = useMemo(() => courseDateOptions(), []);
+
+  const [region, setRegion] = useState<string | null>(regions[0]?.region ?? null);
+  const [excluded, setExcluded] = useState<ReadonlySet<string>>(() => new Set());
+  const [slots, setSlots] = useState<ReadonlySet<CourseSlot>>(() => new Set(SLOT_ORDER));
+  const [transport, setTransport] = useState<Transport>('walk');
+  const [date, setDate] = useState<string | null>(null);
+  const [party, setParty] = useState<string>('');
+  const [plan, setPlan] = useState<CoursePlan | null>(null);
+  const [planning, setPlanning] = useState(false);
+  const [planError, setPlanError] = useState<{ title: string; message: string } | null>(null);
+  const [title, setTitle] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<{ title: string; message: string } | null>(null);
+
+  const current = regions.find((r) => r.region === region) ?? null;
+  const placeIds = (current?.places ?? []).map((p) => p.id).filter((id) => !excluded.has(id));
+
+  // 입력이 바뀌면 미리보기를 지운다
+  useEffect(() => {
+    setPlan(null);
+    setPlanError(null);
+    setSaveError(null);
+  }, [region, excluded, slots, transport]);
+
+  if (regions.length === 0) {
+    return (
+      <View style={[styles.flex, styles.padded]}>
+        <Message
+          title="코스를 짤 장소가 없어요"
+          body="지도 위치가 있는 저장 장소가 필요해요. 영상을 공유해 장소를 저장하거나, 내 장소에서 장소를 검색해 추가해 주세요."
+        >
+          <Button label="내 장소로 가기" variant="secondary" onPress={() => router.replace('/my')} />
+        </Message>
+      </View>
+    );
+  }
+
+  const toggleSet = <T extends string>(set: ReadonlySet<T>, value: T): Set<T> => {
+    const next = new Set(set);
+    if (next.has(value)) next.delete(value);
+    else next.add(value);
+    return next;
+  };
+
+  const makePlan = async () => {
+    if (placeIds.length === 0 || slots.size === 0) return;
+    setPlanning(true);
+    setPlanError(null);
+    const orderedSlots = SLOT_ORDER.filter((s) => slots.has(s));
+    const r = await withPlacesAuth((t) => placesClient.course(placeIds, orderedSlots, transport, t), authDeps);
+    setPlanning(false);
+    if (!r.ok) {
+      const d = describePlacesFailure(r);
+      setPlanError({
+        title: r.error.code === 'NOT_DEPLOYED' ? '코스 만들기를 아직 쓸 수 없어요' : d.title,
+        message: d.message,
+      });
+      return;
+    }
+    if (r.plan.stops.length === 0) {
+      setPlanError({ title: '코스를 짜지 못했어요', message: '근처에서 맞는 가게를 찾지 못했어요. 칸이나 이동수단을 바꿔 다시 시도해 주세요.' });
+      return;
+    }
+    setPlan(r.plan);
+  };
+
+  const save = async () => {
+    if (!plan || !supabase || !region) return;
+    setSaving(true);
+    setSaveError(null);
+    const args = saveCourseArgs(plan, { title, region, date, partySize: party === '' ? null : Number(party) });
+    const { data, error } = await supabase.rpc(SAVE_COURSE_RPC, args);
+    setSaving(false);
+    if (error || typeof data !== 'string') {
+      console.log(`[course] save error=${error?.message ?? 'no id'}`);
+      setSaveError(describeCourseError(classifyCourseError(error)));
+      return;
+    }
+    router.replace(`/course/${data}`);
+  };
+
+  const distance = plan ? formatDistance(plan.totalDistanceM) : null;
+
+  return (
+    <ScrollView style={styles.flex} contentContainerStyle={styles.padded} keyboardShouldPersistTaps="handled">
+      <View style={styles.card}>
+        <ChoiceChips
+          title="동네"
+          choices={regions.map((r) => ({ value: r.region, label: `${r.region} ${r.places.length}`, accessibilityLabel: `동네 ${r.region}, 저장한 곳 ${r.places.length}곳` }))}
+          selected={new Set(region ? [region] : [])}
+          onToggle={(v) => {
+            setRegion(v);
+            setExcluded(new Set());
+          }}
+        />
+        {current ? (
+          <ChoiceChips
+            title={`후보 장소 (${placeIds.length}/${current.places.length}곳, 빼려면 누르세요)`}
+            multiple
+            choices={current.places.map((p) => ({ value: p.id, label: p.name, accessibilityLabel: `후보 ${p.name}${p.category ? `, ${p.category}` : ''}` }))}
+            selected={new Set(current.places.filter((p) => !excluded.has(p.id)).map((p) => p.id))}
+            onToggle={(v) => setExcluded((s) => toggleSet(s, v))}
+          />
+        ) : null}
+      </View>
+
+      <View style={styles.card}>
+        <ChoiceChips
+          title="코스 구성"
+          multiple
+          choices={SLOT_ORDER.map((s) => ({ value: s, label: SLOT_LABEL[s] }))}
+          selected={slots}
+          onToggle={(v) => setSlots((s) => toggleSet(s, v as CourseSlot))}
+        />
+        <ChoiceChips
+          title="이동수단"
+          choices={TRANSPORTS.map((t) => ({ value: t, label: TRANSPORT_LABEL[t] }))}
+          selected={new Set([transport])}
+          onToggle={(v) => setTransport(v as Transport)}
+        />
+        <ChoiceChips
+          title="날짜"
+          choices={dateOptions.map((o) => ({ value: o.value ?? '', label: o.label, accessibilityLabel: `날짜 ${o.label}` }))}
+          selected={new Set([date ?? ''])}
+          onToggle={(v) => setDate(v === '' ? null : v)}
+        />
+        <ChoiceChips title="인원" choices={PARTY_CHOICES} selected={new Set([party])} onToggle={setParty} />
+      </View>
+
+      {placeIds.length === 0 ? <Text style={styles.hint}>후보 장소를 하나 이상 남겨 주세요.</Text> : null}
+      {slots.size === 0 ? <Text style={styles.hint}>코스 구성에서 칸을 하나 이상 골라 주세요.</Text> : null}
+      <Button
+        label={planning ? '코스 짜는 중…' : plan ? '다시 짜기' : '코스 짜기'}
+        onPress={() => void makePlan()}
+        disabled={planning || placeIds.length === 0 || slots.size === 0}
+      />
+      {planning ? <ActivityIndicator color={colors.accent} accessibilityLabel="코스 짜는 중" /> : null}
+      {planError ? <Message tone="error" title={planError.title} body={planError.message} /> : null}
+
+      {plan ? (
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle} accessibilityRole="header">
+            {`추천 코스 · ${TRANSPORT_LABEL[plan.transport]}${distance ? ` · 총 ${distance} (직선 거리)` : ''}`}
+          </Text>
+          {plan.stops.map((s, i) => (
+            <CourseStopRow key={`${s.slot}-${s.place_name}`} stop={s} index={i + 1} />
+          ))}
+          {plan.missing.length > 0 ? (
+            <Text style={styles.hint}>
+              {`${plan.missing.map((s) => SLOT_LABEL[s]).join('·')} 칸은 근처에서 찾지 못해 비워 뒀어요.`}
+            </Text>
+          ) : null}
+
+          <View style={styles.card}>
+            <Text style={styles.label}>코스 이름</Text>
+            <TextInput
+              value={title}
+              onChangeText={setTitle}
+              placeholder={defaultCourseTitle(region ?? '')}
+              placeholderTextColor={colors.textTertiary}
+              maxLength={COURSE_TITLE_MAX}
+              style={styles.input}
+              accessibilityLabel="코스 이름"
+            />
+            <Button label={saving ? '저장 중…' : '이 코스 저장'} onPress={() => void save()} disabled={saving} />
+          </View>
+          {saveError ? <Message tone="error" title={saveError.title} body={saveError.message} /> : null}
+        </View>
+      ) : null}
+    </ScrollView>
+  );
+}
+
+const makeStyles = (c: Colors) =>
+  StyleSheet.create({
+    flex: { flex: 1, backgroundColor: c.background },
+    padded: { padding: spacing.xl, gap: spacing.lg },
+    card: {
+      backgroundColor: c.surface,
+      borderRadius: radius.lg,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: c.border,
+      padding: spacing.lg,
+      gap: spacing.lg,
+    },
+    section: { gap: spacing.md },
+    sectionTitle: { fontSize: fontSize.bodyLarge, fontWeight: fontWeight.bold, color: c.textPrimary },
+    hint: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textSecondary },
+    label: { fontSize: fontSize.caption, fontWeight: fontWeight.semibold, color: c.textSecondary },
+    input: {
+      minHeight: size.minTouch,
+      backgroundColor: c.surfaceMuted,
+      borderRadius: radius.md,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: c.border,
+      paddingHorizontal: spacing.md,
+      fontSize: fontSize.body,
+      color: c.textPrimary,
+    },
+  });

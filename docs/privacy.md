@@ -11,6 +11,7 @@ Life Curation(이하 "앱")은 영상 게시물에서 장소를 정리해 저장
 | 카카오 계정 | 회원 식별자, 닉네임(필수), 프로필 사진·이메일(선택 동의 시) | 카카오로 로그인할 때 |
 | 분석 요청 | 공유한 게시물 링크, 게시물 캡션, 썸네일 이미지 | 영상을 공유해 분석할 때 |
 | 저장한 장소 | 장소 이름·주소·카테고리·메뉴·좌표, 직접 추가하거나 고친 내용 | 로그인한 상태로 분석하거나 장소를 편집할 때 |
+| 코스와 후기 | 코스 이름·동네·날짜·인원·이동수단, 코스에 넣은 장소, 장소별 별점과 후기 글 | 코스를 저장하거나 후기를 쓸 때 |
 | 이용 기록 | 요청 시각, 플랫폼, 처리 결과, 찾은 장소 수 | 분석을 요청할 때 |
 | 접속 정보 | IP 주소의 해시값(원래 IP는 저장하지 않음) | 분석을 요청할 때 (과도한 호출 제한용) |
 
@@ -19,6 +20,7 @@ Life Curation(이하 "앱")은 영상 게시물에서 장소를 정리해 저장
 ## 2. 이용 목적
 
 - 게시물 캡션에서 장소를 찾아 보여 주고, 로그인한 사용자의 "내 장소"에 저장합니다.
+- 저장한 장소로 하루 코스를 짜고, 코스와 후기를 보관합니다.
 - 장소 검색과 좌표 보강으로 지도 링크를 만듭니다.
 - 같은 게시물을 다시 분석할 때 저장된 결과를 돌려주고, 과도한 호출을 제한합니다.
 - 서비스 장애를 확인하고 이용 현황을 집계합니다.
@@ -30,7 +32,7 @@ Life Curation(이하 "앱")은 영상 게시물에서 장소를 정리해 저장
 | 서비스 | 보내는 정보 | 목적 |
 |---|---|---|
 | Supabase (서울 리전) | 1항의 모든 정보 | 데이터 저장, 로그인, 서버 실행 |
-| Kakao | 로그인 정보, 장소 검색어 | 카카오 로그인, 장소 검색·좌표 보강 |
+| Kakao | 로그인 정보, 장소 검색어, 저장한 장소의 좌표 | 카카오 로그인, 장소 검색·좌표 보강, 코스 빈 칸에 넣을 근처 가게 검색 |
 | Anthropic (Claude) | 게시물 캡션 | 캡션에서 장소 추출 |
 | Google (YouTube Data API) | YouTube 영상 ID | 영상 제목·설명 조회 |
 | TikTok (oEmbed) | TikTok 게시물 링크 | 게시물 설명 조회 |
@@ -38,7 +40,7 @@ Life Curation(이하 "앱")은 영상 게시물에서 장소를 정리해 저장
 
 ## 4. 보관 기간
 
-- 저장한 게시물과 장소: 사용자가 지우거나 계정을 삭제할 때까지
+- 저장한 게시물과 장소, 코스와 후기: 사용자가 지우거나 계정을 삭제할 때까지
 - 분석 결과 캐시: 30일이 지나면 순차 삭제
 - 호출 제한 기록: 2일이 지나면 순차 삭제
 - 이용 기록: 180일이 지나면 순차 삭제
@@ -46,6 +48,7 @@ Life Curation(이하 "앱")은 영상 게시물에서 장소를 정리해 저장
 ## 5. 삭제 방법
 
 - 앱의 "내 장소"에서 게시물이나 장소를 지우면 바로 삭제됩니다. 게시물을 지우면 그 게시물의 장소와 썸네일도 함께 지웁니다.
+- 앱의 "코스"에서 코스를 지우면 그 코스의 후기도 함께 지웁니다.
 - 계정과 모든 데이터 삭제를 원하면 아래 이메일로 요청해 주세요. 확인 후 30일 안에 지웁니다.
 
 ## 6. 문의
@@ -58,4 +61,4 @@ Life Curation(이하 "앱")은 영상 게시물에서 장소를 정리해 저장
 
 ## Summary (English)
 
-Life Curation collects your Kakao account identifier and nickname (optional: profile image, email), the post links and captions you share, the places you save or edit, request logs, and a hashed IP address for rate limiting. It does not collect contacts, GPS location, photos, or advertising identifiers. Data is processed by Supabase (Seoul), Kakao, Anthropic, Google (YouTube Data API), TikTok oEmbed, and HikerAPI only as needed for each feature. Saved posts are kept until you delete them or your account; analysis cache is kept 30 days, and request logs are deleted progressively after 180 days. You can delete posts and places in the app, or request full account deletion at seonghun127@gmail.com.
+Life Curation collects your Kakao account identifier and nickname (optional: profile image, email), the post links and captions you share, the places you save or edit, the courses and reviews you save, request logs, and a hashed IP address for rate limiting. It does not collect contacts, GPS location, photos, or advertising identifiers. Data is processed by Supabase (Seoul), Kakao, Anthropic, Google (YouTube Data API), TikTok oEmbed, and HikerAPI only as needed for each feature. Saved posts, courses, and reviews are kept until you delete them or your account; analysis cache is kept 30 days, and request logs are deleted progressively after 180 days. You can delete posts and places in the app, or request full account deletion at seonghun127@gmail.com.
