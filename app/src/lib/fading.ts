@@ -1,6 +1,6 @@
 /**
  * 시들어가는 책갈피 — 순수 함수 (Node 테스트용).
- * 안 간 장소는 서랍 예정일까지 남은 날로 단계가 바뀌고, 예정일이 되면 서랍으로 내려간다. 가 봤어요로 바뀌면 시듦을 푼다.
+ * 안 간 장소는 서랍 예정일까지 남은 날로 단계가 바뀌고, 예정일이 되면 서랍으로 내려간다. 가 봤어요로 바뀌면 시듦을 해제한다.
  * 규칙: docs/product/bookmark-drawer.md 1·2절, docs/product/forgotten-revive.md 4절. 색·투명도는 theme/tokens.ts `fade`.
  * 날짜는 한국 시간으로 센다 (서버가 예정일을 한국 날짜로 정한다).
  */
@@ -29,7 +29,7 @@ export const DRAWER_RULES = {
   holdTailDays: 7,
 } as const;
 
-/** 서버가 남긴 끝난 약속의 종류. 시듦을 멈추지 않고 7일 여유만 준다 */
+/** 서버가 저장한 끝난 약속의 종류. 시듦을 멈추지 않고 7일 여유만 준다 */
 export const ENDED_HOLD = 'ended';
 
 /** 묶음·필터 이름 */
@@ -95,9 +95,9 @@ const AGE_ORDER = { fresh: 0, fading: 1, forgotten: 2 } as const;
 /**
  * 게시물 안 장소의 단계.
  * - 예정일이 있으면 남은 날로 정한다. 서랍을 시작할 때 이미 오래된 곳은 예정일이 멀어도 더 선명해지지 않게 경과일 단계보다 낮추지 않는다
- *   (마감일·약속으로 늦춘 곳은 남은 날만 본다)
+ *   (마감일·약속으로 늦춘 곳은 남은 날로 정한다)
  * - 약속을 조회하지 못해 모르면(holdUnknown) 서랍으로 내리지 않는다
- * - 예정일이 없으면 경과일로 센다. 다시 센 시각이 없으면 게시물 저장 시각을 쓴다
+ * - 예정일이 없으면 경과일로 센다. 다시 센 시각이 없으면 게시물 저장 시각을 사용한다
  */
 export function placeFadeStage(post: Pick<SavedPost, 'createdAt'>, place: FadingPlace, now: Date, offsetMinutes: number = KST_OFFSET_MINUTES): FadeStage {
   if (place.visitedAt) return 'visited';

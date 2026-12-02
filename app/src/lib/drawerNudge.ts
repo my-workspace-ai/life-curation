@@ -70,7 +70,7 @@ export function activeNudge(input: { signedIn: boolean; permission: Notification
   return input.signedIn && input.permission === 'granted' && input.enabled;
 }
 
-/** 기기에 남긴 예약 기록. 보낸 뒤 되살리기 노출 기록으로 옮긴다 */
+/** 기기에 저장한 예약 기록. 보낸 뒤 되살리기 노출 기록으로 옮긴다 */
 export interface NudgeState {
   userId: string;
   planned: Array<{ at: string; placeIds: string[] }>;

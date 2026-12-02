@@ -1,4 +1,4 @@
--- 문장 추천과 장소 투표 (계약 docs/api-contract.md "문장 추천과 투표 — polls 함수", 설계 docs/product/prompt-poll.md)
+-- 문장 추천과 장소 투표 (API 문서 docs/api-contract.md "문장 추천과 투표 — polls 함수", 설계 docs/product/prompt-poll.md)
 -- polls: 투표 1개 / poll_options: 후보 2~5곳(장소 정보 복사본) / poll_voters·poll_votes: 익명 투표 / poll_reports: 신고
 -- 테이블은 어떤 API 역할도 직접 읽거나 쓰지 못한다.
 --   만든 사람: 사용자 토큰으로 my_polls·close_poll·delete_poll·reopen_poll·reset_poll_votes

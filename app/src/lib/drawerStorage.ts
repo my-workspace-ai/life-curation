@@ -1,4 +1,4 @@
-/** 서랍 화면의 기기 기록 (AsyncStorage): 첫 안내를 닫았는지, 내려간 곳을 마지막으로 본 날. 회원별로 둔다 */
+/** 서랍 화면의 기기 기록 (AsyncStorage): 첫 안내를 닫았는지, 내려간 곳을 마지막으로 본 날. 회원별로 저장한다 */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import { addSeen, lastSeenOf } from './drawer';

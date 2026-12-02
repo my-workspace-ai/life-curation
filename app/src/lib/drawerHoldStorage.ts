@@ -1,9 +1,9 @@
-/** 약속 조회가 실패했을 때 화면에 쓸 마지막 결과 (AsyncStorage). 회원이 다르면 읽지 않고 로그아웃하면 지운다 */
+/** 약속 조회가 실패했을 때 화면에 사용할 마지막 결과 (AsyncStorage). 회원이 다르면 읽지 않고 로그아웃하면 지운다 */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const KEY = 'lifecuration.drawer.holds.v1';
 
-/** 남긴 결과가 없거나 다른 회원이면 null */
+/** 저장한 결과가 없거나 다른 회원이면 null */
 export async function readHoldRows(userId: string): Promise<unknown[] | null> {
   try {
     const v = JSON.parse((await AsyncStorage.getItem(KEY)) ?? 'null') as { userId?: unknown; rows?: unknown } | null;

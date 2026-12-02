@@ -1,5 +1,5 @@
 // polls 핸들러 본체 (문장 추천·투표). Deno 의존 없음 → Node에서 테스트 가능.
-// 계약: docs/api-contract.md "문장 추천과 투표 — polls 함수". 마이그레이션: 20261202200000_prompt_polls.sql
+// API 문서: docs/api-contract.md "문장 추천과 투표 — polls 함수". 마이그레이션: 20261202200000_prompt_polls.sql
 // 회원 액션은 사용자 토큰으로 RPC·PostgREST(RLS)를 호출한다. service_role은 공개 액션(view·vote·report)의 전용 RPC와 create_poll(서명을 확인한 값만 넣는다)을 호출할 때만 사용한다.
 // 로그에는 추천 문장·지역·장소 이름·링크 토큰·브라우저 식별자를 남기지 않는다.
 import { AUTH_TIMEOUT_MS, INVALID_TOKEN_CODES, isUuid, userTokenCandidate, verifyUser } from "../_shared/auth.ts";

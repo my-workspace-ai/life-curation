@@ -16,9 +16,9 @@ let queue: Promise<void> = Promise.resolve();
 /** 로그아웃하거나 계정이 바뀔 때마다 올린다. 진행 중이던 예약은 세대가 다르면 멈춘다 */
 let generation = 0;
 let currentUserId: string | null | undefined;
-/** 설정을 다시 켤 때 예약할 목록 */
+/** 설정을 다시 활성화할 때 예약할 목록 */
 let latest: { userId: string; posts: SavedPost[]; seq: number } | null = null;
-/** 예약에 쓴 목록을 읽기 시작한 순서. 이보다 먼저 읽기 시작한 목록은 늦게 와도 쓰지 않는다 */
+/** 예약에 사용한 목록을 읽기 시작한 순서. 이보다 먼저 읽기 시작한 목록은 늦게 와도 사용하지 않는다 */
 let appliedSeq = 0;
 
 function enqueue(work: () => Promise<void>): Promise<void> {
@@ -50,7 +50,7 @@ async function sessionUserId(): Promise<string | null> {
   }
 }
 
-/** 이미 보낸 알림의 장소가 잊은 곳 되살리기로 바로 다시 나오지 않게 한다. 권한이 없으면 보내지 않은 것이므로 남기지 않는다 */
+/** 이미 보낸 알림의 장소가 잊은 곳 되살리기로 바로 다시 나오지 않게 한다. 권한이 없으면 보내지 않았으므로 저장하지 않는다 */
 async function recordSent(userId: string, granted: boolean, now: Date): Promise<void> {
   if (!granted) return;
   const prev = parseNudgeState(await AsyncStorage.getItem(NUDGE_STATE_KEY));
@@ -84,7 +84,7 @@ async function reschedule(userId: string, posts: SavedPost[], seq: number, start
       trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: n.at },
     });
   }
-  // 예약을 마친 뒤에 적는다. 예약하지 못한 알림을 보낸 것으로 기록하지 않는다
+  // 예약하지 못한 알림을 보낸 것으로 기록하지 않도록 예약을 마친 뒤에 저장한다
   const state: NudgeState = { userId, planned: plan.map((n) => ({ at: n.at.toISOString(), placeIds: n.placeIds })) };
   await AsyncStorage.setItem(NUDGE_STATE_KEY, JSON.stringify(state));
   // 예약하는 도중에 로그아웃했으면 되돌린다

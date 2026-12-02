@@ -99,7 +99,7 @@ test('알림: 목록을 읽는 동안 로그아웃하면 예약하지 않는다'
   emit('SIGNED_IN', { user: { id: 'other' } });
   await sync.syncDrawerNudges('u', posts('a'), await seq());
   assert.equal(scheduled.size, 0);
-  // 이전 회원의 목록을 기억했다가 설정에서 다시 예약하지도 않는다
+  // 이전 회원의 목록을 기억했다가 설정에서 다시 예약하지 않는다
   await sync.setNudgeEnabled(true);
   assert.equal(scheduled.size, 0);
 });
@@ -195,7 +195,7 @@ test('알림: 늦게 온 이전 목록이 최신 예약을 덮지 않는다', as
   const soon = () => rows(row('a', { drawer_on: inDays(9) }));
   await withFrom([delayed(60, soon), delayed(5, far)], () => Promise.all([sync.refreshDrawerNudges(), sync.refreshDrawerNudges()]));
   assert.equal(scheduled.size, 0);
-  // 순서대로 오면 나중 목록을 쓴다
+  // 순서대로 오면 나중 목록을 사용한다
   await withFrom([delayed(5, far), delayed(60, soon)], () => Promise.all([sync.refreshDrawerNudges(), sync.refreshDrawerNudges()]));
   assert.equal(scheduled.size, 1);
 });
@@ -211,7 +211,7 @@ test('알림: 화면 목록 읽기가 늦게 끝나도 게시물에서 바꾼 �
   const r = await screen;
   await sync.syncDrawerNudges('u', r.posts!, r.seq);
   assert.equal(scheduled.size, 0);
-  // 설정을 다시 켜도 최신 목록으로 예약한다
+  // 설정을 다시 활성화해도 최신 목록으로 예약한다
   await sync.setNudgeEnabled(true);
   assert.equal(scheduled.size, 0);
 });

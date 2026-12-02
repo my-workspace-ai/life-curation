@@ -179,7 +179,7 @@ test('서랍을 시작해도 오래된 곳이 선명해지지 않는다', () => 
   // 꺼낸 곳은 꺼낸 날부터, 오래된 게시물에 오늘 추가한 장소는 장소를 추가한 날부터 센다
   assert.equal(stage(old(38, { fadeFrom: ago(0) })), 'fresh');
   assert.equal(stage(place('a', { drawerOn: inDays(38), savedAt: ago(0) }), ago(400)), 'fresh');
-  // 마감일·약속으로 늦춘 곳은 남은 날만 본다
+  // 마감일·약속으로 늦춘 곳은 남은 날로 정한다
   assert.equal(stage(old(3, { endsOn: inDays(60) })), 'fresh');
 });
 
@@ -317,7 +317,7 @@ test('끝난 약속(ended): 시듦을 멈추지 않고 끝난 날부터 7일 여
   assert.equal(stage(held('ended', -6)), 'forgotten');
   assert.equal(stage(held('ended', -7)), 'drawer');
   assert.equal(stage(held('poll', 0)), 'fresh');
-  // 같은 날 끝나는 남아 있는 약속이 있으면 그 약속을 쓴다 (순서와 무관)
+  // 같은 날 끝나는 남아 있는 약속이 있으면 그 약속을 사용한다 (순서와 무관)
   const rows = [{ place_id: 'a', kind: 'ended', until_on: inDays(0) }, { place_id: 'a', kind: 'course', until_on: inDays(0) }];
   for (const r of [rows, [...rows].reverse()]) assert.equal(parseHolds(r).get('a')?.kind, 'course');
 });

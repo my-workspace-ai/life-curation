@@ -1,5 +1,5 @@
 -- 서랍 마이그레이션 검증. Supabase 흉내 스키마(tests/db/supabase_stub.sql)와 전체 마이그레이션(투표 200000 → 서랍 210000)을 적용한 DB에서 실행한다.
--- 실행: tests/db/drawer.sh. 끝나면 되돌리므로 같은 DB에서 다른 테스트를 이어서 실행할 수 있다.
+-- 실행: tests/db/run.sh. 끝나면 되돌리므로 같은 DB에서 다른 테스트를 이어서 실행할 수 있다.
 \set ON_ERROR_STOP 1
 begin;
 insert into auth.users (id) values ('00000000-0000-0000-0000-00000000000a'), ('00000000-0000-0000-0000-00000000000b');
@@ -155,7 +155,7 @@ select pg_temp.ok(pg_temp.hold('p0') = 0 and pg_temp.hold('p1') = 9, '떨어진 
 select pg_temp.ok(pg_temp.grace('p0') = 7 and pg_temp.grace('p1') = 16, '떨어진 후보는 7일 여유');
 update public.polls set decided_position = null where id = '00000000-0000-0000-0000-0000000000c1';
 select pg_temp.ok(pg_temp.hold('p1') = 0 and pg_temp.grace('p1') = 7, '결정을 취소하면 마감한 날까지');
--- 마감 시각이 한참 지난 뒤 결정 없이 마감: close_poll 은 closes_at 을 마감 시각으로 쓴다
+-- 마감 시각이 한참 지난 뒤 결정 없이 마감: close_poll 은 closes_at 을 마감 시각으로 사용한다
 select pg_temp.mkpoll('c2', public.drawer_today() + 5, now() - interval '12 days', 2);
 select pg_temp.ok(pg_temp.hold('p2') = 5, '마감 시각이 지나도 약속 날짜까지');
 update public.polls set closed_at = closes_at where id = '00000000-0000-0000-0000-0000000000c2';

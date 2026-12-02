@@ -120,7 +120,7 @@ export function isMissingDeadlineColumn(error: unknown): boolean {
   return error.code === '42703' || (/\bends_(on|reason)\b/.test(message) && /does not exist|could not find/i.test(message));
 }
 
-/** 서랍 컬럼이 없는 서버인지. 컬럼 이름이 없는 42703 도 한 단계씩 줄여 본다 */
+/** 서랍 컬럼이 없는 서버인지. 컬럼 이름이 없는 42703 도 한 단계씩 줄여 다시 조회한다 */
 function isMissingDrawerColumn(error: unknown): boolean {
   if (!isObject(error)) return false;
   const message = typeof error.message === 'string' ? error.message : '';
@@ -133,7 +133,7 @@ export async function selectReminderRows(run: (select: string) => PromiseLike<Se
   return (await selectReminderRowsWith(run)).result;
 }
 
-/** 조회에 성공한 select 문도 함께 돌려준다 (이어지는 조회에서 같은 문을 쓴다) */
+/** 조회에 성공한 select 문도 함께 돌려준다 (이어지는 조회에서 같은 문을 사용한다) */
 async function selectReminderRowsWith(run: (select: string) => PromiseLike<SelectResult>): Promise<{ select: string; result: SelectResult }> {
   let select = REMINDER_SELECT;
   let result = await run(select);

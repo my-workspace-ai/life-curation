@@ -60,14 +60,14 @@ function hasDrawerColumns(rows: unknown): boolean {
   return Array.isArray(rows) && rows.some((r: { places?: unknown }) => Array.isArray(r?.places) && r.places.some((p) => p && typeof p === 'object' && 'drawer_on' in p));
 }
 
-/** seq: 목록을 읽기 시작한 순서. 늦게 온 이전 목록으로 알림을 예약하지 않으려고 쓴다 (drawerNudgeSync.ts) */
+/** seq: 목록을 읽기 시작한 순서. 늦게 온 이전 목록으로 알림을 예약하지 않도록 사용한다 (drawerNudgeSync.ts) */
 export type LoadResult = { posts: SavedPost[]; holds: HoldSource; seq: number; error: null } | { posts: null; holds: HoldSource; seq: number; error: string };
 
 let loadSeq = 0;
 
 /**
  * 저장한 게시물과 장소를 읽고 약속을 합친다.
- * start 는 내 장소 목록에서만 쓴다: 서랍을 아직 시작하지 않은 회원이면 시작한 뒤 다시 읽는다 (안내 카드를 바로 보여 줄 수 있는 화면)
+ * start 는 내 장소 목록에서만 사용하며 서랍을 아직 시작하지 않은 회원이면 시작한 뒤 다시 읽는다 (안내 카드를 바로 보여 줄 수 있는 화면)
  */
 export async function loadSavedPosts(userId: string, { postId, start = false }: { postId?: string; start?: boolean } = {}): Promise<LoadResult> {
   const seq = ++loadSeq;
@@ -125,7 +125,7 @@ export async function takeOutPost(postId: string): Promise<number> {
     const userId = await sessionUserId();
     if (!userId) return 0;
     const { posts, holds } = await loadSavedPosts(userId, { postId });
-    // 약속에 든 곳의 시듦을 다시 세지 않는다
+    // 약속에 들어간 곳의 시듦을 다시 세지 않는다
     if (holds !== 'fresh') return 0;
     const now = new Date();
     const ids = (posts ?? []).flatMap((post) => post.places.flatMap((p) => (p.id && placeFadeStage(post, p, now) === 'drawer' ? [p.id] : [])));

@@ -1,6 +1,6 @@
 # 문장 추천과 장소 투표
 
-상태: 1차 구현(2026-12-02, 운영 미반영). 빌드 8 대상.
+상태: 1차 구현(2026-12-02, 운영 미반영). 빌드 8 통합 브랜치(`claude/build8-integrate`)에 병합.
 API 문서: `docs/api-contract.md` "문장 추천과 투표 — `polls` 함수". 마이그레이션: `20261202200000_prompt_polls.sql`.
 
 사용자 요청: "성수 토요일 맛집 추천해줘"처럼 쓰거나 말하면 후보를 추천하고 그 후보로 투표를 만들어 카카오톡으로 보낸다. 저장해 두고 잊은 곳에서 친구와 실제로 약속을 잡게 한다.
@@ -80,7 +80,7 @@ API 문서: `docs/api-contract.md` "문장 추천과 투표 — `polls` 함수".
 | 투표 만들기 | 회원 하루 10개(지워도 줄지 않음), 보관 30개 | 없음 |
 | 웹 조회·투표 | IP 시간 240·60 | Supabase 무료 한도(함수 호출 월 50만) 안, 정적 페이지 무료 |
 
-한도는 코드 상수로 정의한다. `app_settings`에 키를 추가하려면 `app_setting_specs()`·`admin_list_settings()`를 다시 정의해야 하고 이 변경은 아직 적용하지 않은 `20261202190000_course_community.sql`과 충돌한다. 두 마이그레이션을 모두 운영에 반영한 뒤 한도를 관리자 한도 탭으로 옮긴다. Claude 토큰은 기존 outcome `course_taste`("비용만 세는 보조 호출")로 기록해 관리자 함수를 바꾸지 않고 집계한다.
+한도는 코드 상수로 정의한다. `app_settings`에 키를 추가하려면 `app_setting_specs()`·`admin_list_settings()`를 다시 정의해야 하고 이 변경은 보류한 `20261202190000_course_community.sql`(`claude/course-community` 브랜치)과 충돌한다. 190000을 다시 진행하면 두 마이그레이션을 모두 운영에 반영한 뒤 한도를 관리자 한도 탭으로 옮긴다. Claude 토큰은 기존 outcome `course_taste`("비용만 세는 보조 호출")로 기록해 관리자 함수를 바꾸지 않고 집계한다.
 
 ## 7. 웹 호스팅
 
@@ -98,10 +98,10 @@ API 문서: `docs/api-contract.md` "문장 추천과 투표 — `polls` 함수".
 
 ## 8. 운영 반영 순서
 
-1. 사용자: Cloudflare 무료 가입(카드 불필요한 무료 플랜), `workers.dev` 서브도메인 정하기.
-2. 사용자: `web/poll`에서 `npx wrangler login`(브라우저 승인) → `npx wrangler deploy`. 배포 명령이 출력한 주소를 기록한다.
-3. `supabase db push`를 실행한다. `20261202190000_course_community.sql`을 나중에 올리면 번호가 더 앞이라 `--include-all`이 필요하므로 되도록 190000을 먼저 반영한다.
-4. 사용자: `supabase secrets set POLL_WEB_BASE_URL=https://<정한 주소>`. `ANALYZE_IP_SALT`·`KAKAO_REST_API_KEY`·`ANTHROPIC_API_KEY`는 이미 있는 값을 사용한다.
+1. 사용자: Cloudflare 무료 가입(카드 불필요한 무료 플랜), `workers.dev` 서브도메인 `lifecuration` 설정.
+2. 사용자: `web/poll`에서 `npx wrangler login`(브라우저 승인) → `npx wrangler deploy`. 출력한 주소가 `https://life-curation-poll.lifecuration.workers.dev`인지 확인한다.
+3. `supabase db push`로 투표 `20261202200000_prompt_polls.sql`과 서랍 `20261202210000_bookmark_drawer.sql`을 차례로 반영한다. `20261202190000_course_community.sql`은 보류했고 이 브랜치에 없다. 나중에 올리면 번호가 앞이라 `--include-all`이 필요하다.
+4. 사용자: `supabase secrets set POLL_WEB_BASE_URL=https://life-curation-poll.lifecuration.workers.dev`. `ANALYZE_IP_SALT`·`KAKAO_REST_API_KEY`·`ANTHROPIC_API_KEY`는 이미 있는 값을 사용한다.
 5. `supabase functions deploy polls --no-verify-jwt` (CI 배포 단계에도 있다).
 6. 개인정보 처리방침(`docs/privacy.md`) 게시, 빌드 8.
 
@@ -114,5 +114,5 @@ API 문서: `docs/api-contract.md` "문장 추천과 투표 — `polls` 함수".
 
 ## 10. 로컬 확인
 
-- `tests/db/run.sh`: 빈 `postgres:16`에 전체 마이그레이션을 적용하고 권한·익명 접근·마감·도배·신고·회원 탈퇴·삭제를 확인한다.
+- `tests/db/run.sh`: 빈 `postgres:16`에 전체 마이그레이션을 적용하고 서랍 테스트를 실행한 뒤 투표의 권한·익명 접근·마감·도배·신고·회원 탈퇴·삭제를 확인한다.
 - `tests/db/dev.sh`: 같은 DB에 PostgREST, `polls` 함수, 웹 페이지를 연결해 `http://localhost:8788`에서 실행한다. 로그인·카카오·Claude는 가짜다. 시뮬레이터 앱은 `EXPO_PUBLIC_SUPABASE_URL=http://localhost:8788`로 접속한다.

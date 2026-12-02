@@ -1,4 +1,4 @@
-// polls 함수 (계약 "문장 추천과 투표"): 조건 추출, 추천 규칙, 투표 공개 범위, 한도, 로그
+// polls 함수 (API 문서 "문장 추천과 투표"): 조건 추출, 추천 규칙, 투표 공개 범위, 한도, 로그
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { handlePolls, normalizeWebBase, pollTitle, rpcErrorCode } from "../../polls/handler.ts";

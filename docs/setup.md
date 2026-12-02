@@ -173,7 +173,7 @@ npx expo run:ios --device <UDID> --configuration Release
 
 설계와 호스팅 비교는 `docs/product/prompt-poll.md` 7~8절에 있다. 가입과 로그인은 직접 한다.
 
-1. [Cloudflare](https://dash.cloudflare.com/sign-up)에 무료로 가입하고 Workers 메뉴에서 `workers.dev` 서브도메인을 정한다.
+1. [Cloudflare](https://dash.cloudflare.com/sign-up)에 무료로 가입하고 Workers 메뉴에서 `workers.dev` 서브도메인을 `lifecuration`으로 정한다.
 2. 투표 페이지를 올린다.
 
 ```bash
@@ -184,13 +184,13 @@ cd web/poll && npx wrangler login
 cd web/poll && npx wrangler deploy
 ```
 
-3. 배포 명령이 출력한 주소를 서버에 설정한다. 주소 끝에 `/p`를 붙이지 않는다.
+3. 배포 명령이 출력한 주소가 아래와 같은지 확인하고 서버에 설정한다. 주소 끝에 `/p`를 붙이지 않는다.
 
 ```bash
-supabase secrets set POLL_WEB_BASE_URL=https://life-curation-poll.<서브도메인>.workers.dev
+supabase secrets set POLL_WEB_BASE_URL=https://life-curation-poll.lifecuration.workers.dev
 ```
 
-4. 마이그레이션(`20261202200000_prompt_polls.sql`)을 올리고 `supabase functions deploy polls --no-verify-jwt`로 배포한다.
+4. 마이그레이션(`20261202200000_prompt_polls.sql`, 이어서 `20261202210000_bookmark_drawer.sql`)을 올리고 `supabase functions deploy polls --no-verify-jwt`로 배포한다.
 
 5. 준비 상태를 확인한다. `{"ok":true,"ready":true}`가 나와야 한다. `ready`가 `false`면 secret이나 마이그레이션이 빠진 상태이며 30초 뒤 다시 확인한다.
 

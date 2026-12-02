@@ -75,7 +75,7 @@ export default function DrawerScreen() {
     haptic('success');
     void refreshDrawerNudges();
     setLeaving(new Set(ids));
-    // 카드가 올라가며 사라진 뒤 목록에서 뺀다. 화면 밖의 카드도 함께 빠져야 하므로 애니메이션 완료가 아니라 시간으로 센다
+    // 카드가 올라가며 사라진 뒤 목록에서 뺀다. 화면 밖의 카드도 함께 빠져야 하므로 애니메이션 완료 대신 시간으로 판정한다
     timer.current = setTimeout(() => {
       setPosts((prev) => (prev ? applySchedule(prev, rows) : prev));
       setLeaving(new Set());

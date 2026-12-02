@@ -93,7 +93,7 @@ declare v uuid; a uuid[] := public.lp_places(3); begin
   commit;
   delete from public.courses where id = v;
 end $$;
--- 만료된 투표가 있는 회원의 탈퇴와 정리가 겹친다
+-- 만료된 투표가 있는 회원의 탈퇴와 정리를 동시에 실행한다
 create procedure public.load_account() language plpgsql as $$
 declare u uuid := gen_random_uuid(); v uuid; p uuid; begin
   insert into auth.users (id) values (u);

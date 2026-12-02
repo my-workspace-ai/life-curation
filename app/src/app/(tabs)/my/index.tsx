@@ -181,10 +181,10 @@ function SavedList({ userId }: { userId: string }) {
     }, [load, userId]),
   );
 
-  // 시기와 서랍은 지금 날짜 기준. 목록을 다시 읽을 때 기준 시각도 새로 잡는다
+  // 시기와 서랍은 지금 날짜 기준. 목록을 다시 읽을 때 기준 시각도 갱신한다
   const now = useMemo(() => new Date(), [allPosts]);
   const drawer = useMemo(() => splitDrawer(allPosts ?? [], now), [allPosts, now]);
-  // 이름을 아는 곳은 서랍에 있어도 찾을 수 있게 검색할 때는 함께 본다
+  // 이름을 아는 곳은 서랍에 있어도 찾을 수 있게 검색 대상에 포함한다
   const searching = query.trim() !== '';
   const posts = allPosts === null ? null : searching ? allPosts : drawer.active;
   const intro = useMemo(() => drawerIntro(allPosts ?? [], now), [allPosts, now]);

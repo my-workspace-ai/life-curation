@@ -1,6 +1,6 @@
 /**
  * 문장 추천과 투표 — `polls` 함수 클라이언트와 순수 로직 (Node 테스트용)
- * 계약: docs/api-contract.md "문장 추천과 투표 — `polls` 함수", 설계: docs/product/prompt-poll.md
+ * API 문서: docs/api-contract.md "문장 추천과 투표 — `polls` 함수", 설계: docs/product/prompt-poll.md
  */
 import { parseRetryAfter } from './analyzeClient.ts';
 import type { CourseSlot, CourseStop } from './course.ts';
