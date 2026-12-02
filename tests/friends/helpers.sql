@@ -40,7 +40,7 @@ begin
   return (r ->> 'pair_id')::uuid;
 end $$;
 -- 다음 주 공개를 흉내 낸다
-create function t.next_week(p uuid) returns void language sql as $$ update public.friend_pairs set last_batch_week = last_batch_week - 7 where id = p $$;
+create function t.next_week(p uuid) returns void language sql as $$ update public.friend_pairs set last_batch_week = last_batch_week - 7 where id = p; update public.friend_reveals set week = week - 7, day = day - 7 where pair_id = p $$;
 create function t.names(n integer, p uuid) returns text[] language plpgsql as $$
 begin
   perform t.login(n);

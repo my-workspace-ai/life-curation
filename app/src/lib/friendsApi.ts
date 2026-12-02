@@ -5,6 +5,7 @@ import {
   CALL_TIMEOUT_MS, classifyFriendError, parseAccepted, parseCandidates, parseConfirm, parseFriendState, parseInvite, parseOverlaps, withTimeout,
   type Candidate, type ConfirmResult, type FriendError, type FriendOverlaps, type FriendState,
 } from './friends';
+import { parseSavedOverlaps, type SavedOverlaps } from './friendAlerts';
 import { supabase } from './supabase';
 
 export type FriendResult<T> = { ok: true; value: T } | { ok: false; error: FriendError };
@@ -48,5 +49,10 @@ export const friendsApi = {
     call('friend_block', { p_pair_id: 'pairId' in target ? target.pairId : null, p_invite_id: 'inviteId' in target ? target.inviteId : null }, done),
   unblock: (id: string) => call('friend_unblock', { p_id: id }, done),
   candidates: (): Promise<FriendResult<Candidate[]>> => call('friend_candidates', {}, parseCandidates),
+  savedOverlaps: (postId: string | null): Promise<FriendResult<SavedOverlaps>> => call('friend_saved_overlaps', { p_post_id: postId }, parseSavedOverlaps),
+  setAlert: (pairId: string, on: boolean) => call('friend_set_alert', { p_pair_id: pairId, p_on: on }, done),
+  registerPush: (token: string, deviceKey: string | null) =>
+    call('friend_register_push', { p_token: token, p_device_key: deviceKey }, (raw) => (typeof raw === 'string' ? raw : null)),
+  unregisterPush: (deviceKey: string) => call('friend_unregister_push', { p_device_key: deviceKey }, done),
   setExcluded: (placeId: string, excluded: boolean) => call('friend_set_place_excluded', { p_place_id: placeId, p_excluded: excluded }, done),
 };

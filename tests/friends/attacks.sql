@@ -140,10 +140,10 @@ begin
   perform t.eq('같은 주에 다시 봐도 늘지 않는다', cardinality(t.names(2, p)), 10);
   perform t.eq('상대도 같은 10곳을 본다', cardinality(t.names(1, p)), 10);
   perform t.next_week(p);
-  perform t.eq('다음 주 공개는 5곳까지', cardinality(t.names(2, p)), 15);
+  perform t.eq('다음 주에 따라잡는 공개는 2곳까지', cardinality(t.names(2, p)), 12);
   -- 여러 주 몰아서
   update public.friend_pairs set last_batch_week = last_batch_week - 70 where id = p;
-  perform t.eq('여러 주를 건너뛰어도 한 번치만 열린다', cardinality(t.names(2, p)), 20);
+  perform t.eq('여러 주를 건너뛰어도 한 번치만 열린다', cardinality(t.names(2, p)), 14);
   -- 지우고 다시 채우기
   delete from public.places where user_id = t.uid(2);
   perform t.eq('지운 곳은 바로 사라진다', t.names(1, p), '{}'::text[]);
@@ -152,8 +152,8 @@ begin
   perform t.eq('지우고 다시 저장해도 같은 주에는 비교하지 않는다', t.names(2, p), '{}'::text[]);
   perform t.next_week(p);
   perform t.names(2, p);
-  perform t.eq('다음 주에 새로 비교하는 곳은 20곳까지', (select count(*) from public.friend_compared where user_id = t.uid(2)), 20::bigint);
-  perform t.eq('다음 주에 드러나는 곳은 5곳까지', cardinality(t.names(2, p)), 5);
+  perform t.eq('다음 주에 새로 비교하는 곳은 5곳까지', (select count(*) from public.friend_compared where user_id = t.uid(2)), 5::bigint);
+  perform t.eq('다음 주에 드러나는 곳은 2곳까지', cardinality(t.names(2, p)), 2);
   -- 해제하고 다시 연결
   perform t.login(2); perform public.friend_disconnect(p);
   p := t.connect(2, 1);
@@ -480,16 +480,16 @@ begin
   p := t.connect(1, 2);
   perform t.login(1);
   perform t.eq('연결 직후 겹친 수', public.friend_state() #>> '{friends,0,overlap_count}', '1');
-  for k in 1..3 loop perform t.save(1, '새곳' || k, 38 + k * 0.01, 127, '20 days'); perform t.save(2, '새곳' || k, 38 + k * 0.01, 127, '20 days'); end loop;
+  for k in 1..2 loop perform t.save(1, '새곳' || k, 38 + k * 0.01, 127, '20 days'); perform t.save(2, '새곳' || k, 38 + k * 0.01, 127, '20 days'); end loop;
   perform t.next_week(p);
   update public.friend_matches set week = week - 7; update public.friend_pairs set seen_a = seen_a - 7, seen_b = seen_b - 7;
-  perform t.eq('상대가 이번 주 목록을 연다', cardinality(t.names(2, p)), 4);
+  perform t.eq('상대가 이번 주 목록을 연다', cardinality(t.names(2, p)), 3);
   perform t.login(1);
   perform t.eq('내가 열기 전에는 겹친 수가 그대로다', public.friend_state() #>> '{friends,0,overlap_count}', '1');
   perform t.login(2);
-  perform t.eq('연 사람의 겹친 수는 바뀐다', public.friend_state() #>> '{friends,0,overlap_count}', '4');
-  perform t.eq('내가 열면 바뀐다', cardinality(t.names(1, p)), 4);
-  perform t.eq('연 뒤의 겹친 수', public.friend_state() #>> '{friends,0,overlap_count}', '4');
+  perform t.eq('연 사람의 겹친 수는 바뀐다', public.friend_state() #>> '{friends,0,overlap_count}', '3');
+  perform t.eq('내가 열면 바뀐다', cardinality(t.names(1, p)), 3);
+  perform t.eq('연 뒤의 겹친 수', public.friend_state() #>> '{friends,0,overlap_count}', '3');
   perform t.reset();
 end $$;
 
@@ -509,7 +509,10 @@ begin
     perform t.eq(r.proname || ' authenticated 실행 = 공개 목록',
       has_function_privilege('authenticated', r.oid, 'execute'),
       r.proname = any (array['friend_set_profile', 'friend_create_invite', 'friend_cancel_invite', 'friend_peek_invite', 'friend_accept_invite', 'friend_confirm_invite',
-        'friend_disconnect', 'friend_block', 'friend_unblock', 'friend_candidates', 'friend_set_place_excluded', 'friend_state', 'friend_overlaps']));
+        'friend_disconnect', 'friend_block', 'friend_unblock', 'friend_candidates', 'friend_set_place_excluded', 'friend_state', 'friend_overlaps',
+        'friend_saved_overlaps', 'friend_set_alert', 'friend_register_push', 'friend_unregister_push']));
+    perform t.eq(r.proname || ' service_role 실행 = 발송 목록', has_function_privilege('service_role', r.oid, 'execute'),
+      r.proname = any (array['friend_alert_prepare', 'friend_alert_claim', 'friend_alert_result', 'friend_alert_tickets']));
   end loop;
   -- 다른 회원의 원본 행은 여전히 못 읽는다
   perform t.save(1, '어니언', 37.5, 127); perform t.save(2, '어니언', 37.5, 127); perform t.connect(1, 2); perform t.login(1);

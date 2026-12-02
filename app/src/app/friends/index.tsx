@@ -3,9 +3,11 @@ import { router } from 'expo-router';
 import { ActivityIndicator, Alert, Share, Switch } from 'react-native';
 
 import { Button } from '@/components/Button';
+import { EveningAlertSetting } from '@/components/friends/EveningAlertSetting';
 import { CheckCode, Divider, Field, FriendRow, FriendScreen, FriendSection, LinkRow, Muted, Name, TextLink } from '@/components/friends/FriendUi';
 import { Message } from '@/components/Message';
 import { checkNickname, describeFriendError, inviteMessage, mondayLabel, mutualLabel, NICKNAME_MAX, nextRevealLabel, refreshOrClear, type FriendError, type FriendState } from '@/lib/friends';
+import { OVERLAP_CONSENT } from '@/lib/friendAlerts';
 import { friendsApi, type FriendResult } from '@/lib/friendsApi';
 import { alertFailure, haptic } from '@/lib/haptics';
 import { useForegroundFocus } from '@/lib/useForegroundFocus';
@@ -91,7 +93,7 @@ function Friends() {
   };
 
   const invite = () => {
-    Alert.alert('친구를 초대할까요?', '연결하면 두 사람의 저장한 곳을 비교하고 둘 다 찜한 곳만 서로 보여 줘요. 한쪽만 저장한 곳은 보이지 않아요.', [
+    Alert.alert('친구를 초대할까요?', '연결하면 두 사람의 저장한 곳을 비교하고 둘 다 찜한 곳만 서로 보여 줘요. 한쪽만 저장한 곳은 보이지 않아요. ' + OVERLAP_CONSENT, [
       { text: '취소', style: 'cancel' },
       {
         text: '초대 만들기',
@@ -198,6 +200,8 @@ function Friends() {
         </FriendSection>
       ) : null}
 
+      {state.friends.length > 0 ? <EveningAlertSetting /> : null}
+
       {profile ? (
         <FriendSection title="친구 연결">
           <Button label="친구 초대하기" disabled={busy} onPress={invite} />
@@ -269,7 +273,7 @@ function Friends() {
         </FriendSection>
       ) : null}
 
-      {nextLabel && state.friends.length > 0 ? <Muted>{`새로 겹친 곳은 매주 월요일에 확인해요. ${nextLabel}.`}</Muted> : null}
+      {nextLabel && state.friends.length > 0 ? <Muted>{`새로 저장한 곳은 저장할 때, 전에 저장한 곳은 매주 월요일에 조금씩 확인해요. ${nextLabel}.`}</Muted> : null}
     </>
   );
 }

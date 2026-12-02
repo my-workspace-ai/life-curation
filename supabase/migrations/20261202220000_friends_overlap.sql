@@ -1,7 +1,8 @@
 -- 친구 연결과 둘 다 찜한 곳 (설계·위협 모델 docs/product/friends-overlap.md, API 명세 docs/api-contract.md "친구")
 -- 1. 원본 posts·places RLS는 그대로 본인만. 친구에게서 온 값은 이름(nickname)뿐이고 겹친 곳은 요청한 회원 자신의 장소 행으로 돌려준다.
 -- 2. 테이블은 앱 역할·service_role 모두 직접 접근할 수 없다. security definer RPC만 사용한다.
--- 3. 떠보기를 줄이는 상한: 첫 비교 100곳·첫 공개 10곳, 그 뒤 매주 새 비교 20곳·새 공개 5곳. 연결을 끊었다 이어도 다시 주지 않는다.
+-- 3. 떠보기를 줄이는 상한은 friend_limit 한곳에 있다. 첫 연결 뒤에는 저장할 때의 비교(20261202230000)와 주 1회 비교가 주 상한을 함께 쓴다.
+--    연결을 끊었다 이어도, 장소를 지웠다 다시 저장해도 상한을 다시 주지 않는다 (friend_reveals).
 -- 오류: 없음·권한 없음·만료·차단 = P0002 'NOT_FOUND'(구분하지 않는다), 입력 = 22023 'BAD_REQUEST',
 --       22023 'NICKNAME_REQUIRED'·'LIMIT_EXCEEDED'·'HIDE_LIMIT', 비로그인·정지·탈퇴·익명 = 42501.
 
@@ -44,6 +45,8 @@ create table public.friend_pairs (
   last_batch_week date,                            -- 마지막으로 비교한 주의 월요일 (한국 시간)
   seen_a date,                                     -- 각자 겹친 곳을 마지막으로 연 주. 겹친 수는 이 주까지 열린 것만 센다
   seen_b date,
+  alert_off_a boolean not null default false,      -- 각자 이 친구의 겹침 알림을 끈다 (상대에게 보이지 않는다)
+  alert_off_b boolean not null default false,
   unique (user_a, user_b),
   check (user_a < user_b)
 );
@@ -86,10 +89,36 @@ create table public.friend_matches (
   place_a uuid not null references public.places (id) on delete cascade,
   place_b uuid not null references public.places (id) on delete cascade,
   week date not null,                              -- 열린 주의 월요일
-  primary key (pair_id, place_a, place_b)
+  source text not null default 'batch' check (source in ('batch', 'save')),
+  saver uuid,                                      -- source = 'save'일 때 나중에 저장한 회원
+  instant boolean not null default true,           -- saver가 shared_at 전에 볼 수 있는지
+  shared_at timestamptz not null default now(),    -- 이때부터 양쪽에 보인다. 저장 시각이 아니라 저녁 알림 시각이다
+  noticed_at timestamptz,                          -- saver에게 안내를 보여 준 시각
+  primary key (pair_id, place_a, place_b),
+  check ((source = 'save') = (saver is not null))
 );
+create index friend_matches_evening_idx on public.friend_matches (shared_at) where source = 'save';
 create index friend_matches_a_idx on public.friend_matches (place_a);
 create index friend_matches_b_idx on public.friend_matches (place_b);
+
+-- 지금까지 열린 기록. 장소를 지우거나 연결을 끊어도 남아 상한과 "한 번만"이 초기화되지 않는다 (연결 기록과 함께 180일 뒤 지운다).
+-- 이름은 연결마다 다른 해시, 좌표는 약 100m 단위로만 저장한다. 장소 id는 외래 키가 아니다 (지운 장소의 id도 남긴다)
+create table public.friend_reveals (
+  id bigint generated always as identity primary key,
+  pair_id uuid not null references public.friend_pairs (id) on delete cascade,
+  kind text not null check (kind in ('first', 'batch', 'save')),
+  day date not null,
+  week date not null,
+  place_a uuid not null,
+  place_b uuid not null,
+  saver uuid,
+  saver_place uuid,
+  instant boolean not null default false,
+  keys bytea[] not null,
+  lat double precision not null,
+  lng double precision not null
+);
+create index friend_reveals_pair_idx on public.friend_reveals (pair_id, week);
 
 -- 서버 분석 결과에 있던 장소인지 확인하는 해시 (게시물 키·이름·주소·좌표). 회원·원문이 없다
 create table public.friend_place_evidence (hash bytea primary key);
@@ -97,7 +126,7 @@ create table public.friend_place_evidence (hash bytea primary key);
 do $$
 declare t text;
 begin
-  foreach t in array array['friend_profiles', 'friend_invites', 'friend_pairs', 'friend_blocks', 'friend_hidden_places', 'friend_compared', 'friend_matches', 'friend_place_evidence'] loop
+  foreach t in array array['friend_profiles', 'friend_invites', 'friend_pairs', 'friend_blocks', 'friend_hidden_places', 'friend_compared', 'friend_matches', 'friend_reveals', 'friend_place_evidence'] loop
     execute format('alter table public.%I enable row level security', t);
     execute format('revoke all on table public.%I from public, anon, authenticated, service_role', t);
   end loop;
@@ -241,6 +270,24 @@ end;
 $$;
 
 -- 4. 내부 함수 -------------------------------------------------------------------------
+-- 공개·비교 상한. 근거 docs/product/friends-overlap.md 3절
+create function public.friend_limit(p text) returns integer language sql immutable set search_path = '' as $$
+  select case p
+    when 'first_compare' then 100   -- 첫 연결: 회원마다 비교하는 곳
+    when 'first_reveal' then 10     -- 첫 연결: 열리는 곳 (연결한 주의 주 상한이기도 하다)
+    when 'week_reveal' then 5       -- 연결마다 한 주에 열리는 곳 (저장할 때 + 주 1회 비교)
+    when 'batch_reveal' then 2      -- 그중 주 1회 비교가 쓸 수 있는 몫
+    when 'day_reveal' then 3        -- 저장할 때 하루에 열리는 곳 (연결마다, 회원마다)
+    when 'batch_compare' then 5     -- 주 1회 비교: 회원마다 한 주에 새로 비교하는 곳
+    when 'save_compare' then 15     -- 저장할 때: 연결마다 회원이 한 주에 비교하는 곳
+    when 'save_days' then 3         -- 저장한 지 이 일수 안의 곳만 저장할 때 비교
+    when 'instant_off_days' then 28 -- 바로 보고 지운 적이 있으면 이 일수 동안 저녁에 함께 본다
+  end
+$$;
+
+-- 지금 시각 (테스트에서 바꾼다)
+create function public.friend_now() returns timestamptz language sql stable set search_path = '' as $$ select now() $$;
+
 create function public.friend_is_active(p_user uuid) returns boolean language sql stable security definer set search_path = '' as $$
   select exists (select 1 from auth.users u where u.id = p_user and u.deleted_at is null and not coalesce(u.is_anonymous, false)
                     and (u.banned_until is null or u.banned_until <= now()))
@@ -262,7 +309,7 @@ create function public.friend_blocked_between(a uuid, b uuid) returns boolean la
 $$;
 
 create function public.friend_week() returns date language sql stable set search_path = '' as $$
-  select date_trunc('week', now() at time zone 'Asia/Seoul')::date
+  select date_trunc('week', public.friend_now() at time zone 'Asia/Seoul')::date
 $$;
 
 create function public.friend_next_week_at() returns timestamptz language sql stable set search_path = '' as $$
@@ -317,6 +364,34 @@ returns table (place_a uuid, place_b uuid, week date) language sql stable securi
      and not public.friend_is_hidden(a) and not public.friend_is_hidden(b)
 $$;
 
+-- 이 회원에게 보이는 겹친 곳. 저장할 때 열린 곳은 저녁 시각이 되어야 양쪽에 보이고, 저장한 사람은 instant면 먼저 본다
+create function public.friend_shown_matches(p_pair uuid, p_user uuid)
+returns table (place_id uuid, week date, source text, saver uuid, noticed_at timestamptz) language sql stable security definer set search_path = '' as $$
+  select case when p.user_a = p_user then m.place_a else m.place_b end, m.week, m.source, m.saver, m.noticed_at
+    from public.friend_visible_matches(p_pair) v
+    join public.friend_pairs p on p.id = p_pair
+    join public.friend_matches m on m.pair_id = p.id and m.place_a = v.place_a and m.place_b = v.place_b
+   where m.shared_at <= public.friend_now() or (m.saver = p_user and m.instant)
+$$;
+
+create function public.friend_reveal_keys(p_pair uuid, p_name text) returns bytea[] language sql immutable set search_path = '' as $$
+  select array_agg(distinct sha256(convert_to(p_pair::text || E'\x1f' || k, 'UTF8'))) from unnest(public.friend_hide_keys(p_name)) k where k <> ''
+$$;
+
+create function public.friend_add_reveal(p_pair uuid, p_kind text, p_a public.places, p_b public.places, p_saver uuid, p_instant boolean) returns void language sql security definer set search_path = '' as $$
+  insert into public.friend_reveals (pair_id, kind, day, week, place_a, place_b, saver, saver_place, instant, keys, lat, lng)
+  values (p_pair, p_kind, (public.friend_now() at time zone 'Asia/Seoul')::date, public.friend_week(), p_a.id, p_b.id, p_saver,
+          case when p_saver = p_a.user_id then p_a.id when p_saver = p_b.user_id then p_b.id end, p_instant,
+          coalesce(public.friend_reveal_keys(p_pair, p_a.place_name), '{}') || coalesce(public.friend_reveal_keys(p_pair, p_b.place_name), '{}'),
+          round(p_a.lat::numeric, 3), round(p_a.lng::numeric, 3))
+$$;
+
+-- 이번 주에 열린 곳 수와 주 상한. 연결한 주는 첫 공개를 포함해 10곳이다
+create function public.friend_week_room(p_pair uuid) returns integer language sql stable security definer set search_path = '' as $$
+  select greatest(0, public.friend_limit(case when count(*) filter (where r.kind = 'first') > 0 then 'first_reveal' else 'week_reveal' end) - count(*)::integer)
+    from public.friend_reveals r where r.pair_id = p_pair and r.week = public.friend_week()
+$$;
+
 -- 계정 삭제와 교착하지 않도록 다른 행보다 먼저 회원 행을 id 순서로 잠근다
 create function public.friend_lock_users(a uuid, b uuid) returns void language plpgsql security definer set search_path = '' as $$
 begin
@@ -348,7 +423,7 @@ begin
   v_cutoff := case when v_first then p.requested_at else public.friend_week()::timestamp at time zone 'Asia/Seoul' end;
 
   foreach v_user in array array[p.user_a, p.user_b] loop
-    v_room := case when v_first then 100 else 20 end;
+    v_room := public.friend_limit(case when v_first then 'first_compare' else 'batch_compare' end);
     for r in
       select e.* from public.friend_pool(v_user) e
        where e.created_at < v_cutoff and e.visited_at is null and not public.friend_is_hidden(e)
@@ -372,7 +447,7 @@ begin
     end loop;
   end loop;
 
-  v_room := case when v_first then 10 else 5 end;
+  v_room := case when v_first then public.friend_limit('first_reveal') else least(public.friend_limit('batch_reveal'), public.friend_week_room(p.id)) end;
   for r in
     with a as materialized (select e.* from public.friend_compared c join public.places e on e.id = c.place_id and e.user_id = p.user_a
                where c.pair_id = p.id and public.friend_is_analyzed(e) and not public.friend_is_hidden(e)),
@@ -392,6 +467,8 @@ begin
     continue when (select count(*) from (select 1 from public.places x where x.id in (r.a_id, r.b_id) for key share skip locked) y) < 2;
     v_room := v_room - 1;
     insert into public.friend_matches (pair_id, place_a, place_b, week) values (p.id, r.a_id, r.b_id, public.friend_week());
+    perform public.friend_add_reveal(p.id, case when v_first then 'first' else 'batch' end, a, b, null, false)
+       from public.places a, public.places b where a.id = r.a_id and b.id = r.b_id;
   end loop;
   update public.friend_pairs f set last_batch_week = public.friend_week() where f.id = p.id;
 end;
@@ -694,16 +771,17 @@ begin
                'place_id', pl.id, 'post_id', pl.post_id, 'place_name', pl.place_name, 'address', pl.address, 'category', pl.category,
                'lat', pl.lat, 'lng', pl.lng, 'naver_map_url', pl.naver_map_url, 'kakao_map_url', pl.kakao_map_url,
                'visited', pl.visited_at is not null) order by pl.place_name, pl.id), '[]')
-        from public.friend_visible_matches(p.id) m
-        join public.places pl on pl.id = case when p.user_a = v_uid then m.place_a else m.place_b end and pl.user_id = v_uid));
+        from public.friend_shown_matches(p.id, v_uid) m
+        join public.places pl on pl.id = m.place_id and pl.user_id = v_uid),
+    'alert_on', case when p.user_a = v_uid then not p.alert_off_a else not p.alert_off_b end);
 end;
 $$;
 
--- 친구 목록의 겹친 수. 본인이 마지막으로 연 주까지 열린 것만 센다 (상대가 먼저 열어 비교한 시각이 수에 드러나지 않게).
+-- 친구 목록의 겹친 수. 주 1회 비교에서 열린 곳은 본인이 마지막으로 연 주까지만 센다 (상대가 먼저 열어 비교한 시각이 수에 드러나지 않게).
 -- 한 친구의 계산이 실패해도 목록 전체를 막지 않는다 (끊기와 차단을 계속 할 수 있게)
-create function public.friend_overlap_count(p_pair uuid, p_seen date) returns integer language plpgsql stable security definer set search_path = '' as $$
+create function public.friend_overlap_count(p_pair uuid, p_seen date, p_user uuid) returns integer language plpgsql stable security definer set search_path = '' as $$
 begin
-  return (select count(*)::integer from public.friend_visible_matches(p_pair) m where m.week <= p_seen);
+  return (select count(*)::integer from public.friend_shown_matches(p_pair, p_user) m where m.source = 'save' or m.week <= p_seen);
 exception when others then
   raise warning 'friend_overlap_count: %', sqlstate;
   return 0;
@@ -719,7 +797,7 @@ begin
     'profile', (select jsonb_build_object('nickname', f.nickname, 'paused', f.paused, 'hidden_until', case when f.hidden_until > now() then f.hidden_until end) from public.friend_profiles f where f.user_id = v_uid),
     'next_batch_at', public.friend_next_week_at(),
     'friends', (
-      select coalesce(jsonb_agg(jsonb_build_object('id', p.id, 'nickname', f.nickname, 'overlap_count', public.friend_overlap_count(p.id, case when p.user_a = v_uid then p.seen_a else p.seen_b end)) order by p.connected_at, p.id), '[]')
+      select coalesce(jsonb_agg(jsonb_build_object('id', p.id, 'nickname', f.nickname, 'overlap_count', public.friend_overlap_count(p.id, case when p.user_a = v_uid then p.seen_a else p.seen_b end, v_uid)) order by p.connected_at, p.id), '[]')
         from public.friend_pairs p
         join public.friend_profiles f on f.user_id = case when p.user_a = v_uid then p.user_b else p.user_a end
        where p.active and v_uid in (p.user_a, p.user_b) and public.friend_is_active(f.user_id)),

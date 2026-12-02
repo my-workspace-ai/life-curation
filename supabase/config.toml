@@ -13,3 +13,7 @@ verify_jwt = false
 [functions.admin]
 # 관리자 전용(HikerAPI 잔액). analyze·places와 같이 게이트웨이 검증을 끄고, 함수가 사용자 토큰으로 is_super_admin()을 확인한다.
 verify_jwt = false
+
+[functions.friend-alerts]
+# 저녁 겹침 알림. pg_cron이 전용 시크릿 헤더(x-friend-alert-secret)로 부르고 함수가 확인한다. 시크릿이 없으면 꺼져 있다.
+verify_jwt = false

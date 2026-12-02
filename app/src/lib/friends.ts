@@ -34,6 +34,8 @@ export interface FriendOverlaps {
   nickname: string;
   nextBatchAt: string | null;
   places: OverlapPlace[];
+  /** 이 친구와 겹칠 때 안내와 저녁 알림을 받는지 (본인 설정) */
+  alertOn: boolean;
 }
 
 export interface Candidate {
@@ -143,7 +145,7 @@ export function parseOverlaps(raw: unknown): FriendOverlaps | null {
       visited: v.visited === true,
     };
   });
-  return places ? { nickname: str(raw.nickname) ?? '친구', nextBatchAt: str(raw.next_batch_at), places } : null;
+  return places ? { nickname: str(raw.nickname) ?? '친구', nextBatchAt: str(raw.next_batch_at), places, alertOn: raw.alert_on !== false } : null;
 }
 
 export function parseInvite(raw: unknown): { id: string; code: string; expiresAt: string | null } | null {
@@ -266,7 +268,7 @@ export function mutualLabel(count: number): string {
 
 const WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
 
-/** 다음 비교 날짜 (한국 시간 월요일). 값이 이상하면 null */
+/** 밀린 곳을 확인하는 날짜 (한국 시간 월요일). 값이 이상하면 null */
 export function nextRevealLabel(iso: string | null): string | null {
   const day = mondayLabel(iso);
   return day ? `다음 확인은 ${day}이에요` : null;

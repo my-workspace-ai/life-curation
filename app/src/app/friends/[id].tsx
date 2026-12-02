@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState } from 'react';
 import { router, useLocalSearchParams } from 'expo-router';
-import { ActivityIndicator, Alert, Linking, Share } from 'react-native';
+import { ActivityIndicator, Alert, Linking, Share, Switch } from 'react-native';
 
 import { Button } from '@/components/Button';
 import { FriendScreen, FriendSection, LinkRow, Muted, Name, TextLink } from '@/components/friends/FriendUi';
@@ -48,13 +48,13 @@ function Overlaps({ pairId }: { pairId: string }) {
   }, []);
   useForegroundFocus(load, leaveScreen);
 
-  const act = async (action: () => Promise<FriendResult<unknown>>, onOk: () => void) => {
+  const act = async (action: () => Promise<FriendResult<unknown>>, onOk: () => void, feel: Parameters<typeof haptic>[0] = 'destructive') => {
     if (running.current) return;
     running.current = true;
     const r = await action();
     running.current = false;
     if (r.ok) {
-      haptic('destructive');
+      haptic(feel);
       onOk();
       return;
     }
@@ -72,7 +72,7 @@ function Overlaps({ pairId }: { pairId: string }) {
     ]);
 
   const disconnect = (nickname: string) =>
-    Alert.alert(`${nickname}님과 연결을 끊을까요?`, '겹친 곳이 양쪽에서 바로 사라져요. 다시 연결해도 보던 목록은 돌아오지 않고, 겹친 곳이 처음부터 매주 최대 5곳씩 나뉘어 열려요. 알림은 보내지 않지만 친구 목록에서 보이지 않게 돼요.', [
+    Alert.alert(`${nickname}님과 연결을 끊을까요?`, '겹친 곳이 양쪽에서 바로 사라져요. 다시 연결해도 보던 목록은 돌아오지 않고, 겹친 곳이 매주 조금씩 나뉘어 열려요. 이미 안내한 곳은 다시 알리지 않아요. 알림은 보내지 않지만 친구 목록에서 보이지 않게 돼요.', [
       { text: '취소', style: 'cancel' },
       { text: '연결 끊기', style: 'destructive', onPress: () => void act(() => friendsApi.disconnect(pairId), leave) },
     ]);
@@ -126,7 +126,17 @@ function Overlaps({ pairId }: { pairId: string }) {
           </FriendSection>
         );
       })}
-      {next ? <Muted>{`새로 겹친 곳은 매주 월요일에 최대 5곳씩 보여요. ${next}.`}</Muted> : null}
+      {next ? <Muted>{`새로 저장한 곳이 겹치면 저녁에 알려 드리고, 전에 저장한 곳은 매주 월요일에 조금씩 보여요. 한 주에 5곳까지예요. ${next}.`}</Muted> : null}
+      <FriendSection title="겹침 알림">
+        <Name>이 친구와 겹치면 알리기</Name>
+        <Muted>꺼도 겹친 곳은 이 목록에 보여요. 상대에게는 알리지 않아요.</Muted>
+        <Switch
+          value={data.alertOn}
+          onValueChange={(v) => void act(() => friendsApi.setAlert(pairId, v), () => void load(), 'selection')}
+          trackColor={{ true: colors.accent }}
+          accessibilityLabel={`${data.nickname}님과 겹치면 알리기`}
+        />
+      </FriendSection>
       <FriendSection title="연결 관리">
         <TextLink label="연결 끊기" danger onPress={() => disconnect(data.nickname)} />
         <TextLink label="차단" danger accessibilityLabel={`${data.nickname} 차단`} onPress={() => block(data.nickname)} />

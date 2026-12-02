@@ -4,6 +4,8 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { Button } from '@/components/Button';
 import { CheckCode, Field, FriendScreen, FriendSection, Muted, Name, TextLink } from '@/components/friends/FriendUi';
 import { checkNickname, describeFriendError, NICKNAME_MAX, parseInviteCode } from '@/lib/friends';
+import { OVERLAP_CONSENT } from '@/lib/friendAlerts';
+import { registerFriendPush } from '@/lib/friendPush';
 import { friendsApi } from '@/lib/friendsApi';
 import { alertFailure, haptic } from '@/lib/haptics';
 
@@ -70,6 +72,7 @@ function Join({ initialCode }: { initialCode: string | null }) {
       if (r.ok) {
         haptic('success');
         setAccepted(r.value);
+        void registerFriendPush();
       } else {
         const d = describeFriendError(r.error);
         alertFailure(d.title, d.message);
@@ -96,7 +99,8 @@ function Join({ initialCode }: { initialCode: string | null }) {
           <Muted>친구가 정한 이름이에요. 초대를 보낸 사람이 맞는지 확인해 주세요.</Muted>
         </FriendSection>
         <FriendSection title="연결하면">
-          <Muted>서로에게 보이는 것: 둘 다 찜한 곳과 서로 정한 이름이에요. 한쪽에 보이는 곳은 다른 쪽에도 똑같이 보여요.</Muted>
+          <Muted>서로에게 보이는 것: 둘 다 찜한 곳과 서로 정한 이름이에요.</Muted>
+          <Muted>{OVERLAP_CONSENT}</Muted>
           <Muted>보이지 않는 것: 한쪽만 저장한 곳, 원본 영상, 메모, 다녀온 기록, 저장한 날짜, 직접 추가하거나 고친 곳이에요.</Muted>
           <Muted>언제든 연결을 끊거나 장소를 뺄 수 있어요. 이미 본 곳은 상대가 기억할 수 있어요.</Muted>
           <TextLink label="비교할 내 장소 먼저 보기" onPress={() => router.push('/friends/places')} />
