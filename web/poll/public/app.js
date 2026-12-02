@@ -187,7 +187,9 @@ function footer() {
   return el('footer', {},
     el('p', { class: 'small', text: '이름이나 로그인 없이 투표해요. 중복 투표와 도배를 막으려고 IP 주소와 브라우저 값의 해시를 저장해요. 만든 지 14일이 지나면 투표를 열 수 없고, 그 뒤 순서대로 지워요.' }),
     open, box,
-    el('p', {}, el('a', { class: 'small', href: '/privacy', target: '_blank', rel: 'noopener', text: '개인정보 처리 안내' })));
+    el('p', {},
+      el('a', { class: 'small', href: '/privacy', target: '_blank', rel: 'noopener noreferrer', text: '개인정보 처리 안내' }), ' ',
+      el('a', { class: 'small', href: 'https://github.com/my-workspace-ai/life-curation/blob/redesign/expo-supabase/docs/privacy.md', target: '_blank', rel: 'noopener noreferrer', text: '전체 개인정보 처리방침' })));
 }
 
 function problem(title, message, retry) {

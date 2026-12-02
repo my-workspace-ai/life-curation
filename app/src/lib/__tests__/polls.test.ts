@@ -173,6 +173,12 @@ test('웹: 처리방침 링크와 사실대로 적은 고지', () => {
   const page = web('privacy.html');
   assert.match(page, /noindex/);
   assert.ok(!/<script/.test(page));
+  const policy = 'https://github.com/my-workspace-ai/life-curation/blob/redesign/expo-supabase/docs/privacy.md';
+  assert.ok(page.includes(`<a href="${policy}" target="_blank" rel="noopener noreferrer">`));
+  assert.ok(js.includes(`href: '${policy}', target: '_blank', rel: 'noopener noreferrer'`));
+  assert.match(js, /href: '\/privacy', target: '_blank', rel: 'noopener noreferrer'/);
+  // 새 창은 sandbox 지시어가 있을 때만 막힌다
+  assert.ok(!/sandbox|navigate-to/.test(web('_headers')));
   assert.match(web('style.css'), /\.links \{[^}]*flex-wrap: wrap/);
 });
 

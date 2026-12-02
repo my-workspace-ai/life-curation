@@ -51,7 +51,7 @@ test("날짜 코드는 한국 달력으로 서버가 계산한다", () => {
   assert.equal(resolveDay("next_mon", NOW), "2026-12-07");
   assert.equal(resolveDay("next_sun", NOW), "2026-12-13");
   assert.equal(resolveDay("12-24", NOW), "2026-12-24");
-  assert.equal(resolveDay("01-03", NOW), null);
+  assert.equal(resolveDay("01-03", NOW), "2027-01-03");
   assert.equal(resolveDay("02-31", NOW), null);
   assert.equal(resolveDay("weekend", NOW), "2026-12-05");
   assert.equal(resolveDay("weekend", new Date("2026-12-06T01:00:00Z")), "2026-12-06");

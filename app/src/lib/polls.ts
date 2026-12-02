@@ -306,12 +306,12 @@ export function describePollsFailure(f: PollsFailure): { title: string; message:
 
 /** 칩 위에 보여 줄 안내: 이해하지 못한 이유, 빠진 지역, 읽지 못한 날짜, 추천에 쓰지 않는 말 */
 export function parseNotice(understood: boolean, reason: ParseReason, c: Conditions, extra: ParseExtra = { dateMissed: false, ignored: [] }): string | null {
-  if (reason === 'limit') return '오늘 문장으로 찾기를 다 썼어요. 아래에서 직접 골라 주세요.';
+  if (reason === 'limit') return '오늘은 문장으로 더 찾을 수 없어요. 아래에서 직접 골라 주세요.';
   if (reason === 'failed' || reason === 'off') return '지금은 문장을 읽을 수 없어요. 아래에서 직접 골라 주세요.';
   const out: string[] = [];
-  if (!understood) out.push('무엇을 찾는지 알아듣지 못했어요. 아래에서 직접 골라 주세요.');
+  if (!understood) out.push('무엇을 찾는지 이해하지 못했어요. 아래에서 직접 골라 주세요.');
   else if (c.region === null) out.push('어느 동네인지 알려 주세요.');
-  if (extra.dateMissed) out.push('날짜를 읽지 못했거나 이미 지난 날짜예요. 아래에서 고르거나 내년이면 연도까지 적어 주세요.');
+  if (extra.dateMissed) out.push('날짜를 읽지 못했거나 이미 지난 날짜예요. 아래에서 골라 주세요. 90일 뒤보다 먼 내년 날짜는 연도까지 적어 주세요.');
   if (extra.ignored.length > 0) out.push(`'${extra.ignored.join(', ')}'은(는) 추천에 반영하지 않았어요.`);
   return out.length > 0 ? out.join(' ') : null;
 }
@@ -410,7 +410,7 @@ export function leaders(options: readonly PollOption[]): PollOption[] {
 }
 
 export function pollStatus(p: Pick<OwnerPoll, 'closed' | 'decided' | 'hidden' | 'voters' | 'options'>): string {
-  if (p.hidden) return '신고가 접수되어 링크를 닫았어요';
+  if (p.hidden) return '신고를 받아 링크를 닫았어요';
   const decided = p.options.find((o) => o.position === p.decided);
   if (decided) return `${decided.place_name}(으)로 정했어요`;
   const people = p.voters === 0 ? '아직 투표한 사람이 없어요' : `${p.voters}명이 투표했어요`;

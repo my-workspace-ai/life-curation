@@ -78,7 +78,7 @@ export function ignoredWords(text: string): string[] {
   return [...new Set((normalizeInput(text).match(IGNORED_RE) ?? []).map((w) => w.replace(/\s+/g, " ")))].slice(0, 4);
 }
 
-const DATE_RE = /\d{1,2}\s*월\s*\d{1,2}|(?<!\d)\d{1,2}[/.]\d{1,2}(?!\d)|(?<!\d)\d{1,2}\s*일(?![가-힣]|\s*(?:동안|전|뒤))|\d{1,2}일에|[월화수목금토일](?:요일|욜)|(?:오늘|내일|모레|글피)(?=$|\s|에|은|이|저녁|점심|밤|아침)|주말|(?:다음|담|이번|다다음)\s*(?:주|달)|연휴|크리스마스|설날|추석|연말|연초|명절/;
+const DATE_RE = /(?<!\d)\d{4}-\d{1,2}-\d{1,2}(?!\d)|\d{1,2}\s*월\s*\d{1,2}|(?<!\d)\d{1,2}[/.]\d{1,2}(?!\d)|(?<!\d)\d{1,2}\s*일(?![가-힣]|\s*(?:동안|전|뒤))|\d{1,2}일에|[월화수목금토일](?:요일|욜)|(?:오늘|내일|모레|글피)(?=$|\s|에|은|이|저녁|점심|밤|아침)|주말|(?:다음|담|이번|다다음)\s*(?:주|달)|연휴|크리스마스|설날|추석|연말|연초|명절/;
 
 /** 문장에 날짜로 보이는 말이 있는지 */
 export const mentionsDate = (text: string): boolean => DATE_RE.test(normalizeInput(text));
@@ -104,11 +104,23 @@ export function cleanDate(raw: unknown, now: Date): string | null {
   return t !== null && t >= today && t <= today + 366 * DAY_MS ? raw : null;
 }
 
+const NEXT_YEAR_WITHIN_DAYS = 90;
+
+/** 문장에 적힌 연도. 없으면 null ("10년 만에"처럼 날짜에 붙지 않은 "N년"은 연도로 보지 않는다) */
+function yearInText(t: string, thisYear: number): number | null {
+  const m = t.match(/(?<!\d)(20\d{2})\s*(?:년|[-/.]\s*\d|\d{1,2}\s*월)/) ?? t.match(/(?<!\d)(\d{2})\s*년\s*\d{1,2}\s*월/);
+  if (m) return m[1].length === 4 ? Number(m[1]) : 2000 + Number(m[1]);
+  if (/내년/.test(t)) return thisYear + 1;
+  if (/(?:작년|지난해)\s*\d{1,2}\s*[월/.]/.test(t)) return thisYear - 1;
+  return /(?:올해|지난)\s*\d{1,2}\s*[월/.]/.test(t) ? thisYear : null;
+}
+
 const WEEKDAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 
 /**
  * 요일 코드 → 한국 날짜. "sat" = 오늘을 포함해 다가오는 토요일, "next_sat" = 다음 주(월요일 시작)의 토요일.
- * 월·일은 올해로 보고 지났으면 null (내년으로 넘기지 않는다). 연도는 문장에 적힌 것만 믿는다.
+ * 연도 없는 월·일은 올해로 본다. 지났으면 내년 날짜가 90일 이내일 때만 내년으로 보고, 더 멀면 null.
+ * 연도는 문장에 적힌 것만 믿는다.
  */
 export function resolveDay(raw: unknown, now: Date, text?: string): string | null {
   if (typeof raw !== "string") return null;
@@ -132,14 +144,11 @@ export function resolveDay(raw: unknown, now: Date, text?: string): string | nul
   const m = code.match(/^(?:(\d{4})-)?(\d{1,2})-(\d{1,2})$/);
   if (m) {
     const thisYear = new Date(today).getUTCFullYear();
-    let year = thisYear;
-    if (m[1] !== undefined) {
-      const said = Number(m[1]);
-      const t = text === undefined ? null : normalizeInput(text);
-      const trusted = t === null || t.includes(m[1]) || new RegExp(`(?<!\\d)${m[1].slice(2)}\\s*년`).test(t) || (said === thisYear + 1 && /내년/.test(t));
-      if (trusted) year = said;
-    }
-    return cleanDate(`${year}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}`, now);
+    const inYear = (y: number) => `${y}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}`;
+    const said = text === undefined ? (m[1] === undefined ? null : Number(m[1])) : yearInText(normalizeInput(text), thisYear);
+    if (said !== null) return cleanDate(inYear(said), now);
+    const soon = dateMs(inYear(thisYear + 1));
+    return cleanDate(inYear(thisYear), now) ?? (soon !== null && soon <= today + NEXT_YEAR_WITHIN_DAYS * DAY_MS ? inYear(thisYear + 1) : null);
   }
   return null;
 }

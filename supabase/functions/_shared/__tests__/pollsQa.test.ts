@@ -103,7 +103,7 @@ test("지역 문자열: NFC, 꼬리말, 문장에 있는 덩어리만", () => {
 });
 
 // ---- 날짜
-test("날짜: M-D와 YYYY-MM-DD를 받고 지난 날짜는 내년으로 넘기지 않는다", () => {
+test("날짜: M-D와 YYYY-MM-DD를 받고 지난 월·일은 90일 안일 때만 내년으로 본다", () => {
   assert.equal(resolveDay("12-5", NOW), "2026-12-05");
   assert.equal(resolveDay("2026-12-24", NOW), "2026-12-24");
   assert.equal(resolveDay("2027-01-03", NOW, "2027년 1월 3일"), "2027-01-03");
@@ -112,11 +112,64 @@ test("날짜: M-D와 YYYY-MM-DD를 받고 지난 날짜는 내년으로 넘기�
   assert.equal(resolveDay("2027-11-20", NOW, "11월 20일에 갔던"), null);
   assert.equal(resolveDay("2024-12-24", NOW, "12월 24일"), "2026-12-24");
   assert.equal(resolveDay("11-20", NOW), null);
-  assert.equal(resolveDay("01-03", NOW), null);
+  assert.equal(resolveDay("01-03", NOW), "2027-01-03");
   assert.equal(resolveDay("12-01", NOW), null);
   assert.equal(resolveDay("02-31", NOW), null);
   assert.equal(resolveDay("2025-12-24", NOW), null);
   assert.equal(resolveDay("sat", NOW, "지난 토요일"), null);
+});
+
+test("연도 없는 날짜: 내년 날짜가 오늘(KST)부터 90일 이내일 때만 내년", () => {
+  assert.equal(resolveDay("01-03", NOW, "1월 3일 성수"), "2027-01-03");
+  assert.equal(resolveDay("12-01", NOW, "12월 1일 성수"), null);
+  assert.equal(resolveDay("12-02", NOW, "12월 2일"), "2026-12-02");
+  // 12-02부터 90일째는 03-02
+  assert.equal(resolveDay("03-02", NOW, "3월 2일"), "2027-03-02");
+  assert.equal(resolveDay("03-03", NOW, "3월 3일"), null);
+  // 모델이 지어낸 연도는 없는 것으로 본다
+  assert.equal(resolveDay("2026-01-03", NOW, "1월 3일"), "2027-01-03");
+});
+
+test("연도 없는 날짜: KST 자정과 연말", () => {
+  const before = new Date("2026-12-02T14:59:59Z"); // KST 12-02 23:59:59
+  const after = new Date("2026-12-02T15:00:00Z"); // KST 12-03 00:00
+  assert.equal(resolveDay("12-02", before), "2026-12-02");
+  assert.equal(resolveDay("12-02", after), null);
+  assert.equal(resolveDay("03-03", before), null);
+  assert.equal(resolveDay("03-03", after), "2027-03-03");
+  const eve = new Date("2026-12-31T14:59:59Z"), newYear = new Date("2026-12-31T15:00:00Z");
+  assert.equal(resolveDay("01-01", eve), "2027-01-01");
+  assert.equal(resolveDay("12-31", eve), "2026-12-31");
+  assert.equal(resolveDay("12-30", eve), null);
+  assert.equal(resolveDay("01-01", newYear), "2027-01-01");
+  assert.equal(resolveDay("12-31", newYear), "2027-12-31");
+});
+
+test("연도 없는 날짜: 윤년 경계", () => {
+  const y27 = new Date("2027-12-02T03:00:00Z"); // 90일째는 2028-03-01
+  assert.equal(resolveDay("02-29", y27), "2028-02-29");
+  assert.equal(resolveDay("03-01", y27), "2028-03-01");
+  assert.equal(resolveDay("03-02", y27), null);
+  assert.equal(resolveDay("02-29", new Date("2027-02-10T03:00:00Z")), null);
+  assert.equal(resolveDay("02-29", new Date("2028-02-10T03:00:00Z")), "2028-02-29");
+  assert.equal(resolveDay("02-29", new Date("2028-12-02T03:00:00Z")), null);
+});
+
+test("적힌 연도는 그대로 믿고 지난 날짜는 비운다", () => {
+  assert.equal(resolveDay("2026-01-03", NOW, "2026년 1월 3일"), null);
+  assert.equal(resolveDay("2027-01-03", NOW, "2027.1.3"), "2027-01-03");
+  // 모델이 연도를 빠뜨리거나 다른 연도를 내도 문장의 연도를 쓴다
+  for (const t of ["2026년 1월 3일", "26년 1월 3일", "2026-01-03", "올해 1월 3일", "작년 1월 3일", "지난 1월 3일"]) {
+    assert.equal(resolveDay("01-03", NOW, t), null, t);
+    assert.equal(resolveDay("2027-01-03", NOW, t), null, t);
+  }
+  assert.equal(resolveDay("2027-01-03", NOW), "2027-01-03");
+  assert.equal(resolveDay("06-03", NOW, "2027년 6월 3일"), "2027-06-03");
+  assert.equal(resolveDay("06-03", NOW, "내년 6월 3일"), "2027-06-03");
+  assert.equal(resolveDay("12-01", NOW, "내년 12월 1일"), "2027-12-01");
+  assert.equal(resolveDay("01-03", NOW, "10년 만에 1월 3일"), "2027-01-03");
+  assert.equal(resolveDay("01-03", NOW, "1월 3일 2000원 커피"), "2027-01-03");
+  for (const t of ["12월 1일", "2026년 1월 3일", "2026-01-03"]) assert.equal(mentionsDate(t), true, t);
 });
 
 test("날짜 표현이 있는데 찾지 못하면 알린다", async () => {

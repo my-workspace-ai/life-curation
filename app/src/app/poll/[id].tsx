@@ -139,7 +139,7 @@ export default function PollScreen() {
           <Button label="다시 시도" variant="secondary" onPress={() => void load()} />
         </Message>
       ) : null}
-      {gone ? <Message title="볼 수 없는 투표예요" body="기간이 지나 지워졌거나 삭제한 투표예요." /> : null}
+      {gone ? <Message title="볼 수 없는 투표예요" body="기간이 지났거나 삭제한 투표예요." /> : null}
       {!poll && !gone && !error ? <ActivityIndicator color={colors.accent} accessibilityLabel="투표 불러오는 중" /> : null}
       {poll ? (
         <>

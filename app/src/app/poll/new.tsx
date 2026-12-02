@@ -261,7 +261,7 @@ function NewPoll() {
               {savedCount > 0 ? `${count}곳 중 ${savedCount}곳은 저장해 둔 곳이에요` : `새로운 곳 ${count}곳을 찾았어요`}
             </Text>
             {areaNotice(area) ? <Text style={styles.hint}>{areaNotice(area)}</Text> : null}
-            {kakao !== 'ok' ? <Text style={styles.hint}>카카오 검색을 다 쓰지 못해 찾은 곳만 보여 드려요.</Text> : null}
+            {kakao !== 'ok' ? <Text style={styles.hint}>카카오 검색 결과를 모두 가져오지 못해 찾은 곳만 보여 드려요.</Text> : null}
             {picks.picked.map((c, i) => (
               <PollPlaceCard key={`${c.source}-${c.place_id ?? c.place_name}-${c.address ?? ''}`} place={c} line={c.reason} badge={c.source === 'saved' ? '저장한 곳' : undefined}>
                 <TextLink label="바꾸기" a11y={`${c.place_name} 다른 곳으로 바꾸기`} disabled={busy !== null || picks.spares.length === 0} onPress={() => setPicks(swapPick(picks, i))} />
@@ -270,7 +270,7 @@ function NewPoll() {
             ))}
             {count < OPTIONS_MAX && picks.spares.length > 0 ? <Button label="후보 하나 더 넣기" variant="secondary" disabled={busy !== null} onPress={() => setPicks(addPick(picks))} /> : null}
             {count < OPTIONS_MIN ? <Text style={styles.hint}>투표로 보내려면 후보가 {OPTIONS_MIN}곳 이상 있어야 해요.</Text> : null}
-            <Text style={styles.hint}>링크를 받은 사람은 장소의 이름, 주소, 종류, 지도 링크를 볼 수 있어요. 내 이름과 메모, 저장한 영상은 보이지 않아요. 약속 날짜가 끝나거나 7일이 지나면 마감해요. 14일이 지나면 링크가 열리지 않고 투표는 순서대로 지워져요.</Text>
+            <Text style={styles.hint}>링크를 받은 사람은 장소의 이름, 주소, 종류, 지도 링크를 볼 수 있어요. 내 이름과 메모, 저장한 영상은 보이지 않아요. 약속 날짜가 끝나거나 7일이 지나면 마감해요. 14일이 지나면 링크가 열리지 않고 투표는 순서대로 지워요.</Text>
             <Button label={busy === 'send' ? '링크 만드는 중…' : '투표로 보내기'} onPress={onSend} disabled={busy !== null || count < OPTIONS_MIN} accessibilityHint="투표 링크를 만들고 카카오톡 같은 앱으로 공유해요" />
           </View>
         ) : null}
