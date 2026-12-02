@@ -47,6 +47,9 @@ export default function RootLayout() {
         <Stack.Screen name="course/new" options={{ title: '코스 만들기' }} />
         <Stack.Screen name="course/[id]" options={{ title: '코스' }} />
         <Stack.Screen name="course/explore" options={{ title: '다른 사람 코스' }} />
+        <Stack.Screen name="poll/new" options={{ title: '추천 받기' }} />
+        <Stack.Screen name="poll/index" options={{ title: '보낸 투표' }} />
+        <Stack.Screen name="poll/[id]" options={{ title: '투표' }} />
         <Stack.Screen name="admin" options={{ title: '관리자' }} />
         <Stack.Screen
           name="onboarding"

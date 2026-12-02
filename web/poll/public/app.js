@@ -1,0 +1,212 @@
+// 투표 페이지. 서버에서 온 글자는 textContent로만 넣고, 링크는 정해진 지도 주소만 연다 (XSS 방지).
+const app = document.getElementById('app');
+const token = /^\/p\/([0-9a-f]{32})\/?$/.exec(location.pathname)?.[1] ?? null;
+const VOTER_KEY = 'poll-voter:';
+
+function newId() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  const h = [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
+// 투표마다 다른 무작위 값. 저장이 막힌 브라우저에서는 이 화면에 있는 동안만 쓴다
+let memoryId = null;
+function voterId() {
+  try {
+    const key = VOTER_KEY + token;
+    const saved = localStorage.getItem(key);
+    if (saved && /^[0-9a-f-]{36}$/.test(saved)) return saved;
+    const id = newId();
+    localStorage.setItem(key, id);
+    return id;
+  } catch {
+    return (memoryId ??= newId());
+  }
+}
+
+async function api(action, extra = {}) {
+  let res;
+  try {
+    res = await fetch(window.POLL_API, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, token, voterId: voterId(), ...extra }),
+      credentials: 'omit',
+      signal: AbortSignal.timeout ? AbortSignal.timeout(15000) : undefined,
+    });
+  } catch {
+    throw { code: 'NETWORK', message: '연결하지 못했어요. 인터넷을 확인하고 다시 시도해 주세요.' };
+  }
+  const body = await res.json().catch(() => null);
+  if (body?.ok === true) return body;
+  throw { code: body?.error?.code ?? 'UNKNOWN', message: typeof body?.error?.message === 'string' ? body.error.message : '잠시 후 다시 시도해 주세요.' };
+}
+
+function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === 'text') node.textContent = v;
+    else if (k === 'class') node.className = v;
+    else if (k === 'onclick' || k === 'onchange' || k === 'onsubmit') node[k] = v;
+    else if (v === true) node.setAttribute(k, '');
+    else if (v !== false && v != null) node.setAttribute(k, v);
+  }
+  node.append(...children.filter((c) => c != null));
+  return node;
+}
+
+const MAPS = [['naver_map_url', 'https://map.naver.com/', '네이버 지도'], ['kakao_map_url', 'https://map.kakao.com/', '카카오맵']];
+function mapLinks(o) {
+  const links = MAPS.filter(([k, prefix]) => typeof o[k] === 'string' && o[k].startsWith(prefix))
+    .map(([k, , label]) => el('a', { href: o[k], target: '_blank', rel: 'noopener noreferrer', 'aria-label': `${o.place_name} ${label}에서 보기`, text: label }));
+  return el('div', { class: 'links' }, ...links);
+}
+
+const WEEK = ['일', '월', '화', '수', '목', '금', '토'];
+function deadline(iso) {
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return '';
+  const d = new Date(t + 9 * 3600e3); // 한국 시각
+  return `${d.getUTCMonth() + 1}월 ${d.getUTCDate()}일 (${WEEK[d.getUTCDay()]}) ${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
+}
+
+let editing = false;
+// 늦게 온 조회가 고르는 중인 화면을 덮지 않게 한다
+let seq = 0;
+
+function render(poll, notice, focus = false) {
+  document.title = `${poll.title} · Life Curation`;
+  const voted = poll.my_votes.length > 0;
+  const canVote = !poll.closed && (!voted || editing);
+  const picked = new Set(poll.my_votes);
+  const top = Math.max(0, ...poll.options.map((o) => o.votes ?? 0));
+  const submit = el('button', { class: 'primary', type: 'submit', text: voted ? '고친 대로 투표하기' : '투표하기' });
+  let sending = false;
+  const sync = () => { submit.disabled = sending || picked.size === 0; };
+
+  const options = poll.options.map((o) => {
+    const info = el('span', {}, el('span', { class: 'name', text: o.place_name }), el('span', { class: 'meta', text: [o.category, o.address].filter(Boolean).join(' · ') }));
+    const card = el('div', { class: 'option' });
+    card.classList.toggle('picked', canVote ? picked.has(o.position) : poll.closed ? poll.decided === o.position : picked.has(o.position));
+    if (poll.decided === o.position) card.append(el('span', { class: 'badge', text: '여기로 정했어요' }));
+    if (canVote) {
+      const box = el('input', { type: 'checkbox', value: o.position });
+      box.checked = picked.has(o.position);
+      box.onchange = () => {
+        if (box.checked) picked.add(o.position); else picked.delete(o.position);
+        card.classList.toggle('picked', box.checked);
+        sync();
+      };
+      card.append(el('label', {}, box, info));
+    } else {
+      card.append(el('div', { class: 'static' }, info));
+    }
+    card.append(mapLinks(o));
+    if (!canVote && typeof o.votes === 'number') {
+      const bar = el('i');
+      bar.style.width = `${poll.voters > 0 ? Math.round((o.votes / poll.voters) * 100) : 0}%`;
+      const line = el('div', {}, el(o.votes > 0 && o.votes === top ? 'strong' : 'span', { text: `${o.votes}표` }), el('span', { class: 'muted', text: picked.has(o.position) ? ' · 내가 고름' : '' }));
+      card.append(el('div', { class: 'result' }, line, el('div', { class: 'bar', 'aria-hidden': 'true' }, bar)));
+    }
+    return card;
+  });
+
+  const status = poll.closed ? '마감된 투표예요.' : `${deadline(poll.closes_at)}에 마감해요.`;
+  const people = typeof poll.voters === 'number' ? ` 지금까지 ${poll.voters}명이 투표했어요.` : '';
+  const fields = el('fieldset', {}, el('legend', { text: canVote ? '가고 싶은 곳을 모두 골라 주세요' : '투표 결과' }), ...options);
+  const form = el('form', {}, fields);
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    if (sending || picked.size === 0) return;
+    sending = true;
+    fields.disabled = true;
+    sync();
+    submit.textContent = '보내는 중';
+    try {
+      const r = await api('vote', { positions: [...picked].sort() });
+      editing = false;
+      render(r.poll, '투표했어요. 결과는 이 링크에서 다시 볼 수 있어요.');
+    } catch (err) {
+      if (err.code === 'CLOSED' || err.code === 'NOT_FOUND') return load(err.message);
+      sending = false;
+      fields.disabled = false;
+      submit.textContent = '다시 투표하기';
+      sync();
+      fail(form, err.message);
+    }
+  };
+  if (canVote) form.append(submit);
+  sync();
+
+  const title = el('h1', { text: poll.title, tabindex: '-1' });
+  app.replaceChildren(...[
+    title,
+    el('p', { class: 'muted', text: status + people }),
+    notice ? el('p', { role: 'status', text: notice }) : null,
+    form,
+    !poll.closed && voted && !editing ? el('button', { class: 'text', type: 'button', text: '다시 고르기', onclick: () => { editing = true; seq += 1; render(poll, undefined, true); } }) : null,
+    !poll.closed && voted && !editing ? el('button', { class: 'text', type: 'button', text: '결과 새로 보기', onclick: () => load(undefined, true) }) : null,
+    footer(),
+  ].filter(Boolean));
+  if (notice || focus) title.focus();
+}
+
+function fail(parent, message) {
+  parent.querySelector('.error')?.remove();
+  parent.append(el('p', { class: 'error', role: 'alert', text: message }));
+}
+
+const REASONS = [['privacy', '개인 정보가 보여요'], ['spam', '광고나 이상한 내용이에요'], ['other', '그 밖의 문제예요']];
+function footer() {
+  const box = el('div');
+  const open = el('button', { class: 'text', type: 'button', text: '이 투표 신고하기', 'aria-expanded': 'false' });
+  open.onclick = () => {
+    if (box.firstChild) { box.replaceChildren(); open.setAttribute('aria-expanded', 'false'); return; }
+    open.setAttribute('aria-expanded', 'true');
+    let reason = REASONS[0][0];
+    const send = el('button', { class: 'primary', type: 'button', text: '신고 보내기' });
+    send.onclick = async () => {
+      send.disabled = true;
+      try {
+        await api('report', { reason });
+        box.replaceChildren(el('p', { role: 'status', text: '신고를 받았어요. 알려 주셔서 고마워요.' }));
+      } catch (err) {
+        send.disabled = false;
+        fail(box, err.message);
+      }
+    };
+    box.replaceChildren(el('fieldset', {}, el('legend', { text: '신고 사유' }), ...REASONS.map(([v, label], i) => {
+      const r = el('input', { type: 'radio', name: 'reason', value: v });
+      r.checked = i === 0;
+      r.onchange = () => { reason = v; };
+      return el('label', {}, r, document.createTextNode(label));
+    })), send);
+  };
+  return el('footer', {},
+    el('p', { class: 'small', text: '이름이나 로그인 없이 투표해요. 중복 투표와 도배를 막으려고 되돌릴 수 없게 바꾼 접속 정보를 저장하고, 투표를 만든 지 14일이 지나면 투표와 함께 지워요.' }),
+    open, box);
+}
+
+function problem(title, message, retry) {
+  document.title = 'Life Curation';
+  app.replaceChildren(el('h1', { text: title, tabindex: '-1' }), el('p', { class: 'muted', role: 'alert', text: message }));
+  if (retry) app.append(el('button', { class: 'primary', type: 'button', text: '다시 불러오기', onclick: () => load(undefined, true) }));
+}
+
+async function load(notice, focus = false) {
+  const mine = ++seq;
+  if (!token) return problem('투표를 찾을 수 없어요', '링크가 잘렸을 수 있어요. 받은 링크를 다시 눌러 주세요.', false);
+  try {
+    const r = await api('view');
+    if (mine !== seq) return;
+    editing = false;
+    render(r.poll, notice, focus);
+  } catch (err) {
+    if (mine !== seq) return;
+    if (err.code === 'NOT_FOUND') problem('볼 수 없는 투표예요', '기간이 지났거나 만든 사람이 지운 투표예요.', false);
+    else problem('투표를 불러오지 못했어요', err.message, true);
+  }
+}
+
+void load();

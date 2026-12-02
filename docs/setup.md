@@ -167,6 +167,29 @@ npx expo run:ios --device <UDID> --configuration Release
 - 비용 단가(환율 ₩1,400, Haiku 5.5 입력 $0.10·출력 $0.50 / 100만 토큰, HikerAPI 무료 100회)는 `app/src/lib/adminCost.ts`의 `COST_RATES`에 있다. HikerAPI 호출당 단가를 정하면 `hikerapiUsdPerCall`에 넣고 앱을 다시 빌드한다. 정하기 전에는 비용이 "₩—"로 나온다.
 - 지표·한도·실패 탭(마이그레이션 `20261202180000_admin_insights.sql`, 함수 `admin`): `supabase db push --linked` → `analyze`·`places`·`admin` 함수 배포(병합 시 CI 자동) → 앱 새 빌드 순서로 반영한다. 새 secret은 없다(`admin`은 analyze와 같은 `HIKERAPI_KEY`를 사용한다). 한도는 관리자 화면 "한도" 탭에서 바꾸고, 바꾼 값은 1분 안에 함수에 적용된다. 지표 정의와 판단 근거는 `docs/product/admin.md`에 있다.
 
+## 6-3. 투표 웹 페이지 (문장 추천과 투표)
+
+설계와 호스팅 비교는 `docs/product/prompt-poll.md` 7~8절에 있다. 가입과 로그인은 직접 한다.
+
+1. [Cloudflare](https://dash.cloudflare.com/sign-up)에 무료로 가입하고 Workers 메뉴에서 `workers.dev` 서브도메인을 정한다.
+2. 투표 페이지를 올린다.
+
+```bash
+cd web/poll && npx wrangler login
+```
+
+```bash
+cd web/poll && npx wrangler deploy
+```
+
+3. 나온 주소를 서버에 알린다. 끝에 `/p`를 붙이지 않는다.
+
+```bash
+supabase secrets set POLL_WEB_BASE_URL=https://life-curation-poll.<서브도메인>.workers.dev
+```
+
+4. 마이그레이션(`20261202200000_prompt_polls.sql`)을 올리고 `supabase functions deploy polls --no-verify-jwt`로 배포한다.
+
 ## 7. (선택) `redesign/expo-supabase`에 병합되면 자동 배포
 GitHub 저장소 → Settings → Secrets and variables → Actions 에 추가:
 - `SUPABASE_ACCESS_TOKEN`: Supabase 대시보드 → Account → Access Tokens에서 발급

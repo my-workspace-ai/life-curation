@@ -1,0 +1,8 @@
+{
+  // Cloudflare Workers Static Assets. 배포: web/poll 에서 npx wrangler deploy (계정은 사용자가 만든다)
+  "name": "life-curation-poll",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "./public", "not_found_handling": "single-page-application" },
+  // 요청 로그에 링크 토큰이 남지 않게 끈다
+  "observability": { "enabled": false }
+}

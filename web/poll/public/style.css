@@ -1,0 +1,54 @@
+/* 색은 app/src/theme/tokens.ts 와 같다 (app/src/lib/__tests__/polls.test.ts 가 비교) */
+:root {
+  --background: #FFFFFF; --surface: #FFFFFF; --surfaceMuted: #F2F2F5; --border: #E4E4E7;
+  --textPrimary: #18181B; --textSecondary: #52525B; --textTertiary: #6B6B73;
+  --accent: #FF6B57; --accentMuted: #FFE7E3; --accentText: #C2412E; --accentOnMuted: #8C2414; --textOnAccent: #4A1209;
+  --danger: #B42318;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #0F1012; --surface: #17181C; --surfaceMuted: #222329; --border: #2C2D33;
+    --textPrimary: #F2F2F3; --textSecondary: #A8A8B0; --textTertiary: #8E8E98;
+    --accent: #FF8574; --accentMuted: rgba(255, 133, 116, 0.18); --accentText: #FFB0A5; --accentOnMuted: #FFB0A5; --textOnAccent: #3F0F07;
+    --danger: #FF8A80;
+  }
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--background); color: var(--textPrimary); font: 1rem/1.5 -apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', 'Noto Sans KR', sans-serif; word-break: keep-all; overflow-wrap: anywhere; }
+main { max-width: 34rem; margin: 0 auto; padding: 1.5rem 1.25rem calc(2rem + env(safe-area-inset-bottom)); }
+noscript { display: block; padding: 0 1.25rem; }
+h1 { margin: 0 0 .25rem; font-size: 1.5rem; line-height: 1.35; }
+p { margin: 0 0 .75rem; }
+.muted { color: var(--textSecondary); }
+.small { font-size: .875rem; color: var(--textTertiary); }
+.error { color: var(--danger); font-weight: 600; }
+fieldset { margin: 1.25rem 0 0; padding: 0; border: 0; }
+legend { padding: 0 0 .5rem; font-weight: 600; }
+.option { margin-bottom: .75rem; border: 1px solid var(--border); border-radius: 1rem; background: var(--surface); overflow: hidden; }
+.option.picked { border-color: var(--accent); background: var(--accentMuted); }
+.option label { display: flex; gap: .75rem; align-items: flex-start; padding: 1rem 1rem .5rem; cursor: pointer; }
+.option .static { padding: 1rem 1rem .5rem; }
+.option.picked .links a, .option.picked .result strong { color: var(--accentOnMuted); }
+.option.picked .result .muted, .option.picked .meta { color: var(--textPrimary); }
+h1:focus { outline: none; }
+.option input { flex: none; width: 1.5rem; height: 1.5rem; margin: 0; accent-color: var(--accent); }
+.option:focus-within { outline: 2px solid var(--accentText); outline-offset: 2px; }
+.name { display: block; font-size: 1.0625rem; font-weight: 600; }
+.meta { display: block; font-size: .875rem; color: var(--textSecondary); }
+.links { display: flex; gap: .25rem; padding: 0 1rem .5rem 3.25rem; }
+.links a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 .5rem; color: var(--accentText); font-size: .875rem; font-weight: 600; text-underline-offset: 3px; }
+.result { padding: 0 1rem 1rem; font-size: .875rem; }
+.result strong { color: var(--accentText); }
+.bar { height: 8px; margin-top: .35rem; border-radius: 4px; background: var(--surfaceMuted); overflow: hidden; }
+.bar i { display: block; height: 100%; background: var(--accent); }
+.badge { display: inline-block; margin: .75rem 1rem 0; padding: .1rem .6rem; border-radius: 99px; background: var(--accent); color: var(--textOnAccent); font-size: .8125rem; font-weight: 700; }
+button { min-height: 48px; border: 0; border-radius: .75rem; font: inherit; font-weight: 600; cursor: pointer; }
+button:disabled { background: var(--surfaceMuted) !important; color: var(--textTertiary) !important; cursor: default; }
+button:focus-visible, a:focus-visible { outline: 2px solid var(--accentText); outline-offset: 2px; }
+.primary { width: 100%; background: var(--accent); color: var(--textOnAccent); }
+.text { min-height: 44px; padding: 0 .25rem; background: none; color: var(--textTertiary); font-size: .875rem; font-weight: 400; text-decoration: underline; }
+footer { margin-top: 2rem; padding-top: 1rem; border-top: 1px solid var(--border); }
+footer fieldset { margin-top: .5rem; }
+footer label { display: flex; gap: .5rem; align-items: center; min-height: 44px; }
+.static ~ .links { padding-left: .5rem; }
