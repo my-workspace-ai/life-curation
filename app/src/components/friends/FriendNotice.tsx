@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, StyleSheet, Text, View } from 'react-native';
+import { AppState, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { router, usePathname } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -72,6 +72,7 @@ export function FriendNoticeBanner() {
 function UnseenNotice() {
   const styles = useThemedStyles(makeStyles);
   const insets = useSafeAreaInsets();
+  const { height } = useWindowDimensions();
   const pathname = usePathname();
   const [copy, setCopy] = useState<NoticeCopy | null>(null);
   const lastAt = useRef(0);
@@ -109,7 +110,9 @@ function UnseenNotice() {
   if (!copy || blocked) return null;
   return (
     <View style={[styles.banner, { top: insets.top + spacing.sm }]} pointerEvents="box-none">
-      <NoticeCard copy={copy} onClose={() => setCopy(null)} />
+      <ScrollView style={{ maxHeight: height - insets.top - insets.bottom - spacing.xl }} bounces={false}>
+        <NoticeCard copy={copy} onClose={() => setCopy(null)} />
+      </ScrollView>
     </View>
   );
 }

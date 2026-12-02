@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { router, useLocalSearchParams } from 'expo-router';
 
 import { Button } from '@/components/Button';
-import { CheckCode, Field, FriendScreen, FriendSection, Muted, Name, TextLink } from '@/components/friends/FriendUi';
+import { CheckCode, Field, FieldGroup, FriendScreen, FriendSection, Muted, Name, TextLink } from '@/components/friends/FriendUi';
 import { checkNickname, describeFriendError, NICKNAME_MAX, parseInviteCode } from '@/lib/friends';
 import { OVERLAP_CONSENT } from '@/lib/friendAlerts';
 import { friendsApi } from '@/lib/friendsApi';
@@ -104,9 +104,11 @@ function Join({ initialCode }: { initialCode: string | null }) {
           <TextLink label="비교할 내 장소 먼저 보기" onPress={() => router.push('/friends/places')} />
         </FriendSection>
         <FriendSection title="친구에게 보일 내 이름">
-          <Field value={name} onChangeText={setName} placeholder="예: 성수 탐험가" maxLength={NICKNAME_MAX} accessibilityLabel="친구에게 보일 내 이름" />
-          <Muted>한글, 영문, 숫자로 12자까지 쓸 수 있어요.</Muted>
-          <Button label="동의하고 수락" disabled={busy || !checkNickname(name)} onPress={() => void accept()} />
+          <FieldGroup>
+            <Field value={name} onChangeText={setName} placeholder="예: 성수 탐험가" maxLength={NICKNAME_MAX} accessibilityLabel="친구에게 보일 내 이름" />
+            <Muted>한글, 영문, 숫자로 12자까지 쓸 수 있어요.</Muted>
+            <Button label="동의하고 수락" disabled={busy || !checkNickname(name)} onPress={() => void accept()} />
+          </FieldGroup>
           <TextLink label="수락하지 않기" onPress={() => router.back()} />
         </FriendSection>
       </>
@@ -116,8 +118,10 @@ function Join({ initialCode }: { initialCode: string | null }) {
   const code = parseInviteCode(text);
   return (
     <FriendSection title="친구에게 받은 초대">
-      <Field value={text} onChangeText={setText} placeholder="초대 글이나 코드를 붙여 넣어요" multiline autoCapitalize="characters" accessibilityLabel="초대 코드" />
-      <Button label="확인" disabled={busy || !code} onPress={() => (code ? void peek(code) : undefined)} />
+      <FieldGroup>
+        <Field value={text} onChangeText={setText} placeholder="초대 글이나 코드를 붙여 넣어요" multiline autoCapitalize="characters" accessibilityLabel="초대 코드" />
+        <Button label="확인" disabled={busy || !code} onPress={() => (code ? void peek(code) : undefined)} />
+      </FieldGroup>
     </FriendSection>
   );
 }

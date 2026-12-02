@@ -27,7 +27,7 @@ export function PollPlaceCard({ place, line, highlighted = false, badge, childre
           <Text style={styles.badgeText}>{badge}</Text>
         </View>
       ) : null}
-      <Text style={styles.name} accessibilityRole="header">{place.place_name}</Text>
+      <Text style={styles.name} accessibilityRole="header" lineBreakStrategyIOS="hangul-word">{place.place_name}</Text>
       {meta ? <Text style={styles.meta}>{meta}</Text> : null}
       {line ? <Text style={[styles.line, highlighted && styles.onMuted]}>{line}</Text> : null}
       <View style={styles.row}>

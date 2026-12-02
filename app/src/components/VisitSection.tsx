@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 
 import { KeyboardBlock } from '@/components/KeyboardForm';
@@ -9,6 +9,9 @@ import type { SavedPlace } from '@/lib/myPosts';
 import { checkVisitNote, codePointLength, formatVisitedLabel, isVisited, VISIT_NOTE_MAX } from '@/lib/placeVisit';
 import { fontSize, fontWeight, lineHeight, radius, size, spacing, visitNoteInput, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
+
+/** 접근성 큰 글자부터 (iOS accessibility-medium 은 1.64) */
+const LARGE_TEXT_SCALE = 1.6;
 
 export type VisitComposer = { error: string | null; saving: boolean };
 export type VisitNotice = { title: string; message: string };
@@ -137,6 +140,8 @@ function NoteComposer({
   const count = codePointLength(text.trim());
   const check = checkVisitNote(text);
   const error = check.ok ? composer.error : check.message;
+  // 글자를 크게 키우면 줄이 나뉘어 "남기기"가 키보드 뒤로 가므로 입력칸 바로 아래에 둔다
+  const large = useWindowDimensions().fontScale >= LARGE_TEXT_SCALE;
 
   return (
     <Animated.View entering={fadeEntering}>
@@ -145,7 +150,7 @@ function NoteComposer({
         <TextInput
           value={text}
           onChangeText={setText}
-          placeholder="예: 창가 자리가 좋았어요"
+          placeholder={large ? '한 줄 기록' : '예: 창가 자리가 좋았어요'}
           placeholderTextColor={colors.textTertiary}
           style={styles.input}
           multiline
@@ -156,11 +161,11 @@ function NoteComposer({
           accessibilityLabel="한 줄 기록"
           accessibilityHint={`${VISIT_NOTE_MAX}자까지 남길 수 있어요`}
         />
-        <View style={styles.composerFooter}>
+        <View style={[styles.composerFooter, large && !error && styles.footerReversed]}>
           <Text style={error ? styles.errorText : styles.counter} accessibilityLiveRegion="polite">
             {error ?? `${count}/${VISIT_NOTE_MAX}`}
           </Text>
-          <View style={styles.composerButtons}>
+          <View style={[styles.composerButtons, large && styles.buttonsReversed]}>
             <PressableScale feedback="link" accessibilityRole="button" onPress={onSkip} hitSlop={spacing.sm} style={styles.textButton} disabled={composer.saving}>
               <Text style={styles.skipText}>건너뛰기</Text>
             </PressableScale>
@@ -232,6 +237,8 @@ const makeStyles = (c: Colors) =>
     },
     composerFooter: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', columnGap: spacing.sm, rowGap: spacing.xs },
     composerButtons: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: spacing.xs, rowGap: spacing.xs },
+    footerReversed: { flexDirection: 'column-reverse', alignItems: 'flex-start' },
+    buttonsReversed: { flexDirection: 'column-reverse', alignItems: 'flex-start' },
     counter: { flexShrink: 1, fontSize: fontSize.caption, color: c.textTertiary },
     errorText: { flexShrink: 1, fontSize: fontSize.caption, color: c.danger },
     notice: {

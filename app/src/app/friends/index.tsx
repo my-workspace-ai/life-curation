@@ -4,7 +4,7 @@ import { ActivityIndicator, Alert, Share, Switch } from 'react-native';
 
 import { Button } from '@/components/Button';
 import { EveningAlertSetting } from '@/components/friends/EveningAlertSetting';
-import { CheckCode, Divider, Field, FriendRow, FriendScreen, FriendSection, LinkRow, Muted, Name, TextLink } from '@/components/friends/FriendUi';
+import { CheckCode, Divider, Field, FieldGroup, FriendRow, FriendScreen, FriendSection, LinkRow, Muted, Name, TextLink } from '@/components/friends/FriendUi';
 import { Message } from '@/components/Message';
 import { checkNickname, describeFriendError, inviteMessage, mondayLabel, mutualLabel, NICKNAME_MAX, nextRevealLabel, refreshOrClear, type FriendError, type FriendState } from '@/lib/friends';
 import { OVERLAP_CONSENT } from '@/lib/friendAlerts';
@@ -145,11 +145,11 @@ function Friends() {
   const nextLabel = nextRevealLabel(state.nextBatchAt);
   const resume = mondayLabel(profile?.hiddenUntil ?? null);
   const nameForm = (
-    <>
+    <FieldGroup>
       <Field value={name} onChangeText={setName} placeholder="예: 성수 탐험가" maxLength={NICKNAME_MAX} accessibilityLabel="친구에게 보일 이름" />
       <Muted>한글, 영문, 숫자로 12자까지 쓸 수 있어요. 카카오 이름은 보이지 않아요.</Muted>
       <Button label="이름 저장" disabled={busy || !checkNickname(name)} onPress={() => saveName(profile?.paused ?? false)} />
-    </>
+    </FieldGroup>
   );
 
   return (
@@ -162,15 +162,17 @@ function Friends() {
         <FriendSection key={r.id} title="초대를 수락했어요">
           <Name>{r.nickname}</Name>
           <Muted>내가 초대한 친구가 맞는지 확인해 주세요. 친구 화면에 보이는 숫자 네 자리를 직접 물어보고 입력하면 연결돼요.</Muted>
-          <Field
-            value={checks[r.id] ?? ''}
-            onChangeText={(t) => setChecks((c) => ({ ...c, [r.id]: t.replace(/[^0-9]/g, '') }))}
-            placeholder="숫자 네 자리"
-            keyboardType="number-pad"
-            maxLength={4}
-            accessibilityLabel={`${r.nickname} 확인 숫자`}
-          />
-          <Button label="연결하기" disabled={busy || (checks[r.id] ?? '').length !== 4} onPress={() => confirm(r.id)} accessibilityLabel={`${r.nickname}님과 연결하기`} />
+          <FieldGroup>
+            <Field
+              value={checks[r.id] ?? ''}
+              onChangeText={(t) => setChecks((c) => ({ ...c, [r.id]: t.replace(/[^0-9]/g, '') }))}
+              placeholder="숫자 네 자리"
+              keyboardType="number-pad"
+              maxLength={4}
+              accessibilityLabel={`${r.nickname} 확인 숫자`}
+            />
+            <Button label="연결하기" disabled={busy || (checks[r.id] ?? '').length !== 4} onPress={() => confirm(r.id)} accessibilityLabel={`${r.nickname}님과 연결하기`} />
+          </FieldGroup>
           <LinkRow>
             <TextLink disabled={busy} label="모르는 사람이에요" accessibilityLabel={`${r.nickname}, 모르는 사람이에요. 수락 거절`} onPress={() => void run(() => friendsApi.cancelInvite(r.id))} />
             <TextLink disabled={busy} label="차단" danger accessibilityLabel={`${r.nickname} 차단`} onPress={() => block({ inviteId: r.id }, r.nickname)} />
@@ -246,7 +248,7 @@ function Friends() {
               value={profile.paused}
               disabled={busy}
               onValueChange={(v) => void run(() => friendsApi.setProfile(profile.nickname, v))}
-              trackColor={{ true: colors.accent }}
+              trackColor={{ true: colors.accent, false: colors.surfaceMuted }}
               accessibilityLabel="둘 다 찜한 곳 잠시 숨기기"
             />
           </>

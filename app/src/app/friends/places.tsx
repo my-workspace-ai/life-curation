@@ -83,7 +83,7 @@ function Places() {
                   value={isOn(c)}
                   disabled={busyId !== null}
                   onValueChange={() => void toggle(c)}
-                  trackColor={{ true: colors.accent }}
+                  trackColor={{ true: colors.accent, false: colors.surfaceMuted }}
                   accessibilityLabel={`${c.placeName} 비교하기`}
                 />
               </View>
