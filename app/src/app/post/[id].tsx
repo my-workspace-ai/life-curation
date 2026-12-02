@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
-import { AccessibilityInfo, ActivityIndicator, Alert, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { AccessibilityInfo, ActivityIndicator, Alert, RefreshControl, StyleSheet, Text, View } from 'react-native';
 import { LayoutAnimationConfig } from 'react-native-reanimated';
 
 import { VisitBookmark } from '@/components/Bookmark';
 import { Button } from '@/components/Button';
+import { KeepSection } from '@/components/KeepSection';
+import { KeyboardFormScroll } from '@/components/KeyboardForm';
 import { Message } from '@/components/Message';
 import { AnimatedCard, AnimatedLayout, HighlightFrame } from '@/components/Motion';
 import { NearbySheet } from '@/components/NearbySheet';
@@ -16,11 +18,14 @@ import { Thumbnail } from '@/components/Thumbnail';
 import { VisitSection, type VisitComposer, type VisitNotice } from '@/components/VisitSection';
 import { PLATFORM_LABEL } from '@/lib/analyzeClient';
 import { authDeps, useSession } from '@/lib/auth';
+import { loadSavedPosts } from '@/lib/drawerClient';
+import { refreshDrawerNudges } from '@/lib/drawerNudgeSync';
+import { fadeBadgeLabel } from '@/lib/fading';
 import { alertFailure, haptic } from '@/lib/haptics';
 import { canShowNearby } from '@/lib/nearby';
 import { readPlaceDeadlineOf } from '@/lib/placeDeadline';
 import { OPEN_ALL_MAX } from '@/lib/placeList';
-import { formatSavedDate, selectPostsWithFallback, toSavedPosts, type SavedPlace, type SavedPost } from '@/lib/myPosts';
+import { formatSavedDate, type SavedPlace, type SavedPost } from '@/lib/myPosts';
 import {
   describePlacesFailure,
   LIMITS,
@@ -35,12 +40,13 @@ import {
   checkVisitNote,
   describeVisitError,
   isVisited,
+  optimisticVisit,
   setPlaceVisit,
   visitOf,
   withVisit,
   type VisitOutcome,
 } from '@/lib/placeVisit';
-import { SUPABASE_URL, supabase } from '@/lib/supabase';
+import { supabase } from '@/lib/supabase';
 import { fontSize, fontWeight, lineHeight, radius, size, spacing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
@@ -64,6 +70,7 @@ export default function PostScreen() {
   const params = useLocalSearchParams<{ id: string; add?: string }>();
   const postId = typeof params.id === 'string' ? params.id : '';
   const session = useSession();
+  const userId = session?.user.id ?? null;
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
 
@@ -95,25 +102,22 @@ export default function PostScreen() {
   const [openIds, setOpenIds] = useState<ReadonlySet<string> | null>(null);
 
   const load = useCallback(async () => {
-    if (!supabase || !postId) return;
-    const client = supabase;
-    const { data, error: e } = await selectPostsWithFallback((select) =>
-      client.from('posts').select(select).eq('id', postId).order('position', { referencedTable: 'places', ascending: true }),
-    );
-    if (e) {
-      console.log(`[post] load error=${e.message}`);
-      setError(e.message);
+    if (!userId || !postId) return;
+    const r = await loadSavedPosts(userId, { postId });
+    if (r.error !== null) {
+      console.log(`[post] load error=${r.error}`);
+      setError(r.error);
       return;
     }
     setError(null);
-    const next = toSavedPosts(data, SUPABASE_URL)[0] ?? null;
+    const next = r.posts[0] ?? null;
     // 지우는 중인 장소는 서버에 아직 있어도 다시 보여 주지 않는다
     setPost(next && deletingRef.current.size > 0 ? { ...next, places: next.places.filter((p) => !p.id || !deletingRef.current.has(p.id)) } : next);
     // 처음 한 번만 정한다 (다시 읽어도 사용자가 접고 편 상태를 지킨다)
     setOpenIds((prev) =>
       prev ?? new Set(next && next.places.length <= OPEN_ALL_MAX ? next.places.flatMap((p) => (p.id ? [p.id] : [])) : []),
     );
-  }, [postId]);
+  }, [postId, userId]);
 
   // 처음 열 때와 다른 화면에서 돌아올 때마다 최신으로
   useFocusEffect(
@@ -319,15 +323,13 @@ export default function PostScreen() {
     const placeId = place.id as string;
     const before = visitOf(place);
     markBusy(placeId, true);
-    setPost((prev) =>
-      prev
-        ? withVisit(prev, placeId, visited ? { visitedAt: before.visitedAt ?? new Date().toISOString(), visitNote: note } : { visitedAt: null, visitNote: null })
-        : prev,
-    );
+    setPost((prev) => (prev ? withVisit(prev, placeId, optimisticVisit(before, visited, note)) : prev));
     const r = await setPlaceVisit((fn, args) => (supabase ? supabase.rpc(fn, args) : Promise.reject(new Error('no client'))), placeId, visited, note);
     markBusy(placeId, false);
     if (r.ok) {
-      setPost((prev) => (prev ? withVisit(prev, placeId, r.visit) : prev));
+      // 서랍 열이 없는 서버의 응답이면 예정일은 바꾸기 전 값을 사용한다
+      setPost((prev) => (prev ? withVisit(prev, placeId, { ...before, ...r.visit }) : prev));
+      void refreshDrawerNudges();
       return r;
     }
     console.log(`[post] visit error=${r.kind}`);
@@ -401,11 +403,9 @@ export default function PostScreen() {
   return (
     <>
       <Stack.Screen options={{ title: `${platformLabel} 게시물` }} />
-      <ScrollView
+      <KeyboardFormScroll
         style={styles.flex}
         contentContainerStyle={styles.content}
-        keyboardShouldPersistTaps="handled"
-        automaticallyAdjustKeyboardInsets
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.accent} colors={[colors.accent]} />}
       >
         {error ? <Message tone="error" title="최신 내용을 불러오지 못했어요" body={error} /> : null}
@@ -448,7 +448,7 @@ export default function PostScreen() {
                   index={post.places.length > 1 ? i + 1 : null}
                   expanded={p.id ? (openIds?.has(p.id) ?? false) : true}
                   onToggle={() => p.id && toggleOpen(p.id)}
-                  badge={isVisited(p) ? { label: '다녀옴', tone: 'accent', a11yLabel: '다녀온 장소' } : null}
+                  badge={isVisited(p) ? { label: '다녀옴', tone: 'accent', a11yLabel: '다녀온 장소' } : fadeBadgeLabel(post, p, new Date())}
                   deadline={readPlaceDeadlineOf(p)}
                 >
                   {p.id ? (
@@ -464,6 +464,7 @@ export default function PostScreen() {
                       onDismissNotice={() => setVisitNotice(null)}
                     />
                   ) : null}
+                  <KeepSection post={post} place={p} onChange={(change) => setPost((prev) => (prev ? change(prev) : prev))} />
                   {p.id ? (
                     <View style={styles.placeActions}>
                       {p.origin === 'user' ? <Text style={styles.meta}>직접 고친 장소</Text> : <View />}
@@ -547,7 +548,7 @@ export default function PostScreen() {
           />
           {full ? <Text style={styles.meta}>게시물 하나에는 장소를 {LIMITS.placesPerPost}곳까지 저장할 수 있어요.</Text> : null}
         </AnimatedLayout>
-      </ScrollView>
+      </KeyboardFormScroll>
 
       {editor ? (
         <PlaceEditorSheet
@@ -597,8 +598,8 @@ const makeStyles = (c: Colors) =>
     meta: { fontSize: fontSize.caption, color: c.textTertiary },
     caption: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textSecondary },
     placeBlock: { gap: spacing.sm },
-    placeActions: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.sm },
-    actionButtons: { flexDirection: 'row', gap: spacing.lg },
+    placeActions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', columnGap: spacing.sm, rowGap: spacing.xs, paddingHorizontal: spacing.sm },
+    actionButtons: { flexDirection: 'row', flexWrap: 'wrap', columnGap: spacing.lg, rowGap: spacing.xs },
     textButton: { paddingVertical: spacing.sm, paddingHorizontal: spacing.sm },
     link: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.accentText },
     deleteText: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.danger },

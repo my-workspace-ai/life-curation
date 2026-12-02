@@ -30,7 +30,9 @@ export const REMINDER_RULES = {
 /** 후보 조회 select (places 기준, 게시물과 같은 게시물의 다른 장소 이름을 함께) */
 const BASE_COLUMNS = 'id, post_id, place_name, address, category, created_at, visited_at';
 const POST_EMBED = 'posts(id, source_url, source_platform, thumbnail_path, thumbnail_source_url, created_at, places(id, place_name))';
-export const REMINDER_SELECT = `${BASE_COLUMNS}, ends_on, ends_reason, ${POST_EMBED}`;
+export const REMINDER_SELECT = `${BASE_COLUMNS}, ends_on, ends_reason, fade_from, later_at, ${POST_EMBED}`;
+/** 서랍 마이그레이션(20261202210000) 전 서버용 */
+export const REMINDER_SELECT_NO_DRAWER = `${BASE_COLUMNS}, ends_on, ends_reason, ${POST_EMBED}`;
 /** 마감일 마이그레이션(20261202160000) 전 서버용 */
 export const REMINDER_SELECT_NO_DEADLINE = `${BASE_COLUMNS}, ${POST_EMBED}`;
 /** 한 번에 읽는 후보 상한 (오래된 순). 이 안에 들지 못한 마감 임박 장소는 마감 임박 조회(REMINDER_URGENT_LIMIT)가 따로 읽는다 */
@@ -46,6 +48,10 @@ export interface ReminderCandidate {
   category: string | null;
   /** 장소를 저장한 시각 (ISO) */
   savedAt: string;
+  /** 서랍에서 꺼내는 등 시듦을 다시 센 시각 (ISO). 없으면 저장 시각부터 센다 */
+  fadeFrom?: string | null;
+  /** 나중에 갈 곳으로 표시한 시각 (ISO) */
+  laterAt?: string | null;
   visitedAt: string | null;
   endsOn: string | null;
   endsReason: EndsReason | null;
@@ -85,6 +91,8 @@ export function toReminderCandidate(row: unknown, supabaseUrl: string | null | u
     address: str(row.address),
     category: str(row.category),
     savedAt,
+    fadeFrom: str(row.fade_from),
+    laterAt: str(row.later_at),
     visitedAt: str(row.visited_at),
     endsOn: deadline?.endsOn ?? null,
     endsReason: deadline?.endsReason ?? null,
@@ -112,11 +120,32 @@ export function isMissingDeadlineColumn(error: unknown): boolean {
   return error.code === '42703' || (/\bends_(on|reason)\b/.test(message) && /does not exist|could not find/i.test(message));
 }
 
-/** 마감일 컬럼으로 조회하고, 컬럼이 없으면 빼고 다시 조회한다. `run` 은 select 문을 받아 쿼리를 실행 */
+/** 서랍 컬럼이 없는 서버인지. 컬럼 이름이 없는 42703 도 한 단계씩 줄여 다시 조회한다 */
+function isMissingDrawerColumn(error: unknown): boolean {
+  if (!isObject(error)) return false;
+  const message = typeof error.message === 'string' ? error.message : '';
+  if (/\bends_(on|reason)\b/.test(message)) return false;
+  return error.code === '42703' || (/\b(fade_from|later_at)\b/.test(message) && /does not exist|could not find/i.test(message));
+}
+
+/** 서랍·마감일 컬럼으로 조회하고, 컬럼이 없으면 빼고 다시 조회한다. `run` 은 select 문을 받아 쿼리를 실행 */
 export async function selectReminderRows(run: (select: string) => PromiseLike<SelectResult>): Promise<SelectResult> {
-  const first = await run(REMINDER_SELECT);
-  if (!first.error || !isMissingDeadlineColumn(first.error)) return first;
-  return run(REMINDER_SELECT_NO_DEADLINE);
+  return (await selectReminderRowsWith(run)).result;
+}
+
+/** 조회에 성공한 select 문도 함께 돌려준다 (이어지는 조회에서 같은 문을 사용한다) */
+async function selectReminderRowsWith(run: (select: string) => PromiseLike<SelectResult>): Promise<{ select: string; result: SelectResult }> {
+  let select = REMINDER_SELECT;
+  let result = await run(select);
+  if (result.error && isMissingDrawerColumn(result.error)) {
+    select = REMINDER_SELECT_NO_DRAWER;
+    result = await run(select);
+  }
+  if (result.error && isMissingDeadlineColumn(result.error)) {
+    select = REMINDER_SELECT_NO_DEADLINE;
+    result = await run(select);
+  }
+  return { select, result };
 }
 
 /** 마감 임박 조회 범위: 오늘(한국 날짜)부터 7일 뒤까지 'YYYY-MM-DD' (양 끝 포함) */
@@ -154,11 +183,9 @@ export type ReminderQueryScope = 'oldest' | 'urgent';
 export async function selectReminderCandidateRows(
   run: (select: string, scope: ReminderQueryScope) => PromiseLike<SelectResult>,
 ): Promise<SelectResult> {
-  const first = await run(REMINDER_SELECT, 'oldest');
-  if (first.error) {
-    return isMissingDeadlineColumn(first.error) ? run(REMINDER_SELECT_NO_DEADLINE, 'oldest') : first;
-  }
-  const urgent = await run(REMINDER_SELECT, 'urgent');
+  const { select, result: first } = await selectReminderRowsWith((s) => run(s, 'oldest'));
+  if (first.error || select === REMINDER_SELECT_NO_DEADLINE) return first;
+  const urgent = await run(select, 'urgent');
   if (urgent.error) return first;
   return { data: mergeReminderRows(first.data, urgent.data), error: null };
 }
@@ -222,16 +249,19 @@ export function rankForgottenPlaces(
   const scored: Scored[] = [];
 
   for (const c of candidates) {
-    if (c.visitedAt) continue;
+    // 나중에 갈 곳은 리마인드하지 않는다 (조회에서도 뺀다)
+    if (c.visitedAt || c.laterAt) continue;
     if (justSaved.postId !== null && c.postId === justSaved.postId) continue;
     if (savedNames.has(normalizePlaceName(c.placeName))) continue;
     const age = daysSince(c.savedAt, now, offsetMinutes);
     if (age === null) continue;
+    // 다시 꺼낸 곳은 꺼낸 날부터 센다. 문구의 "N주 전 저장"은 저장한 날 그대로다
+    const idle = Math.min(age, daysSince(c.fadeFrom, now, offsetMinutes) ?? age);
     // 마감 남은 날은 기기 시간대가 아니라 한국 날짜 기준 (ends_on이 한국 달력 날짜)
     const daysLeft = c.endsOn ? daysUntil(c.endsOn, now) : null;
     if (daysLeft !== null && daysLeft < 0) continue; // 이미 끝남
     const urgent = daysLeft !== null && daysLeft <= DEADLINE_URGENT_DAYS;
-    if (!urgent && age < REMINDER_RULES.minAgeDays) continue;
+    if (!urgent && idle < REMINDER_RULES.minAgeDays) continue;
     const lastShown = daysSince(log[c.placeId], now, offsetMinutes);
     const cooldown = urgent ? REMINDER_RULES.urgentCooldownDays : REMINDER_RULES.cooldownDays;
     if (lastShown !== null && lastShown < cooldown) continue;
@@ -241,7 +271,7 @@ export function rankForgottenPlaces(
     const reason: ReminderReason = urgent ? 'deadline' : sharedRegion !== null ? 'region' : 'forgotten';
     const score = urgent
       ? -(daysLeft ?? 0) // 남은 날이 적을수록 높게
-      : (sharedRegion !== null ? REMINDER_RULES.sameRegionBonus : 0) + Math.min(age, REMINDER_RULES.maxAgeBonusDays);
+      : (sharedRegion !== null ? REMINDER_RULES.sameRegionBonus : 0) + Math.min(idle, REMINDER_RULES.maxAgeBonusDays);
     scored.push({ pick: { candidate: c, reason, daysSinceSaved: age, daysLeft, sharedRegion }, urgent, score });
   }
 

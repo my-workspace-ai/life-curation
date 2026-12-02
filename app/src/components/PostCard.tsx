@@ -27,6 +27,7 @@ export function PostCard({
   post,
   collapse,
   badgesFor,
+  drawerCount = 0,
   onOpen,
   onAddPlace,
   onDelete,
@@ -34,6 +35,8 @@ export function PostCard({
   post: SavedPost;
   collapse: PlaceGroupCollapse;
   badgesFor: (place: SavedPlace, index: number) => PlaceBadgeInput;
+  /** 이 게시물에서 서랍으로 내려간 장소 수 (post.places 에는 없다) */
+  drawerCount?: number;
   onOpen: () => void;
   onAddPlace: () => void;
   onDelete: () => void;
@@ -42,7 +45,7 @@ export function PostCard({
   const platformLabel = PLATFORM_LABEL[post.platform] ?? post.platform;
   const date = formatSavedDate(post.createdAt);
   const title = captionTitle(post.caption) ?? `${platformLabel} 게시물`;
-  const summary = postSummaryParts(post).join(' · ');
+  const summary = [...postSummaryParts(post), drawerCount > 0 ? `서랍에 ${drawerCount}곳` : null].filter(Boolean).join(' · ');
   const meta = date ? `${platformLabel} · ${date} 저장` : platformLabel;
   const now = new Date();
   const stage = postFadeStage(post, now);

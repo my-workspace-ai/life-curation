@@ -63,7 +63,7 @@ export function searchKeyword(query: string, opts: KakaoSearchOptions): Promise<
 }
 
 /** 카카오 로컬 GET → documents 배열. 키는 Authorization 헤더에만 싣는다 */
-async function kakaoDocuments(url: string, what: string, opts: KakaoSearchOptions): Promise<unknown[]> {
+export async function kakaoDocuments(url: string, what: string, opts: KakaoSearchOptions): Promise<unknown[]> {
   const secrets = [opts.apiKey];
   const timeout = AbortSignal.timeout(opts.timeoutMs ?? KAKAO_SEARCH_TIMEOUT_MS);
   const signal = opts.signal ? AbortSignal.any([timeout, opts.signal]) : timeout;

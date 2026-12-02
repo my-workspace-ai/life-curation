@@ -46,7 +46,7 @@ jobs:
         run: npm run typecheck
 
   deploy-analyze:
-    # 작업 브랜치 redesign/expo-supabase에 병합(push)되고 테스트가 통과하면 analyze·places·admin 함수를 자동 배포한다.
+    # 작업 브랜치 redesign/expo-supabase에 병합(push)되고 테스트가 통과하면 analyze·places·admin·polls 함수를 자동 배포한다.
     # main은 재설계 이전 구버전이라 배포하지 않는다 (main에서 배포하면 구버전이 올라갈 위험).
     # 필요한 저장소 Secrets: SUPABASE_ACCESS_TOKEN, SUPABASE_PROJECT_REF (docs/setup.md 참고)
     needs: test
@@ -77,3 +77,6 @@ jobs:
       - name: Deploy admin
         if: steps.check.outputs.skip != 'true'
         run: supabase functions deploy admin --project-ref "$SUPABASE_PROJECT_REF" --no-verify-jwt
+      - name: Deploy polls
+        if: steps.check.outputs.skip != 'true'
+        run: supabase functions deploy polls --project-ref "$SUPABASE_PROJECT_REF" --no-verify-jwt

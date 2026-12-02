@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { ActivityIndicator, Alert, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, RefreshControl, StyleSheet, Text, TextInput, View } from 'react-native';
 
+import { KeyboardFormScroll } from '@/components/KeyboardForm';
 import { Message } from '@/components/Message';
 import { PressableScale } from '@/components/PressableScale';
 import { FailuresTab } from '@/components/admin/FailuresTab';
@@ -129,7 +130,7 @@ function Dashboard({ myUserId }: { myUserId: string | null }) {
   };
 
   return (
-    <ScrollView
+    <KeyboardFormScroll
       style={styles.flex}
       contentContainerStyle={styles.content}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.accent} colors={[colors.accent]} />}
@@ -178,7 +179,7 @@ function Dashboard({ myUserId }: { myUserId: string | null }) {
       ) : (
         <MoneyTab data={data} />
       )}
-    </ScrollView>
+    </KeyboardFormScroll>
   );
 }
 
