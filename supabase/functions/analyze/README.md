@@ -12,11 +12,12 @@ _shared/collectors/      youtube.ts(Data API) · tiktok.ts(oEmbed) · instagram.
 _shared/claude.ts        Messages API 호출 + JSON 파싱·정규화 → PlaceResult[] (모델 상수 CLAUDE_MODEL, 상한 MAX_PLACES)
 _shared/places.ts        위치 태그(Instagram) → 이름이 맞는 장소에 주소·좌표 (attachLocation)
 _shared/maps.ts          장소 → 네이버·카카오 지도 웹 링크 (withMapLinks, 외부 호출 없음)
-_shared/guard.ts         결과 캐시 키·TTL·버전, 호출 제한(IP·전체 한도, KST 창) — AnalyzeStore 인터페이스만 사용
+_shared/guard.ts         결과 캐시 키·TTL·버전, 호출 제한(회원·IP·비로그인 전체·전체 한도, KST 창) — AnalyzeStore 인터페이스만 사용
 _shared/store.ts         AnalyzeStore 실제 구현 (PostgREST + service_role, fetch만 사용)
 ../migrations/           analyze_cache, analyze_rate_limits 테이블 + analyze_consume_quota 함수 (RLS on, service_role만)
 _shared/save.ts          저장 흐름 묶음: resolveUser(토큰 판별) · findExisting(저장분 조회) · autoSave(썸네일 복사 + RPC)
-_shared/auth.ts          JWT payload 디코드(검증 없이) → 사용자 토큰 후보 → GET /auth/v1/user 검증
+_shared/auth.ts          JWT payload 디코드(검증 없이) → 사용자 토큰 후보 → 서명 검증(jwt.ts) → 판단할 수 없으면 GET /auth/v1/user
+_shared/jwt.ts           JWKS 캐시(10분) + ES256 서명·exp·iss·aud 검증 (Web Crypto)
 _shared/posts.ts         PostgREST: posts+places 조회, DB 행 → 응답 Place, rpc/save_analysis
 _shared/thumbnail.ts     썸네일 허용 호스트·MIME·크기 검사, 다운로드 → Storage `thumbnails` 업로드·정리
 _shared/supabase.ts      Supabase REST 공통 (URL 정규화, 사용자 토큰 헤더, SaveStepError)
@@ -137,10 +138,10 @@ curl -i -X POST "$SUPABASE_URL/functions/v1/analyze" \
 ```
 Authorization 토큰
  ├─ JWT payload가 role=authenticated + sub 아님 (anon 키, sb_publishable_..., 없음) → 비로그인: 분석만, saved:null
- └─ 사용자 토큰 후보 → GET /auth/v1/user (apikey=anon, Bearer=사용자 토큰, 5초)
-     ├─ 401·403 + GoTrue 토큰 오류 코드(bad_jwt·session_not_found·session_expired·user_not_found) 또는 id ≠ sub → AUTH_INVALID 401
-     ├─ 그 밖의 401·403(게이트웨이 "Invalid API key" 등)·5xx·네트워크 오류 → 비로그인으로 진행 (save_error=auth)
-     └─ 200, id = sub → user=<uuid>
+ └─ 사용자 토큰 후보 → JWKS 서명 검증 (무효면 AUTH_INVALID, HS256·모르는 kid·JWKS 장애·다른 iss·aud만 GET /auth/v1/user, 합쳐서 5초)
+     ├─ 401·403 + GoTrue 토큰 오류 코드(bad_jwt·session_not_found·session_expired·user_not_found·user_banned) 또는 id ≠ sub → AUTH_INVALID 401
+     ├─ 그 밖의 401·403(게이트웨이 "Invalid API key" 등)·429·5xx·네트워크 오류 → 503 SERVICE_UNAVAILABLE, 외부 호출 전에 멈춤 (save_error=auth)
+     └─ 서명 검증 통과, 또는 200이고 id = sub → user=<uuid>
          ├─ GET /rest/v1/posts?post_key=eq.<캐시 키>&select=...,places(...)  (5초)   ← shorts/ID·youtu.be/ID 같은 게시물
          │    ├─ 있음 → 캡션 수집·Claude 없이 저장분 그대로 응답 (saved.existing=true, X-Analyze-Cache: saved)
          │    └─ 실패 → 로그만 (save_error=lookup), 일반 분석으로
@@ -181,7 +182,7 @@ Authorization 토큰
 [analyze] quota=exceeded limit=ip_hour ip_source=...  /  error=RATE_LIMITED message=...
 ```
 
-`save_error=<단계>`: `config`(SUPABASE_URL·ANON_KEY 없음) · `auth`(auth 서버 오류 → 비로그인) · `lookup` · `thumbnail` · `upload` · `rpc` · `cleanup`.
+`save_error=<단계>`: `config`(SUPABASE_URL·ANON_KEY 없음) · `auth`(토큰 확인 불가 → 503) · `lookup` · `thumbnail` · `upload` · `rpc` · `cleanup`.
 `thumbnail`·`upload`·`cleanup`은 저장 자체는 성공할 수 있다 (뒤따르는 `saved post=` 줄로 확인).
 
 ## 6. 테스트 (Deno 없이 Node 22로)
@@ -206,7 +207,7 @@ node --experimental-strip-types --no-warnings --test \
   위치 태그는 구조화해서도 넘겨(`CollectedPost.location`), Claude가 뽑은 장소 중 이름이 맞는 곳에 태그 주소와 좌표(`lat`/`lng`)를 붙인다 (`_shared/places.ts`).
   - shortcode는 `/reel/CODE`·`/p/CODE`에서 꺼낸다. `/share/...` 링크는 instagram.com 리다이렉트를 직접 따라가며(최대 5회)
     Location이 `/reel/CODE`·`/p/CODE`가 되는 순간 그 코드를 쓴다. instagram.com 밖으로 나가거나 코드를 끝내 못 얻으면 실패.
-  - 실패 메시지: 크레딧 부족(402) → "Instagram 수집 API 크레딧 부족", 404 → "Instagram 게시물을 찾을 수 없음 (비공개/삭제)",
+  - 실패 메시지: 크레딧 부족(402, 공식 문서에서 확인되지 않음)·호출 초과(429) → 503 `SERVICE_UNAVAILABLE`(게시물 문제가 아니라고 안내, 원인은 로그 detail, 402는 30분·429는 60초 동안 Instagram만 바로 503, `analyze_cache`의 `block:instagram` 행), 404 → "Instagram 게시물을 찾을 수 없음 (비공개/삭제)",
     그 밖의 HTTP 오류 → `Instagram 수집 API HTTP <status>`. 응답 본문은 로그 `detail`에만 남는다.
   - 약관 회색지대라 실서비스 전 재판단 (CLAUDE.md 미결정 사항).
 - 썸네일(`thumbnailUrl`)은 수집 응답에 이미 있는 값만 쓴다 (추가 호출 없음): YouTube `snippet.thumbnails` 최대 크기,
@@ -216,9 +217,10 @@ node --experimental-strip-types --no-warnings --test \
 - 결과 캐시(`_shared/guard.ts`): 성공만 30일(`CACHE_TTL_SECONDS`). 키는 `플랫폼:게시물ID`(ID 없으면 `플랫폼:url:정규화URL`).
   저장 값은 지도 링크를 붙이기 전 장소 목록이라 지도 규칙이 바뀌어도 캐시를 비울 필요가 없다. 모델·프롬프트·장소 형식을 바꾸면
   `CACHE_VERSION`을 올린다 (모델 ID는 자동 포함). 만료 행은 `analyze_consume_quota` 호출 50번에 한 번꼴로 정리된다.
-- 호출 제한: 캐시 미스 요청만 IP당 시간 10·하루 30, 전체 하루 150 (KST 고정 창). 세 카운터를 한 트랜잭션에서 올리고 하나라도 넘으면
+- 호출 제한: 캐시 미스 요청만 회원당 시간 20·하루 50(`user:<uuid>`), 비로그인은 IP당 시간 5·하루 10과 비로그인 전체 하루 30,
+  회원·비로그인 합산 전체 하루 150 (KST 고정 창). 해당하는 카운터를 한 트랜잭션에서 올리고 하나라도 넘으면
   아무것도 올리지 않는다. IP 원문은 저장하지 않는다(`ANALYZE_IP_SALT` HMAC 해시). `x-forwarded-for`는 위조될 수 있어 전체 한도가 비용 상한 역할을 한다.
-  한도 주체는 `rateLimitSubject()` 하나가 정한다 (로그인 도입 시 `user:<uid>`로 교체). 주체 계산·DB 오류는 모두 fail-open.
+  한도 주체는 `rateLimitSubject()` 하나가 정한다. 토큰 검증을 통과한 회원 id만 넘긴다(익명 로그인은 비로그인으로 센다). 주체 계산·DB 오류는 모두 fail-open.
 - 지연: DB 호출 타임아웃 1.5초. 응답 경로에는 캐시 읽기·한도 두 번만 있고, 캐시 쓰기는 응답 뒤에 돈다
   (`EdgeRuntime.waitUntil`, 없으면 기다리지 않음). Instagram 최악(수집 20초 + Claude 20초) + 3초 < 앱 타임아웃 45초.
 

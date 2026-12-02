@@ -83,18 +83,23 @@
   - RLS: 사용자는 본인 행 **조회·삭제만**. 추가는 `rpc/save_analysis`(security definer, `set search_path = ''`)로만 — 소유자를 `auth.uid()`로 강제하고 입력을 검증한다: 장소 최대 10개, `place_name` 1~200자·`address` 300·`category` 50·`mood` 100자, 메뉴 20개×100자, `caption` 6,000자, 지도 링크는 `https://map.naver.com/`·`https://map.kakao.com/`로 시작, URL 2,048자, `thumbnail_path`는 `{auth.uid()}/{uuid}.{jpg|png|webp}`만. 백엔드는 같은 상한으로 먼저 잘라 보낸다(`_shared/posts.ts` `SAVE_LIMITS`).
 - 백엔드는 **사용자 토큰으로** PostgREST·Storage를 호출한다 (service_role 키 미사용).
 - 순서: 토큰 확인 → 같은 `post_key` 저장분 조회(있으면 그대로 응답) → 분석 → 썸네일 복사 → `rpc/save_analysis`(게시물+장소 한 트랜잭션).
-- 토큰 판별: Bearer 토큰의 JWT payload가 `role: "authenticated"`이고 `sub`가 있으면 사용자 토큰으로 보고 `GET /auth/v1/user`로 검증한다. 그 밖(anon 키, `sb_publishable_...`, 토큰 없음)은 비로그인.
-  - `AUTH_INVALID`는 401·403 응답의 GoTrue 오류 코드가 `bad_jwt`·`session_not_found`·`session_expired`·`user_not_found`이거나 사용자 id가 토큰 `sub`와 다를 때만. 그 밖의 401·403(예: 게이트웨이 `{"message":"Invalid API key"}` = 서버 키 설정 문제)·5xx·네트워크 오류는 **비로그인으로 진행**하고 `save_error=auth` 로그만 남긴다 (서버 설정 실수로 모든 사용자가 로그아웃되지 않게).
+- 토큰 판별(2026-12-02 변경, `analyze`·`places` 공통, `_shared/auth.ts`·`_shared/jwt.ts`): Bearer 토큰의 JWT payload가 `role: "authenticated"`이고 `sub`가 있으면 사용자 토큰으로 보고 검증한다. 그 밖(anon 키, `sb_publishable_...`, 토큰 없음)은 비로그인이다.
+  - `{SUPABASE_URL}/auth/v1/.well-known/jwks.json`의 ES256 공개키로 먼저 서명, `exp`(시계 오차 30초), `role`·`aud` = `authenticated`, `iss` = `{SUPABASE_URL}/auth/v1`, `sub` uuid를 확인한다. 받아들이는 `alg`는 ES256뿐이다. `none`, `crit` 헤더, ES256 키의 `kid`로 다른 `alg`를 주장하는 토큰은 무효다.
+  - JWKS는 인스턴스 메모리에 10분 캐시한다(본문 64KB까지, `key_ops`가 있으면 `verify`를 포함하고 `d`가 없는 키만 사용한다). 모르는 `kid`가 오면 다시 받되 1분에 한 번만, 받기에 실패하면 15초 뒤에 다시 시도한다. 다시 받지 못하는 동안은 마지막 키를 최대 1시간 사용한다.
+  - 서명 키로 판단할 수 없는 토큰(HS256, 모르는 `kid`, JWKS 장애, 다른 `iss`·`aud`)만 `GET /auth/v1/user`로 확인한다. Supabase 문서 표에는 이 경로에 IP당 5분 30회 한도가 있으나 공개 소스에서는 `PUT`에만 제한을 걸고, `GET`과 운영 게이트웨이의 적용 여부는 미확인이다.
+  - `AUTH_INVALID`는 서명 검증에서 무효로 확인됐거나, `GET /auth/v1/user`의 401·403 응답에 GoTrue 오류 코드 `bad_jwt`·`session_not_found`·`session_expired`·`user_not_found`·`user_banned`가 있거나, 사용자 id가 토큰 `sub`와 다를 때만 준다.
+  - 사용자 토큰인데 확인할 수 없으면(그 밖의 401·403, 429, 5xx, 네트워크 오류) **503 `SERVICE_UNAVAILABLE`**(`Retry-After: 30`)을 주고 `save_error=auth` 로그를 남긴다. 저장분·캐시 조회와 외부 호출 전에 멈추므로 한도와 비용을 쓰지 않는다. 비로그인으로 진행하면 저장이 빠진 성공 응답이 되므로 오류로 응답한다.
+  - 서명 검증은 세션 상태를 보지 않으므로 로그아웃·삭제·정지된 회원의 access token도 만료(기본 1시간)까지 통과한다. 저장과 조회는 사용자 토큰으로 PostgREST를 부르므로 RLS가 그대로 적용된다(PostgREST도 원래 서명과 만료만 확인한다). 남는 영향은 만료 전까지 그 회원 몫의 분석·검색 횟수를 쓰는 것이다. 정지된 회원은 만료 전까지 저장도 할 수 있고, 만료 뒤에는 토큰을 갱신하지 못한다. 정지된 회원의 토큰을 `GET /auth/v1/user`로 확인하면 `user_banned`(403)가 오며, 다시 시도해도 풀리지 않으므로 503이 아니라 `AUTH_INVALID`로 응답한다. 삭제된 회원은 외래 키 때문에 저장되지 않아 `saved: null`이 되고 요청 기록도 남지 않는다(호출 한도는 센다).
 - 썸네일 복사: `thumbnailUrl` 호스트가 허용 목록(`i.ytimg.com`, `*.cdninstagram.com`, `*.fbcdn.net`, `*.tiktokcdn.com`, `*.tiktokcdn-us.com`)일 때만 받는다 (리다이렉트 불허, 5초, `image/jpeg|png|webp`, 2MB 이하). Storage `thumbnails` 버킷(공개 읽기) `{user_id}/{uuid}.{ext}`에 올린다.
   - 원본 CDN URL은 복사 성공 여부와 관계없이 `posts.thumbnail_source_url`에 저장한다 (https만).
   - 응답 `thumbnailUrl`과 My Page: `thumbnail_path`가 있으면 `{SUPABASE_URL}/storage/v1/object/public/thumbnails/{path}`, 없으면(복사 실패·시간 부족) 원본 CDN URL(만료됐을 수 있음 → 앱은 로드 실패 시 숨김), 둘 다 없으면 `null`.
 - **처리 시간 상한**: 요청 시작부터 **40초** 마감(앱 타임아웃 45초 안). 토큰 확인·저장분 조회·캡션 수집·Claude·썸네일·업로드·RPC·정리의 타임아웃은 `min(단계 기본값, 남은 시간)`. 남은 시간이 0.5초 미만이면 그 단계를 건너뛴다. 캡션 수집은 Claude 몫 8초를 남기고 `min(수집 기본값, 남은 시간 - 8초)`(모자라면 `CAPTION_FETCH_FAILED`). 저장 단계는 RPC 몫 3초를 남기고 썸네일 다운로드·업로드에 각각 2초 이상 남을 때만 복사한다 — 시간이 모자라면 **썸네일을 건너뛰고 저장(RPC)을 우선**한다. 캐시·한도 저장소 호출(각 1.5초)은 고정. 시간이 모자라 건너뛴 단계는 `save_error=<단계> message=시간 부족...` 로그.
 - 앱(My Page)은 supabase-js로 `posts`·`places`를 직접 읽고 지운다 (RLS). 게시물을 지우면 장소도 같이 지워진다(cascade). 썸네일 파일은 앱이 `thumbnails` 버킷에서 함께 지운다.
-- 처리 순서 (캐시·호출 제한과 함께): 토큰 확인(`AUTH_INVALID`) → 저장분 조회(있으면 그대로 응답, 한도 미사용) → 캐시 조회(적중이면 한도 미사용) → 호출 한도(`RATE_LIMITED`) → 분석 → 캐시 저장(응답을 막지 않음) → 자동 저장 → 응답. 캐시 적중 결과도 로그인 사용자면 저장된다.
+- 처리 순서 (캐시·호출 제한과 함께): 토큰 확인(`AUTH_INVALID`) → 저장분 조회(있으면 그대로 응답, 한도 미사용) → 캐시 조회(적중이면 한도 미사용) → Instagram이면 막힘 확인(`SERVICE_UNAVAILABLE`, 한도 미사용) → 호출 한도(`RATE_LIMITED`) → 분석 → 캐시 저장(응답을 막지 않음) → 자동 저장 → 응답. 캐시 적중 결과도 로그인 사용자면 저장된다.
 
 ## Response 4xx/5xx — 실패
 ```json
-{ "ok": false, "platform": "tiktok | null", "error": { "code": "UNSUPPORTED_URL | CAPTION_FETCH_FAILED | LLM_FAILED | BAD_REQUEST | RATE_LIMITED | AUTH_INVALID", "message": "사람이 읽을 설명" } }
+{ "ok": false, "platform": "tiktok | null", "error": { "code": "UNSUPPORTED_URL | CAPTION_FETCH_FAILED | LLM_FAILED | BAD_REQUEST | RATE_LIMITED | AUTH_INVALID | SERVICE_UNAVAILABLE", "message": "사람이 읽을 설명" } }
 ```
 | code | HTTP | 의미 |
 |------|------|------|
@@ -104,18 +109,24 @@
 | CAPTION_FETCH_FAILED | 502 | 캡션 수집 실패 |
 | LLM_FAILED | 502 | Claude 호출·JSON 파싱 실패 |
 | RATE_LIMITED | 429 | 호출 한도 초과 (2026-12-01 추가). `Retry-After` 헤더(초) |
+| SERVICE_UNAVAILABLE | 503 | 일시적으로 처리할 수 없음 (2026-12-02 추가). 로그인 토큰을 확인할 수 없을 때, HikerAPI 잔액 소진(402, 공식 문서에서 확인되지 않음)·호출 초과(429)일 때와 그 뒤 막아 둔 동안(아래 "Instagram 막기")의 Instagram. `Retry-After`(초)가 붙는다. 앱은 `error.message`와 "다시 시도"를 보여 준다. 이 코드를 모르는 앱(빌드 3~7)도 `describeFailure`가 제목 "분석하지 못했어요"와 서버 문구, 재시도 버튼으로 처리하고 iOS 공유 확장은 "저장하지 못했어요 / 잠시 뒤 눌러서 다시 시도해요" 알림을 보낸다 |
 
 ### 호출 제한 (`RATE_LIMITED`)
 - 외부 호출(캡션 수집 + Claude)을 하는 요청만 센다. **캐시 적중, `BAD_REQUEST`, `UNSUPPORTED_URL`은 세지 않는다.** 수집·분석이 실패해도 외부 호출을 했으면 센다.
+- 검증된 로그인 회원은 `user:<uuid>`로, 비로그인과 익명 로그인(`is_anonymous`)은 IP 해시로 센다(2026-12-02 변경). 위조·만료 토큰은 `AUTH_INVALID`라 어느 한도도 쓰지 않고 외부 호출도 하지 않는다.
 - 한도 (기본값, 관리자 한도 탭에서 조정. 적용 순서는 한도 탭 값 > 환경변수 > 기본값. 창은 KST 기준 고정 창):
   | 한도 | 기본 | 환경변수 |
   |---|---|---|
-  | IP당 1시간 (정시마다 초기화) | 10회 | `ANALYZE_LIMIT_IP_HOUR` |
-  | IP당 하루 (자정 초기화) | 30회 | `ANALYZE_LIMIT_IP_DAY` |
-  | 서비스 전체 하루 | 150회 | `ANALYZE_LIMIT_GLOBAL_DAY` |
+  | 회원당 1시간 | 20회 | 없음 |
+  | 회원당 하루 | 50회 | 없음 |
+  | 비로그인 전체 하루 | 30회 | 없음 |
+  | 비로그인 IP당 1시간 (정시마다 초기화) | 5회 | `ANALYZE_LIMIT_IP_HOUR` |
+  | 비로그인 IP당 하루 (자정 초기화) | 10회 | `ANALYZE_LIMIT_IP_DAY` |
+  | 서비스 전체 하루 (회원 + 비로그인) | 150회 | `ANALYZE_LIMIT_GLOBAL_DAY` |
+- Instagram 막기: HikerAPI가 402·429로 거절하면 402는 30분, 429는 60초 동안 Instagram 새 분석을 한도·외부 호출·요청 기록 없이 바로 503 `SERVICE_UNAVAILABLE`로 응답한다. 캐시 적중, 저장분, YouTube, TikTok은 그대로다. 표시는 `analyze_cache`의 `block:instagram` 행이고, 충전 직후 바로 풀려면 SQL Editor에서 이 행을 지운다. 저장소 오류면 막지 않는다. 거절된 첫 요청은 호출 한도를 1 쓰며(402가 하루 종일 이어지면 최대 48회 안팎), 요청 기록의 `hikerapi_calls`는 0이다.
 - IP는 `cf-connecting-ip` → `x-real-ip` → `x-forwarded-for` 첫 항목 순으로 읽고, IPv6는 /64 단위로 묶는다. DB에는 IP 해시만 남는다.
 - 초과 시 `429`, `platform`은 판별된 값, `error.message`는 다시 할 수 있는 때를 사람 말로 담는다
-  (예: `요청이 너무 많아요. 50분 뒤에 다시 시도해 주세요`, `오늘 분석 한도를 다 썼어요. 내일 다시 시도해 주세요`).
+  (예: `요청이 너무 많아요. 50분 뒤에 다시 시도해 주세요`, `오늘 분석 한도를 다 썼어요. 내일 다시 시도해 주세요`, `오늘 로그인 없이 쓸 수 있는 분석을 다 썼어요. 로그인하면 이어서 분석할 수 있어요`).
   `Retry-After` 헤더는 다음 창이 열릴 때까지 남은 초.
 - 캐시·한도 저장소(DB)에 장애가 나면 한도 없이 분석한다 (fail-open, 로그 `quota=error`).
 - 앱: `Retry-After`가 3600초 이하(시간 한도)면 "다시 시도"를 보여 주고, 더 길면(일일·전체 한도) 숨긴다.
@@ -145,13 +156,13 @@
 [analyze] caption="<앞 300자, JSON 문자열>" length=<전체 글자 수>
 [analyze] cache=hit key=youtube:<ID> places=<개수>                    ← 캐시 적중 (외부 호출 없음)
 [analyze] quota=ok ip_source=cf-connecting-ip                         ← 한도 통과 (IP를 어느 헤더에서 읽었는지)
-[analyze] quota=exceeded limit=ip_hour|ip_day|global_day ip_source=...
+[analyze] quota=exceeded limit=user_hour|user_day|anon_global_day|ip_hour|ip_day|global_day ip_source=... (회원은 ip_source=user)
 [analyze] cache=error op=read|write detail="..."  /  quota=error ...   ← 저장소 장애 (분석은 계속)
 [analyze] places=[...]
 [analyze] saved post=<uuid> existing=<true|false> thumbnail=<path|null>
 [analyze] save_error=<단계> message=... detail="..."
 ```
-`save_error` 단계: `config`(Supabase URL·키 없음 → 비로그인 처리), `auth`(auth 서버 오류 → 비로그인 처리), `lookup`(기존 저장분 조회 실패 → 일반 분석), `rpc`(저장 실패 → `saved: null`)는 저장이 안 된 경우다. `thumbnail`(복사 실패), `upload`, `cleanup`(업로드 파일 정리 실패)은 **저장은 되고** 썸네일만 원본 CDN URL로 남는 경우다.
+`save_error` 단계: `config`(Supabase URL·키 없음 → 비로그인 처리), `auth`(토큰을 확인할 수 없음 → 503), `lookup`(기존 저장분 조회 실패 → 일반 분석), `rpc`(저장 실패 → `saved: null`)는 저장이 안 된 경우다. `thumbnail`(복사 실패), `upload`, `cleanup`(업로드 파일 정리 실패)은 **저장은 되고** 썸네일만 원본 CDN URL로 남는 경우다.
 ```
 [analyze] error=CAPTION_FETCH_FAILED message=... detail="<외부 응답 본문 등, URL·키 제거, 300자>"
 ```
@@ -184,7 +195,7 @@
 - 장소 편집(`add`·`update`)은 마감일을 받지도 바꾸지도 않는다(수정해도 기존 마감 유지).
 
 ## 장소 편집 — `places` 함수 (로그인 사용자, 2026-12-02 추가)
-`POST {SUPABASE_URL}/functions/v1/places`, 헤더는 analyze와 같다(`Authorization: Bearer <사용자 access token>`, `apikey`). 게이트웨이 JWT 검증은 끄고(`verify_jwt = false`) 함수가 `GET /auth/v1/user`로 사용자를 확인한다. 사용자 토큰이 아니면 401 `AUTH_REQUIRED`.
+`POST {SUPABASE_URL}/functions/v1/places`, 헤더는 analyze와 같다(`Authorization: Bearer <사용자 access token>`, `apikey`). 게이트웨이 JWT 검증은 끄고(`verify_jwt = false`) 함수가 analyze와 같은 방식(토큰 서명 검증, 판단할 수 없으면 `GET /auth/v1/user`)으로 사용자를 확인한다. 사용자 토큰이 아니면 401 `AUTH_REQUIRED`.
 
 | action | 요청 본문 | 성공 응답 (200) |
 |---|---|---|
@@ -299,7 +310,7 @@
 - `rpc/admin_list_settings() → table(key, value, default_value, min_value, max_value, updated_at, used_now, used_scope)`: `value` null = 기본값. `used_scope`는 `global`(서비스 전체 카운터) 또는 `max_subject`(가장 많이 쓴 IP·회원 한 명). 시간 한도는 이번 KST 시간, 나머지는 오늘.
 - `rpc/admin_set_setting(p_key text, p_value integer) → void`: `p_value` null이면 기본값으로 되돌림. 모르는 키 `UNKNOWN_KEY`, 범위 밖 `OUT_OF_RANGE`(둘 다 22023). 바뀔 때만 이력을 남긴다.
 - `rpc/admin_setting_history(p_limit int default 30) → table(key, old_value, new_value, changed_at, changed_by_name)`: 최대 100.
-- 설정 키·기본값·범위: `analyze.global_per_day` 150(1~500), `analyze.ip_per_hour` 10(1~200), `analyze.ip_per_day` 30(1~1000), `taste.global_per_day` 100(1~2000), `taste.user_per_day` 10(1~100), `places.search_per_hour` 60(1~600), `places.search_per_day` 300(1~5000), `places.course_per_hour` 10(1~100), `places.course_per_day` 30(1~500).
+- 설정 키·기본값·범위: `analyze.global_per_day` 150(1~500), `analyze.user_per_hour` 20(1~200)·`analyze.user_per_day` 50(1~500)·`analyze.anon_global_per_day` 30(1~500)(`20261202185000_user_rate_limits.sql`), `analyze.ip_per_hour` 5(1~200), `analyze.ip_per_day` 10(1~1000), `taste.global_per_day` 100(1~2000), `taste.user_per_day` 10(1~100), `places.search_per_hour` 60(1~600), `places.search_per_day` 300(1~5000), `places.course_per_hour` 10(1~100), `places.course_per_day` 30(1~500).
 - `analyze`·`places` 함수는 `app_settings`를 service_role로 읽어 60초 캐시한다. 값이 있으면 환경변수·코드 기본값보다 우선하고, 못 읽으면 마지막으로 읽은 값, 그것도 없으면 환경변수·기본값으로 동작한다.
 
 ### 관리자 함수 `admin` (`POST /functions/v1/admin`)
@@ -309,5 +320,5 @@
 - 함수는 사용자 토큰으로 `rpc/is_super_admin`을 불러 권한을 확인한다. HikerAPI 키는 응답·로그에 남기지 않는다. 게이트웨이 JWT 검증은 끈다(`verify_jwt = false`).
 
 ## 알려진 한계 (2026-12-01)
-- 사용자 토큰처럼 보이는 위조 JWT를 보내면 요청마다 `GET /auth/v1/user`를 한 번 부른다. 이 호출 자체에는 호출 제한이 없다 (IP 한도는 분석 단계에서만 쓴다).
+- 사용자 토큰처럼 보이는 위조 JWT 중 서명 키로 판단할 수 없는 것(HS256, 모르는 `kid`)을 보내면 요청마다 `GET /auth/v1/user`를 한 번 부른다. 그 경로의 한도가 차도 ES256 토큰을 가진 회원은 영향이 없다. 이 호출 자체에는 호출 제한이 없다 (IP 한도는 분석 단계에서만 쓴다).
 - 계정을 삭제해도(`auth.users` cascade) Storage `thumbnails/{user_id}/` 파일은 남는다. 계정 삭제 기능을 만들 때 함께 지운다.

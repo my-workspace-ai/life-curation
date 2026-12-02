@@ -68,7 +68,7 @@ test("verifyUser: 200 + id 일치 → ok / 401·403 + 토큰 오류 코드·불�
   const run = (h: () => Response | Promise<Response>) => verifyUser(c, { ...base, fetch: fakeFetch([[/\/auth\/v1\/user$/, h]]).fetch });
 
   const { fetch, calls } = fakeFetch([[/\/auth\/v1\/user$/, () => jsonResponse({ id: UID })]]);
-  assert.deepEqual(await verifyUser(c, { ...base, fetch }), { status: "ok", userId: UID });
+  assert.deepEqual(await verifyUser(c, { ...base, fetch }), { status: "ok", userId: UID, isAnonymous: false });
   const h = calls[0].init?.headers as Record<string, string>;
   assert.equal(h.apikey, "ANONKEY");
   assert.equal(h.Authorization, `Bearer ${c.token}`);
@@ -78,7 +78,7 @@ test("verifyUser: 200 + id 일치 → ok / 401·403 + 토큰 오류 코드·불�
   assert.equal((await run(() => jsonResponse({ code: 403, error_code: "bad_jwt", msg: "token is expired" }, 403))).status, "invalid");
   assert.equal((await run(() => jsonResponse({ code: "session_not_found", message: "x" }, 401))).status, "invalid");
   assert.equal((await run(() => jsonResponse({ code: 404, error_code: "user_not_found" }, 403))).status, "invalid");
-  // 토큰 오류 코드가 아닌 401·403 = 서버 설정 문제 → 비로그인 처리 (전원 로그아웃 방지)
+  // 토큰 오류 코드가 아닌 401·403 = 서버 설정 문제 → 무효로 보지 않음 (전원 로그아웃 방지)
   assert.equal((await run(() => jsonResponse({ message: "Invalid API key", hint: "Double check" }, 401))).status, "unavailable");
   assert.equal((await run(() => jsonResponse({ code: 401, error_code: "no_authorization" }, 401))).status, "unavailable");
   assert.equal((await run(() => jsonResponse({ msg: "expired" }, 401))).status, "unavailable");

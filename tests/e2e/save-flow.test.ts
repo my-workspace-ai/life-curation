@@ -285,16 +285,15 @@ test("토큰 만료(401·403) / id 불일치 → AUTH_INVALID 401, 분석 안 �
   }
 });
 
-test("auth 서버 5xx·네트워크 오류 → 비로그인으로 분석 (saved:null, 원본 썸네일)", async () => {
-  for (const auth of [() => json({ msg: "upstream" }, 503), () => Promise.reject(new TypeError(`connect failed ${SUPABASE_URL}`))] as Handler[]) {
+test("auth 서버 5xx·네트워크 오류 → 503 SERVICE_UNAVAILABLE (저장 빠진 성공 대신), 외부 비용 없음", async () => {
+  for (const auth of [() => json({ msg: "upstream" }, 503), () => json({}, 429), () => Promise.reject(new TypeError(`connect failed ${SUPABASE_URL}`))] as Handler[]) {
     const sb = fakeSupabase({ auth });
     const r = await share(sb);
-    assert.equal(r.status, 200, r.raw);
-    assert.equal(r.body.saved, null);
-    assert.equal(r.body.thumbnailUrl, YT_THUMB);
-    assert.deepEqual(outboundHosts(r.calls), ["abcdefghijklmnop.supabase.co", "www.googleapis.com", "api.anthropic.com"]);
+    assert.equal(r.status, 503, r.raw);
+    assert.equal(r.body.error.code, "SERVICE_UNAVAILABLE");
+    assert.deepEqual(outboundHosts(r.calls), ["abcdefghijklmnop.supabase.co"]);
     assert.ok(r.logs.some((l) => l.startsWith("[analyze] save_error=auth message=auth ")), r.logs.join("\n"));
-    assert.ok(r.logs.includes("[analyze] user=anon"));
+    assert.ok(!r.logs.includes("[analyze] user=anon"));
     assertNoSecrets(r);
   }
 });

@@ -3,6 +3,8 @@ import { handleAnalyze } from "./handler.ts";
 import { rateLimitsFromEnv } from "../_shared/guard.ts";
 import { createPostgrestStore } from "../_shared/store.ts";
 import { settingsFromStore } from "../_shared/settings.ts";
+import { CachedJwks } from "../_shared/jwt.ts";
+import { normalizeSupabaseUrl } from "../_shared/supabase.ts";
 
 const fetchFn = (input: string, init?: RequestInit) => fetch(input, init);
 
@@ -23,6 +25,10 @@ if (store && !ipSalt) {
   console.log("[analyze] warn=ANALYZE_IP_SALT 없음 → IP를 HMAC 없이 SHA-256으로 해시 (supabase secrets set ANALYZE_IP_SALT=$(openssl rand -hex 32))");
 }
 
+// 사용자 토큰 서명 키 (인스턴스 메모리에 10분 캐시)
+const supabaseUrl = normalizeSupabaseUrl(Deno.env.get("SUPABASE_URL"));
+const jwks = supabaseUrl ? new CachedJwks(supabaseUrl, fetchFn) : null;
+
 Deno.serve((req: Request) =>
   handleAnalyze(req, {
     fetch: fetchFn,
@@ -31,6 +37,7 @@ Deno.serve((req: Request) =>
     hikerapiKey: Deno.env.get("HIKERAPI_KEY"),
     kakaoRestApiKey: Deno.env.get("KAKAO_REST_API_KEY") || undefined,
     store,
+    jwks,
     limits,
     settings,
     ipSalt,

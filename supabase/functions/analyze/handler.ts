@@ -7,11 +7,15 @@ import { fetchTiktokPost } from "../_shared/collectors/tiktok.ts";
 import { INSTAGRAM_TIMEOUT_MS, fetchInstagramPost } from "../_shared/collectors/instagram.ts";
 import { CLAUDE_TIMEOUT_MS, extractPlaces } from "../_shared/claude.ts";
 import { RPC_RESERVE_MS, createDeadline } from "../_shared/deadline.ts";
+import type { JwksSource } from "../_shared/jwt.ts";
 import type { Deadline } from "../_shared/deadline.ts";
 import { attachLocation } from "../_shared/places.ts";
 import { withMapLinks } from "../_shared/maps.ts";
 import { GEOCODE_TIMEOUT_MS, geocodePlaces } from "../_shared/kakao.ts";
-import { DEFAULT_RATE_LIMITS, cacheKey, consumeQuota, defaultBackground, rateLimitSubject, readCache, writeCache } from "../_shared/guard.ts";
+import {
+  DEFAULT_RATE_LIMITS, INSTAGRAM_BLOCK_MESSAGE, INSTAGRAM_BLOCK_RETRY_AFTER_SECONDS, blockInstagram, cacheKey, consumeQuota, defaultBackground,
+  isInstagramBlocked, rateLimitSubject, readCache, writeCache,
+} from "../_shared/guard.ts";
 import type { AnalyzeStore, Background, CachedAnalysis, RateLimits } from "../_shared/guard.ts";
 import { AnalyzeError, DEFAULT_TIMEOUT_MS, ERROR_STATUS, charLength, safeDetail, truncate } from "../_shared/types.ts";
 import type { CollectedPost, ErrorCode, FetchLike, LocatedPlace, Place, Platform, PlaceResult } from "../_shared/types.ts";
@@ -31,6 +35,8 @@ export interface AnalyzeDeps {
   /** SUPABASE_URL / SUPABASE_ANON_KEY (Edge Functions 자동 주입). 둘 중 하나라도 없으면 저장 기능만 끈다 */
   supabaseUrl?: string | undefined;
   supabaseAnonKey?: string | undefined;
+  /** 사용자 토큰 서명 키 (_shared/jwt.ts). 없으면 /auth/v1/user 로만 확인 */
+  jwks?: JwksSource | null;
   log?: (line: string) => void;
   /** 결과 캐시 + 호출 제한 저장소 (_shared/store.ts). 없으면 둘 다 끈다 */
   store?: AnalyzeStore | null;
@@ -120,6 +126,9 @@ function success(
 /** 캡션 수집 단계가 Claude 호출 몫으로 남겨 두는 최소 시간 */
 export const CLAUDE_RESERVE_MS = 8_000;
 
+/** 로그인 토큰을 확인할 수 없을 때의 문구. 구버전 앱(빌드 3~7)도 이 문구와 "다시 시도" 버튼을 그대로 보여 준다 */
+export const AUTH_UNAVAILABLE_MESSAGE = "지금은 로그인을 확인할 수 없어 저장하지 못했어요. 잠시 뒤 다시 시도해 주세요.";
+
 /** 플랫폼별 수집기 기본 타임아웃 (마감까지 남은 시간이 더 짧으면 그쪽) */
 export function collectorTimeoutMs(platform: Platform): number {
   return platform === "instagram" ? INSTAGRAM_TIMEOUT_MS : DEFAULT_TIMEOUT_MS;
@@ -204,8 +213,16 @@ async function runAnalyze(
     secrets: [deps.anthropicApiKey, deps.youtubeApiKey, deps.hikerapiKey],
     log,
     deadline,
+    jwks: deps.jwks,
+    nowMs: () => now().getTime(),
   });
   if (user.status === "invalid") return fail("AUTH_INVALID", "로그인 세션이 만료되었거나 올바르지 않습니다", user.detail);
+  if (user.status === "unavailable") {
+    const res = fail("SERVICE_UNAVAILABLE", AUTH_UNAVAILABLE_MESSAGE, undefined, { "Retry-After": "30" });
+    // 분석을 시작하지 않았으므로 요청 기록(분석 실패율)에 넣지 않는다. 원인은 save_error=auth 로그에 있다
+    ev.outcome = null;
+    return res;
+  }
   const session = user.status === "user" ? user.session : null;
   ev.userId = session?.userId ?? null;
   // 같은 게시물 판별 키: 캐시와 저장이 같은 키를 쓴다 (shorts/ID 와 youtu.be/ID 가 같은 게시물)
@@ -243,8 +260,14 @@ async function runAnalyze(
       }
     }
     if (!outcome) {
+      if (info.platform === "instagram" && (await isInstagramBlocked(store, now(), log))) {
+        const res = fail("SERVICE_UNAVAILABLE", INSTAGRAM_BLOCK_MESSAGE, undefined, { "Retry-After": String(INSTAGRAM_BLOCK_RETRY_AFTER_SECONDS) });
+        // 한도를 쓰지 않는 응답이라 기록하면 무제한으로 쌓인다. 막게 된 첫 402·429 요청만 기록한다
+        ev.outcome = null;
+        return res;
+      }
       const limits = applyAnalyzeSettings(deps.limits ?? DEFAULT_RATE_LIMITS, await readSettings(deps.settings));
-      const quota = await consumeQuota(store, () => rateLimitSubject(req, deps.ipSalt), limits, now(), log);
+      const quota = await consumeQuota(store, () => rateLimitSubject(req, deps.ipSalt, session && !session.isAnonymous ? session.userId : null), limits, now(), log);
       if (!quota.ok) return fail("RATE_LIMITED", quota.message, undefined, { "Retry-After": String(quota.retryAfterSeconds) });
     }
   }
@@ -281,7 +304,7 @@ async function analyzeFresh(
   info: PlatformInfo,
   deps: AnalyzeDeps,
   log: (line: string) => void,
-  fail: (code: ErrorCode, message: string, detail?: string) => Response,
+  fail: (code: ErrorCode, message: string, detail?: string, headers?: Record<string, string>) => Response,
   deadline: Deadline,
   ev: EventRecorder,
 ): Promise<Analysis | Response> {
@@ -295,7 +318,14 @@ async function analyzeFresh(
   try {
     post = await collectPost(info, deps, collectMs);
   } catch (e) {
-    if (e instanceof AnalyzeError) return fail("CAPTION_FETCH_FAILED", e.message, e.detail);
+    if (e instanceof AnalyzeError) {
+      const seconds = e.retryAfterSeconds;
+      if (info.platform !== "instagram" || seconds === undefined) return fail(e.code, e.message, e.detail);
+      // HikerAPI가 거절(402·429)한 호출은 과금되지 않는다
+      ev.hikerapiCalls = 0;
+      if (deps.store) (deps.background ?? defaultBackground(log))(blockInstagram(deps.store, seconds, (deps.now ?? (() => new Date()))(), log));
+      return fail(e.code, e.message, e.detail, { "Retry-After": String(seconds) });
+    }
     return fail("CAPTION_FETCH_FAILED", "캡션 수집 중 오류", safeDetail(e, [deps.youtubeApiKey, deps.hikerapiKey]));
   }
   const { caption } = post;

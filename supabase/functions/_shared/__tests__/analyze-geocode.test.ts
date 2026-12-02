@@ -1,4 +1,5 @@
 // handleAnalyze + 좌표 보강 (계약 "좌표 보강"): Claude 추출 뒤 카카오 검색 → 좌표·지도 링크, 캐시·저장 전에, 응답 형식 그대로
+import { DEFAULT_RATE_LIMITS } from "../guard.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { handleAnalyze } from "../../analyze/handler.ts";
@@ -40,7 +41,7 @@ function setup(kakao: Route[1], overrides: Partial<AnalyzeDeps> = {}, extraRoute
     kakaoRestApiKey: KAKAO_KEY,
     log: (l) => lines.push(l),
     store,
-    limits: { ipPerHour: 100, ipPerDay: 100, globalPerDay: 100 },
+    limits: { ...DEFAULT_RATE_LIMITS, anonGlobalPerDay: 100, ipPerHour: 100, ipPerDay: 100, globalPerDay: 100, userPerHour: 100, userPerDay: 100 },
     now: () => new Date("2026-12-01T01:10:00Z"),
     background: (p) => void pending.push(p),
     ...overrides,

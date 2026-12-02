@@ -298,11 +298,11 @@ const FAILURES: Array<{ name: string; text: string; platform: string; code: stri
     name: "Instagram 수집 API 402 크레딧 부족",
     text: "https://www.instagram.com/reel/C9xYz_1AbC/",
     platform: "instagram",
-    code: "CAPTION_FETCH_FAILED",
+    code: "SERVICE_UNAVAILABLE",
     over: { hikerapi: () => json({ state: false, error: "Top up your account at https://hikerapi.com/billing", exc_type: "InsufficientFunds" }, 402) },
   },
   { name: "Instagram 수집 API 404 (비공개/삭제)", text: "https://www.instagram.com/reel/C9xYz_1AbC/", platform: "instagram", code: "CAPTION_FETCH_FAILED", over: { hikerapi: () => json({ detail: "Not found" }, 404) } },
-  { name: "Instagram 수집 API 429", text: "https://www.instagram.com/reel/C9xYz_1AbC/", platform: "instagram", code: "CAPTION_FETCH_FAILED", over: { hikerapi: () => new Response("rate limited", { status: 429 }) } },
+  { name: "Instagram 수집 API 429", text: "https://www.instagram.com/reel/C9xYz_1AbC/", platform: "instagram", code: "SERVICE_UNAVAILABLE", over: { hikerapi: () => new Response("rate limited", { status: 429 }) } },
   { name: "Instagram 캡션·위치 둘 다 없음", text: "https://www.instagram.com/reel/C9xYz_1AbC/", platform: "instagram", code: "CAPTION_FETCH_FAILED", over: { hikerapi: () => json({ caption_text: null, location: null }) } },
   {
     name: "Instagram /share/ 가 instagram.com 밖으로 리다이렉트",
@@ -328,9 +328,9 @@ const FAILURES: Array<{ name: string; text: string; platform: string; code: stri
 ];
 
 for (const f of FAILURES) {
-  test(`외부 실패: ${f.name} → 502 ${f.code}`, async () => {
+  test(`외부 실패: ${f.name} → ${f.code}`, async () => {
     const r = await shareToAnalyze(f.text, f.over);
-    assert.equal(r.status, 502, r.raw);
+    assert.equal(r.status, f.code === "SERVICE_UNAVAILABLE" ? 503 : 502, r.raw);
     assert.equal(r.body.ok, false);
     assert.equal(r.body.platform, f.platform);
     assert.equal(r.body.error.code, f.code);

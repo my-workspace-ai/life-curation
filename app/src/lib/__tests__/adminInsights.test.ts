@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  FAILURE_CODE_LABEL,
   barRatios,
   courseArrivalStopOf,
   courseFunnel,
@@ -152,6 +153,8 @@ test('limitWarnings: 전체 한도만, 80% 이상일 때 (IP 한 명 97%는 경�
   assert.equal(warningText(w[0]), '서비스 전체 하루 분석 250/300회 (83%)');
   const at80 = toAdminSettings([{ ...SETTINGS_ROWS[2], used_now: 80 }]);
   assert.equal(limitWarnings(at80).length, 1, '정확히 80%도 경고');
+  const anon = { ...SETTINGS_ROWS[2], key: 'analyze.anon_global_per_day', default_value: 30, max_value: 500, used_now: 24 };
+  assert.equal(warningText(limitWarnings(toAdminSettings([anon]))[0]), '비로그인 전체 하루 분석 24/30회 (80%)');
 });
 
 test('parseSettingInput: 정수·범위만, 쉼표 허용', () => {
@@ -188,4 +191,8 @@ test('HikerAPI: 잔액 응답 해석, 실패 시 추정치', () => {
   assert.equal(toHikerBalance({ ok: true, hikerapi: { requests: '87' } }), null);
   assert.deepEqual(estimateHikerFreeLeft(30, 100), { used: 30, left: 70 });
   assert.deepEqual(estimateHikerFreeLeft(130, 100), { used: 130, left: 0 });
+});
+
+test('실패 탭: 서버가 기록하는 실패 코드마다 이름표가 있다', () => {
+  for (const code of ['CAPTION_FETCH_FAILED', 'LLM_FAILED', 'SERVICE_UNAVAILABLE']) assert.ok(FAILURE_CODE_LABEL[code], code);
 });

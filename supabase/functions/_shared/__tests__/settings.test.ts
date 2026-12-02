@@ -1,7 +1,7 @@
 // 운영 설정(app_settings) 읽기: 키·범위 일치(SQL·서버·앱), 해석, 캐시·fail-safe, analyze·places 한도 반영
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import {
   CachedSettings,
   SETTING_SPECS,
@@ -21,7 +21,10 @@ import { PostgrestStore } from "../store.ts";
 import { claudeResponse, fakeFetch, jsonResponse } from "./fake-fetch.ts";
 import { fakeStore } from "./fake-store.ts";
 
-const MIGRATION = new URL("../../../migrations/20261202180000_admin_insights.sql", import.meta.url);
+// app_setting_specs()를 마지막으로 정의한 마이그레이션
+const DIR = new URL("../../../migrations/", import.meta.url);
+const MIGRATION = readdirSync(DIR).sort().map((f) => new URL(f, DIR))
+  .findLast((u) => readFileSync(u, "utf8").includes("create or replace function public.app_setting_specs()"))!;
 
 test("키·기본값·범위가 SQL app_setting_specs()·서버·앱에서 같다", () => {
   const sql = readFileSync(MIGRATION, "utf8");
@@ -34,8 +37,22 @@ test("키·기본값·범위가 SQL app_setting_specs()·서버·앱에서 같�
   assert.deepEqual({ ...APP_SPECS }, { ...SETTING_SPECS });
 });
 
+test("마지막으로 정의된 admin_list_settings()의 사용량 패턴 키가 SETTING_SPECS와 같다 (빠지면 한도 탭에서 사라진다)", () => {
+  const head = "create or replace function public.admin_list_settings()";
+  const sql = readdirSync(DIR).sort().map((f) => readFileSync(new URL(f, DIR), "utf8")).findLast((s) => s.includes(head))!;
+  const body = sql.slice(sql.lastIndexOf(head));
+  const block = body.slice(body.indexOf("select * from (values"), body.indexOf(") t (key, pattern, scope)"));
+  const rows = [...block.matchAll(/\(\s*'([a-z_.]+)',\s*'[^']+'\s*\|\|\s*v_(hour|day),\s*'(global|max_subject)'\s*\)/g)];
+  assert.deepEqual(rows.map((m) => m[1]).sort(), Object.keys(SETTING_SPECS).sort());
+  for (const [, key, window] of rows) assert.equal(key.endsWith("_per_hour") ? "hour" : "day", window, key);
+  assert.equal(block.match(/\('/g)!.length, rows.length, "읽지 못한 행이 없다");
+});
+
 test("기본값은 코드 기본 한도와 같다 (설정이 비어도 동작이 바뀌지 않게)", () => {
   assert.equal(SETTING_SPECS["analyze.global_per_day"].defaultValue, DEFAULT_RATE_LIMITS.globalPerDay);
+  assert.equal(SETTING_SPECS["analyze.user_per_hour"].defaultValue, DEFAULT_RATE_LIMITS.userPerHour);
+  assert.equal(SETTING_SPECS["analyze.user_per_day"].defaultValue, DEFAULT_RATE_LIMITS.userPerDay);
+  assert.equal(SETTING_SPECS["analyze.anon_global_per_day"].defaultValue, DEFAULT_RATE_LIMITS.anonGlobalPerDay);
   assert.equal(SETTING_SPECS["analyze.ip_per_hour"].defaultValue, DEFAULT_RATE_LIMITS.ipPerHour);
   assert.equal(SETTING_SPECS["analyze.ip_per_day"].defaultValue, DEFAULT_RATE_LIMITS.ipPerDay);
   assert.equal(SETTING_SPECS["taste.global_per_day"].defaultValue, DEFAULT_TASTE_LIMITS.globalDay);
@@ -73,9 +90,10 @@ test("parseSettingRows: 모르는 키는 버리고 이상한 값은 직전 값(�
 });
 
 test("apply*: DB 값이 있으면 우선, 없으면 기존 값(환경변수·기본값)", () => {
-  const base = { ipPerHour: 5, ipPerDay: 20, globalPerDay: 99 };
+  const base = { ...DEFAULT_RATE_LIMITS, anonGlobalPerDay: 100, ipPerHour: 5, ipPerDay: 20, globalPerDay: 99, userPerHour: 5, userPerDay: 20 };
   assert.deepEqual(applyAnalyzeSettings(base, {}), base);
   assert.deepEqual(applyAnalyzeSettings(base, { "analyze.global_per_day": 400 }), { ...base, globalPerDay: 400 });
+  assert.deepEqual(applyAnalyzeSettings(base, { "analyze.user_per_hour": 1, "analyze.user_per_day": 2, "analyze.anon_global_per_day": 3 }), { ...base, userPerHour: 1, userPerDay: 2, anonGlobalPerDay: 3 });
   assert.deepEqual(applyTasteSettings(DEFAULT_TASTE_LIMITS, { "taste.global_per_day": 50 }), { globalDay: 50, perUserDay: 10 });
   assert.deepEqual(applySearchSettings(DEFAULT_SEARCH_LIMITS, { "places.search_per_hour": 7, "places.course_per_hour": 3 }, "search"), { perHour: 7, perDay: 300 });
   assert.deepEqual(applySearchSettings(DEFAULT_COURSE_LIMITS, { "places.search_per_hour": 7, "places.course_per_hour": 3 }, "course"), { perHour: 3, perDay: 30 });

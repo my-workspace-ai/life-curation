@@ -140,3 +140,9 @@ test('placesOf: 편집으로 늘어난 저장분(최대 20곳)도 자르지 않�
   assert.equal(places.length, 20);
   assert.equal(places[19].place_name, '장소 20');
 });
+
+test('describeFailure: SERVICE_UNAVAILABLE(503) 은 서버 문구를 보여 주고 다시 시도할 수 있다', () => {
+  const code: FailureCode = 'SERVICE_UNAVAILABLE';
+  const d = describeFailure({ ok: false, platform: 'instagram', error: { code, message: '게시물 문제는 아니에요' } });
+  assert.deepEqual([d.title, d.hint, d.retryable], ['분석하지 못했어요', '게시물 문제는 아니에요', true]);
+});

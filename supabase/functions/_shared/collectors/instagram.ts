@@ -14,6 +14,10 @@ export interface InstagramDeps {
 /** HikerAPI 응답 지연을 고려해 기본(DEFAULT_TIMEOUT_MS)보다 길게. 앱 전체 타임아웃은 45초 */
 export const INSTAGRAM_TIMEOUT_MS = 20_000;
 
+/** 거절 뒤 Instagram 분석을 막아 두는 시간(초). 402는 충전 전까지 풀리지 않으므로 길게 (하루 최대 48번만 다시 시도) */
+export const HIKERAPI_NO_CREDIT_SECONDS = 1800;
+export const HIKERAPI_BUSY_SECONDS = 60;
+
 const HIKERAPI_ENDPOINT = "https://api.hikerapi.com/v1/media/by/code";
 
 interface HikerLocation {
@@ -150,7 +154,14 @@ export async function fetchInstagramPost(info: PlatformInfo, deps: InstagramDeps
   if (!res.ok) {
     const body = await res.text().catch(() => "");
     const detail = redact(body, secrets);
-    if (res.status === 402) throw new AnalyzeError("CAPTION_FETCH_FAILED", "Instagram 수집 API 크레딧 부족", detail);
+    // 잔액 소진·호출 초과는 게시물 문제가 아니다. CAPTION_FETCH_FAILED면 앱이 "비공개이거나 삭제된 영상"이라고 안내하므로 코드를 나눈다.
+    // 402는 공식 문서에서 확인되지 않았다. 402·429는 과금되지 않는다고 보고 handler가 호출 수를 0으로 기록한다. 원인(잔액)은 로그 detail에만 남긴다
+    if (res.status === 402) {
+      throw new AnalyzeError("SERVICE_UNAVAILABLE", "지금은 Instagram 게시물을 분석할 수 없어요. 게시물 문제는 아니니 나중에 다시 시도해 주세요.", `Instagram 수집 API 크레딧 부족 HTTP 402: ${detail}`, HIKERAPI_NO_CREDIT_SECONDS);
+    }
+    if (res.status === 429) {
+      throw new AnalyzeError("SERVICE_UNAVAILABLE", "Instagram 요청이 몰려 있어요. 잠시 뒤 다시 시도해 주세요.", `Instagram 수집 API 호출 초과 HTTP 429: ${detail}`, HIKERAPI_BUSY_SECONDS);
+    }
     if (res.status === 404) throw new AnalyzeError("CAPTION_FETCH_FAILED", "Instagram 게시물을 찾을 수 없음 (비공개/삭제)", detail);
     throw new AnalyzeError("CAPTION_FETCH_FAILED", `Instagram 수집 API HTTP ${res.status}`, detail);
   }

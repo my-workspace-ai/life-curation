@@ -3,11 +3,11 @@ project_id = "life-curation"
 
 [functions.analyze]
 # 게이트웨이 JWT 검증은 끈다: 앱은 비로그인이면 anon/publishable 키(sb_publishable_... 는 JWT가 아님),
-# 로그인이면 사용자 access token을 보낸다. 사용자 토큰 검증은 함수가 GET /auth/v1/user 로 직접 한다 (_shared/auth.ts).
+# 로그인이면 사용자 access token을 보낸다. 사용자 토큰 검증은 함수가 JWKS 서명으로 직접 한다 (_shared/auth.ts, 판단할 수 없으면 GET /auth/v1/user).
 verify_jwt = false
 
 [functions.places]
-# analyze와 같은 이유로 게이트웨이 JWT 검증을 끄고, 함수가 GET /auth/v1/user 로 사용자 토큰을 확인한다 (비로그인은 AUTH_REQUIRED).
+# analyze와 같은 이유로 게이트웨이 JWT 검증을 끄고, 함수가 analyze와 같은 방식으로 사용자 토큰을 확인한다 (비로그인은 AUTH_REQUIRED).
 verify_jwt = false
 
 [functions.admin]

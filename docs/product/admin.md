@@ -9,7 +9,7 @@
 | 탭 | 보여 주는 내용 | 데이터 |
 |---|---|---|
 | 지표 (첫 탭) | 저장 → 가 봤어요 전환율, 방문까지 걸린 일수, 주간 활성 회원, 리마인드 → 방문, 코스 퍼널 | `admin_core_metrics()` |
-| 한도 | 호출 한도 9개를 보고 바꾸기, 지금 사용량, 변경 이력, HikerAPI 남은 호출 | `admin_list_settings()`·`admin_set_setting()`·`admin_setting_history()`, `admin` 함수 |
+| 한도 | 호출 한도 12개를 보고 바꾸기, 지금 사용량, 변경 이력, HikerAPI 남은 호출 | `admin_list_settings()`·`admin_set_setting()`·`admin_setting_history()`, `admin` 함수 |
 | 실패 | 플랫폼별 분석 실패율·실패 코드, 장소 0개 결과 비율, 좌표 없는 장소·장소 0개 게시물 목록 | `admin_failure_insights()` |
 | 상단 경고 | 서비스 전체 한도의 오늘 사용량이 80% 이상이면 빨간 상자. 누르면 한도 탭 | `admin_list_settings()` |
 
@@ -50,13 +50,18 @@
 | 키 | 기본값 | 범위 | 적용 대상 |
 |---|---|---|---|
 | `analyze.global_per_day` | 150 | 1~500 | analyze 서비스 전체 하루 |
-| `analyze.ip_per_hour` | 10 | 1~200 | analyze IP당 1시간 |
-| `analyze.ip_per_day` | 30 | 1~1000 | analyze IP당 하루 |
+| `analyze.user_per_hour` / `analyze.user_per_day` | 20 / 50 | 1~200 / 1~500 | analyze 로그인 회원당 |
+| `analyze.anon_global_per_day` | 30 | 1~500 | analyze 비로그인 전체 하루 |
+| `analyze.ip_per_hour` | 5 | 1~200 | analyze 비로그인 IP당 1시간 |
+| `analyze.ip_per_day` | 10 | 1~1000 | analyze 비로그인 IP당 하루 |
 | `taste.global_per_day` | 100 | 1~2000 | 코스 취향 문장 전체 하루 |
 | `taste.user_per_day` | 10 | 1~100 | 코스 취향 문장 회원당 하루 |
 | `places.search_per_hour` / `_per_day` | 60 / 300 | 1~600 / 1~5000 | 장소 검색·주변 회원당 |
 | `places.course_per_hour` / `_per_day` | 10 / 30 | 1~100 / 1~500 | 코스 만들기 회원당 |
 
+- 회원·비로그인 전체 키 3개는 `20261202185000_user_rate_limits.sql`이 더했다. 로그인 회원은 같은 와이파이를 써도 횟수를 나눠 쓰지 않고, 비로그인 호출은 합쳐서 하루 30회까지만 전체 한도(150회)를 쓴다. 익명 로그인(`is_anonymous`)은 계정을 무한히 만들 수 있어 비로그인으로 센다. 같은 마이그레이션이 비로그인 IP 기본값을 시간 10 → 5, 하루 30 → 10으로 낮춰 한 IP가 비로그인 전체 30회를 다 쓰지 못한다. 한도 탭에서 이미 바꾼 값이나 환경변수가 있으면 그 값이 적용된다.
+- 구버전 앱은 모르는 설정 키를 버리므로(`toAdminSettings`·`toSettingHistory`) 새 키가 보이지 않을 뿐 깨지지 않는다.
+- 환경변수는 `ANALYZE_LIMIT_IP_HOUR`·`ANALYZE_LIMIT_IP_DAY`·`ANALYZE_LIMIT_GLOBAL_DAY` 세 개뿐이고 새 키에는 없다.
 - 우선순위: `app_settings` 행(한도 탭에서 바꾼 값) > 환경변수(`ANALYZE_LIMIT_*`, analyze 한도만) > 코드 기본값. 관리자가 바꾼 값을 바로 적용하려고 DB 값을 먼저 적용한다. 환경변수는 앱이 읽을 수 없어 기본값 상태에서는 한도 탭에 코드 기본값이 나온다. 운영에는 환경변수를 설정하지 않고 한도 탭을 사용하며, 한도 탭에도 이 안내를 표시한다.
 - 키·기본값·범위는 SQL `app_setting_specs()`, 서버 `_shared/settings.ts`, 앱 `adminSettings.ts` 세 곳에 있고 테스트가 셋이 같은지 확인한다. 기본값이 코드 기본 한도와 같은지도 테스트한다.
 - **범위 검증**: 0(코드에서 "제한 없음")과 터무니없이 큰 값은 저장하지 않는다. 관리자 RPC가 `22023 OUT_OF_RANGE`로 막고, 테이블 check 제약도 같은 범위를 건다(SQL Editor 실수도 막음). 앱 입력 칸도 같은 범위로 먼저 검사한다.
@@ -73,8 +78,9 @@
 ### 지금 사용량과 80% 경고
 - `admin_list_settings()`가 `analyze_rate_limits` 카운터에서 지금 창(오늘, 시간 한도는 이번 시간)의 사용량을 함께 돌려준다.
   - 전체 한도(`global`): 서비스 전체 카운터 값.
+  - 비로그인 전체 한도도 `global`이라 80%를 넘으면 상단 경고에 나온다(막히는 것은 비로그인 호출뿐이다).
   - IP·회원 한도(`max_subject`): 가장 많이 쓴 IP 또는 회원 한 명의 값.
-- 전체 한도를 다 쓰면 그날은 모든 회원이 막히므로 상단 경고는 **전체 한도만** 검사한다. IP·회원 한도는 그 사람만 막으므로 한도 탭에 사용량만 보여 준다.
+- 서비스 전체 한도를 다 쓰면 그날은 모든 회원이, 비로그인 전체 한도를 다 쓰면 비로그인 호출이 모두 막히므로 상단 경고는 **전체 한도만** 검사한다. IP·회원 한도는 그 사람만 막으므로 한도 탭에 사용량만 보여 준다.
 
 ### HikerAPI 남은 호출
 - HikerAPI에 공식 잔액 조회 `GET https://api.hikerapi.com/sys/balance`가 있다(무료, 남은 호출 수를 차감하지 않음, 2026-12-02 OpenAPI 문서로 확인). `requests` = 남은 호출 수(실시간), `amount` = 남은 금액(한 시간마다 정산).
@@ -84,7 +90,7 @@
 ## 4. 분석 실패 현황
 
 - 요청 기록(`analyze_events`)에서 최근 30일 **새로 분석한 요청**(cache `miss`·`off`)만 집계한다. 캐시·저장분 응답은 결과를 다시 내준 요청이라 실패율을 실제보다 낮추므로 빼고, 호출 제한(`RATE_LIMITED`), 토큰 오류(`AUTH_INVALID`), 취향 문장(`course_taste`)도 분석 실패와 무관하므로 뺀다.
-  - 실패율 = 실패(`ok`가 아닌 결과) / 요청. 실패 코드는 지금 `CAPTION_FETCH_FAILED`·`LLM_FAILED`.
+  - 실패율 = 실패(`ok`가 아닌 결과) / 요청. 실패 코드는 지금 `CAPTION_FETCH_FAILED`·`LLM_FAILED`·`SERVICE_UNAVAILABLE`. `SERVICE_UNAVAILABLE`은 HikerAPI가 잔액 소진(402)·호출 초과(429)로 거절한 요청만 해당하고(과금되지 않아 `hikerapi_calls` 0), 그 뒤 막아 둔 동안의 Instagram 요청, 로그인 확인 실패(503), 토큰 오류(`AUTH_INVALID`)는 분석을 시작하지 않으므로 기록하지 않는다.
   - 장소 0개 비율 = 성공 중 `places_count = 0`.
 - 저장된 데이터(로그인 회원 계정에 이미 저장된 것만):
   - 장소 0개로 저장된 게시물: 분석 성공이면 장소가 0개여도 자동 저장된다(`autoSave`는 장소 수를 검사하지 않는다). 회원이 장소를 모두 지운 게시물도 여기에 들어간다.

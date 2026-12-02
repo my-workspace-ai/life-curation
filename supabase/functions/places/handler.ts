@@ -1,8 +1,9 @@
 // places 핸들러 본체 (장소 검색·추가·수정·주변 추천). Deno 의존 없음 → Node에서 테스트 가능.
 // 계약: docs/api-contract.md "장소 편집 — places 함수". 마이그레이션: supabase/migrations/20261202110000_place_editing.sql
-// 사용자 확인은 GET /auth/v1/user(_shared/auth.ts), RPC는 사용자 토큰으로 호출한다 (service_role 미사용).
+// 사용자 확인은 토큰 서명 검증(_shared/auth.ts, 판단할 수 없으면 GET /auth/v1/user), RPC는 사용자 토큰으로 호출한다 (service_role 미사용).
 // nearby 조회도 사용자 토큰으로 PostgREST(RLS)를 부른다. 검색 호출 한도(search·nearby 공통)만 analyze와 같은 카운터 저장소(_shared/store.ts, service_role)를 키 접두사를 달리해 쓴다.
 import { AUTH_TIMEOUT_MS, INVALID_TOKEN_CODES, isUuid, userTokenCandidate, verifyUser } from "../_shared/auth.ts";
+import type { JwksSource } from "../_shared/jwt.ts";
 import { kstWindows } from "../_shared/guard.ts";
 import type { AnalyzeStore } from "../_shared/guard.ts";
 import { KAKAO_SEARCH_TIMEOUT_MS, KakaoError, SEARCH_RESULTS_MAX, searchCategory, searchKeyword, toNearbySuggestion, toSearchResult } from "../_shared/kakao.ts";
@@ -35,7 +36,7 @@ export type PlacesErrorCode =
   | "RATE_LIMITED"
   | "SEARCH_FAILED"
   | "CONFIG_MISSING"
-  /** 계약 표에 없음(추가 제안): auth 서버·DB 일시 장애 */
+  /** auth 서버·DB 일시 장애 */
   | "SERVICE_UNAVAILABLE";
 
 export const PLACES_ERROR_STATUS: Record<PlacesErrorCode, number> = {
@@ -76,6 +77,8 @@ export interface PlacesDeps {
   /** SUPABASE_URL / SUPABASE_ANON_KEY (Edge Functions 자동 주입). 없으면 CONFIG_MISSING */
   supabaseUrl?: string | undefined;
   supabaseAnonKey?: string | undefined;
+  /** 토큰 서명 키 (_shared/jwt.ts). 없으면 /auth/v1/user 로만 확인 */
+  jwks?: JwksSource | null;
   /** KAKAO_REST_API_KEY. 없으면 search는 CONFIG_MISSING, nearby는 suggestions 빈 배열 */
   kakaoRestApiKey?: string | undefined;
   /** ANTHROPIC_API_KEY. 없으면 course의 취향 문장을 쓰지 않는다 (taste.reason = "off") */
@@ -479,7 +482,7 @@ async function runPlaces(req: Request, deps: PlacesDeps, log: (l: string) => voi
   const candidate = userTokenCandidate(req.headers.get("authorization"));
   if (!candidate) throw new PlacesFailure("AUTH_REQUIRED", "로그인이 필요합니다");
   secrets.push(candidate.token);
-  const v = await verifyUser(candidate, { supabaseUrl, anonKey, fetch: deps.fetch, timeoutMs: AUTH_TIMEOUT_MS });
+  const v = await verifyUser(candidate, { supabaseUrl, anonKey, fetch: deps.fetch, timeoutMs: AUTH_TIMEOUT_MS, jwks: deps.jwks, nowMs: () => (deps.now?.() ?? new Date()).getTime() });
   if (v.status === "invalid") throw new PlacesFailure("AUTH_REQUIRED", "로그인 세션이 만료되었거나 올바르지 않습니다", v.detail ? `${v.message}: ${v.detail}` : v.message);
   if (v.status === "unavailable") {
     // 서버 설정·auth 장애를 사용자 탓(401)으로 돌리지 않는다 (analyze의 AUTH_INVALID 규칙과 같은 이유)

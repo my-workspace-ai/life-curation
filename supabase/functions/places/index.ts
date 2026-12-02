@@ -2,6 +2,8 @@
 import { handlePlaces } from "./handler.ts";
 import { createPostgrestStore } from "../_shared/store.ts";
 import { settingsFromStore } from "../_shared/settings.ts";
+import { CachedJwks } from "../_shared/jwt.ts";
+import { normalizeSupabaseUrl } from "../_shared/supabase.ts";
 
 const fetchFn = (input: string, init?: RequestInit) => fetch(input, init);
 
@@ -16,6 +18,10 @@ const settings = settingsFromStore(store, (line) => console.log(line));
 const kakaoRestApiKey = Deno.env.get("KAKAO_REST_API_KEY") || undefined;
 if (!kakaoRestApiKey) console.log("[places] warn=KAKAO_REST_API_KEY 없음 → search는 CONFIG_MISSING, nearby는 추천 없이 응답");
 
+// 사용자 토큰 서명 키 (인스턴스 메모리에 10분 캐시)
+const supabaseUrl = normalizeSupabaseUrl(Deno.env.get("SUPABASE_URL"));
+const jwks = supabaseUrl ? new CachedJwks(supabaseUrl, fetchFn) : null;
+
 Deno.serve((req: Request) =>
   handlePlaces(req, {
     fetch: fetchFn,
@@ -24,6 +30,7 @@ Deno.serve((req: Request) =>
     kakaoRestApiKey,
     anthropicApiKey: Deno.env.get("ANTHROPIC_API_KEY") || undefined,
     store,
+    jwks,
     // 관리자 화면에서 바꾼 한도 (app_settings). 60초 캐시, 못 읽으면 코드 기본값
     settings,
   })
