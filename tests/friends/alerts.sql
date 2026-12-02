@@ -614,10 +614,12 @@ begin
   perform t.fails('켤 수 없어도 형식 오류는 거절한다', format('select public.friend_register_push(%L, %L)', 'x', t.key(1)), 'BAD_REQUEST');
   -- 최초 설정: 등록한 기기와 연결이 없어도, 저녁 시각이 아니어도 작업을 한 번 실행하면 켤 수 있다
   perform t.eq('대상이 없으면 비교할 회원이 없다', public.friend_alert_prepare(), null::uuid);
+  perform t.eq('비교할 회원을 고르는 것만으로는 켤 수 없다', public.friend_alert_ready(), false);
+  perform public.friend_alert_ran(null);
   perform t.eq('첫 실행 뒤에는 켤 수 있다', public.friend_register_push(t.token(1), t.key(1)), true);
   perform t.eq('등록 확인 true', public.friend_push_registered(t.key(1)), true);
   -- 하루 쉬어도 유지, 48시간이 지나면 꺼진 것으로 보인다
-  perform t.at('2026-12-02 19:00'); perform public.friend_alert_prepare();
+  perform t.at('2026-12-02 19:00'); perform public.friend_alert_ran(true);
   perform t.at('2026-12-04 18:59:59');
   perform t.eq('하루 쉬어도 켜진 것으로 본다', public.friend_push_registered(t.key(1)), true);
   perform t.at('2026-12-04 19:00:01');
@@ -627,31 +629,38 @@ begin
   perform t.login(2);
   perform t.eq('준비 중에는 같은 기기의 다른 회원에게 옮기지 않는다', public.friend_register_push(t.token(1), t.key(1)), false);
   perform t.eq('등록한 회원이 그대로다', (select user_id from public.friend_push_tokens), t.uid(1));
-  perform t.at('2026-12-04 19:20'); perform public.friend_alert_prepare(); perform t.login(1);
+  perform t.at('2026-12-04 19:20'); perform public.friend_alert_ran(null); perform t.login(1);
   perform t.eq('작업이 다시 실행되면 켜진 것으로 본다', public.friend_push_registered(t.key(1)), true);
   -- 해제는 준비 상태와 관계없다
   update public.friend_alert_health set prepared_at = null;
   perform set_config('request.jwt.claim.sub', '', false);
   perform public.friend_unregister_push(t.key(1));
   perform t.eq('준비되지 않아도 해제한다', (select count(*) from public.friend_push_tokens), 0::bigint);
-  -- 자격 증명 오류
+  -- 자격 증명 오류와 인증 거절
   perform t.push(1); perform t.push(2);
   insert into public.friend_alerts (user_id, day) values (t.uid(1), '2026-12-04'), (t.uid(2), '2026-12-04');
   insert into public.friend_alert_sends (user_id, day, token) values (t.uid(1), '2026-12-04', t.token(1)) returning id into a;
   insert into public.friend_alert_sends (user_id, day, token) values (t.uid(2), '2026-12-04', t.token(2)) returning id into b;
-  perform public.friend_alert_result(jsonb_build_array(jsonb_build_object('id', gen_random_uuid(), 'status', 'failed', 'reason', 'credentials')));
-  perform t.eq('없는 발송의 결과는 상태를 바꾸지 않는다', public.friend_alert_ready(), true);
-  perform public.friend_alert_result(jsonb_build_array(jsonb_build_object('id', a, 'status', 'sent', 'ticket', 'x'), jsonb_build_object('id', b, 'status', 'failed')));
-  perform t.eq('다른 이유의 실패는 상태를 바꾸지 않는다', public.friend_alert_ready(), true);
-  update public.friend_alert_sends set status = 'claimed' where id = b;
+  -- 발송 결과와 영수증은 회원이 만들 수 있다 (다른 프로젝트의 토큰 등록). 회원이 둘이어도 준비 상태를 바꾸지 않는다
+  perform public.friend_alert_result(jsonb_build_array(jsonb_build_object('id', a, 'status', 'failed', 'reason', 'credentials'), jsonb_build_object('id', b, 'status', 'sent', 'ticket', 'x')));
+  perform t.eq('티켓의 자격 증명 오류로 꺼지지 않는다', public.friend_alert_ready(), true);
   perform public.friend_alert_result(jsonb_build_array(jsonb_build_object('id', b, 'status', 'failed', 'reason', 'credentials')));
+  perform t.eq('영수증의 자격 증명 오류로 꺼지지 않는다', public.friend_alert_ready(), true);
+  -- 인증 거절은 도착으로 가릴 수 없다
+  perform public.friend_alert_ran(false);
   perform t.login(1);
-  perform t.eq('발송이 모두 자격 증명 오류면 꺼진 것으로 본다', public.friend_push_registered(t.key(1)), false);
+  perform t.eq('인증이 거절되면 꺼진 것으로 본다', public.friend_push_registered(t.key(1)), false);
+  update public.friend_alert_sends set status = 'sent' where id = a;
   perform public.friend_alert_result(jsonb_build_array(jsonb_build_object('id', a, 'status', 'done')));
-  perform t.eq('하나라도 도착하면 켜진 것으로 본다', public.friend_push_registered(t.key(1)), true);
-  update public.friend_alert_health set delivered_at = null;
-  perform t.tick('47 hours'); perform public.friend_alert_prepare();
-  perform t.eq('자격 증명 오류 47시간 뒤', public.friend_alert_ready(), false);
+  perform t.eq('다른 프로젝트 토큰의 도착이 거절을 가리지 않는다', public.friend_alert_ready(), false);
+  -- 다음 실행에서 받아들이면 발송이나 영수증을 기다리지 않고 바로 켠다
+  perform t.tick('20 minutes'); perform public.friend_alert_ran(null);
+  perform t.eq('확인하지 못한 실행은 거절을 유지한다', public.friend_alert_ready(), false);
+  perform public.friend_alert_ran(true);
+  perform t.eq('받아들이면 바로 켜진 것으로 본다', public.friend_alert_ready(), true);
+  perform public.friend_alert_ran(false);
+  perform t.tick('47 hours'); perform public.friend_alert_ran(null);
+  perform t.eq('거절 47시간 뒤', public.friend_alert_ready(), false);
   perform t.tick('1 hour');
   perform t.eq('48시간이 지나면 다시 켜 볼 수 있다', public.friend_alert_ready(), true);
   perform t.clean();
@@ -672,6 +681,7 @@ select t.eq('로그인 역할로 안내를 조회할 수 있다', public.friend_
 do $$ begin
   perform t.fails('로그인 역할은 발송 목록을 가져갈 수 없다', 'select public.friend_alert_claim(1)', '42501');
   perform t.fails('로그인 역할은 작업 상태를 읽을 수 없다', 'select public.friend_alert_ready()', '42501');
+  perform t.fails('로그인 역할은 실행 기록을 바꿀 수 없다', 'select public.friend_alert_ran(false)', '42501');
   perform t.fails('로그인 역할은 토큰을 읽을 수 없다', 'select * from public.friend_push_tokens', '42501');
   perform t.fails('로그인 역할은 비교를 대신 실행할 수 없다', format('select public.friend_compare_saves(%L, true)', t.uid(2)), '42501');
 end $$;
@@ -684,7 +694,7 @@ do $$ begin
 end $$;
 reset role;
 set role service_role;
-select public.friend_alert_prepare(), public.friend_alert_claim(10), public.friend_alert_tickets();
+select public.friend_alert_prepare(), public.friend_alert_claim(10), public.friend_alert_tickets(), public.friend_alert_ran(null);
 do $$ begin perform t.fails('발송 역할도 토큰 표를 직접 읽을 수 없다', 'select * from public.friend_push_tokens', '42501'); end $$;
 reset role;
 -- 건너뛴 삭제로 남은 기록: 보이지 않고, 새 공개를 막지 않고, 지워진다

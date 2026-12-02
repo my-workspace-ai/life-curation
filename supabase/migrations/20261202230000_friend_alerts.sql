@@ -65,7 +65,6 @@ create index friend_alert_sends_status_idx on public.friend_alert_sends (status,
 create table public.friend_alert_health (
   only_row boolean primary key default true check (only_row),
   prepared_at timestamptz,
-  delivered_at timestamptz,
   rejected_at timestamptz
 );
 insert into public.friend_alert_health default values;
@@ -420,13 +419,13 @@ end;
 $$;
 
 -- 4. 푸시 토큰 -----------------------------------------------------------------------
--- 저녁 알림을 보낼 수 있는지: 최근 48시간에 저녁 작업이 실행됐고(하루 쉬어도 유지), 같은 기간의 발송이 전부 자격 증명 오류가 아니다.
--- 자격 증명 오류 기록도 48시간이 지나면 세지 않아, 등록한 기기가 없어 다시 보내 보지 못하는 상태로 남지 않는다
+-- 저녁 알림을 보낼 수 있는지: 최근 48시간에 저녁 작업이 실행됐고(하루 쉬어도 유지), 마지막 확인에서 Expo가 서버의 인증을 거절하지 않았다.
+-- 회원의 토큰으로 얻은 발송 결과와 영수증은 사용하지 않는다 (다른 프로젝트의 토큰을 등록해 결과를 만들 수 있다). 거절 기록은 48시간까지만 적용한다
 create function public.friend_alert_ready() returns boolean language sql stable security definer set search_path = '' as $$
   select exists (
     select 1 from public.friend_alert_health h
      where h.prepared_at > public.friend_now() - interval '48 hours'
-       and (coalesce(h.rejected_at, '-infinity') <= public.friend_now() - interval '48 hours' or h.delivered_at > public.friend_now() - interval '48 hours'))
+       and coalesce(h.rejected_at, '-infinity') <= public.friend_now() - interval '48 hours')
 $$;
 
 -- 이 기기가 이 회원에게 등록됐고 저녁 알림을 보낼 수 있으면 true. 보낼 수 없으면 등록을 바꾸지 않고 false (앞서 켠 기기는 그대로 두어 작업이 다시 실행되면 이어서 받는다).
@@ -508,6 +507,14 @@ create function public.friend_alert_items(p_user uuid, p_day date) returns table
      and exists (select 1 from public.friend_visible_matches(p.id, array[m.place_a]) v where v.place_a = m.place_a and v.place_b = m.place_b)
 $$;
 
+-- 저녁 작업이 비교할 회원을 고른 뒤 실행 기록을 남긴다. p_accepted는 Expo가 서버의 인증을 받아들였는지이며 확인하지 못했으면 null(앞 기록 유지).
+-- 이 호출은 friend_alert_health 한 행만 잠근다. 다른 행을 잠근 채 부르지 않는다
+create function public.friend_alert_ran(p_accepted boolean) returns void language sql security definer set search_path = '' as $$
+  update public.friend_alert_health h
+     set prepared_at = public.friend_now(),
+         rejected_at = case when p_accepted then null when not p_accepted then public.friend_now() else h.rejected_at end
+$$;
+
 -- 앱을 열지 않은 회원의 저장(공유 확장)을 비교할 다음 회원. 없으면 null. 비교(friend_alert_compare)와 다른 트랜잭션으로 부른다.
 -- 순서는 날마다 다르게 섞고 다른 실행이 가져가는 중인 회원은 건너뛴다
 create function public.friend_alert_prepare() returns uuid language plpgsql security definer set search_path = '' as $$
@@ -517,20 +524,17 @@ declare
   v_user uuid;
   v_pair uuid;
 begin
-  -- 대상이나 시각과 관계없이 작업이 실행된 것을 남긴다. 동시에 실행 중인 다른 호출이 적고 있으면 기다리지 않는다
-  update public.friend_alert_health h set prepared_at = public.friend_now()
-   where h.only_row = (select x.only_row from public.friend_alert_health x
-                        where x.prepared_at is null or x.prepared_at < public.friend_now() - interval '1 minute' for update skip locked);
   if v_day is null then return null; end if;
-  -- 대상은 저녁 시각 전의 저장이라 하루에 한 번 만든다
+  -- 대상은 저녁 시각 전의 저장이라 하루에 한 번 만든다. 탈퇴 중인 회원은 기다리지 않고 뺀다
   if not exists (select 1 from public.friend_alert_runs r where r.day = v_day) then
     insert into public.friend_alert_runs (user_id, day)
-    select u.user_id, v_day
-      from (select f.user_a as user_id from public.friend_pairs f where f.active union select f.user_b from public.friend_pairs f where f.active) u
-     where public.friend_is_active(u.user_id)
-       and exists (select 1 from public.places pl where pl.user_id = u.user_id and pl.origin = 'ai'
+    select u.id, v_day
+      from auth.users u
+     where u.id in (select f.user_a from public.friend_pairs f where f.active union select f.user_b from public.friend_pairs f where f.active)
+       and public.friend_is_active(u.id)
+       and exists (select 1 from public.places pl where pl.user_id = u.id and pl.origin = 'ai'
                       and pl.created_at > public.friend_now() - make_interval(days => public.friend_limit('save_days')) and pl.created_at < public.friend_evening_at(v_day))
-     order by u.user_id
+     order by u.id for key share of u skip locked
     on conflict do nothing;
     -- 남은 기록은 연결 200개씩 날마다 바꿔 가며 1초까지만 정리한다
     for v_pair in select f.id from public.friend_pairs f order by md5(f.id::text || v_day::text) limit 200 loop
@@ -646,33 +650,28 @@ begin
 end;
 $$;
 
--- 결과 [{ id, status: sent | retry | failed | done | gone, ticket, reason }]. reason이 credentials면 APNs 키나 Expo 토큰 때문에 거절된 것이다. gone이면 그 뒤에 다시 등록하지 않은 토큰을 지운다. 세 번까지 보낸다
+-- 결과 [{ id, status: sent | retry | failed | done | gone, ticket }]. gone이면 그 뒤에 다시 등록하지 않은 토큰을 지운다. 세 번까지 보낸다
 create function public.friend_alert_result(p_results jsonb) returns void language plpgsql security definer set search_path = '' as $$
 declare
   r record;
-  v_delivered boolean := false;
-  v_rejected boolean := false;
+  v_users uuid[];
 begin
-  for r in select x.id, x.status, x.ticket, x.reason from jsonb_to_recordset(p_results) x (id uuid, status text, ticket text, reason text) loop
+  -- 회원 → 토큰·발송 순서로 잠근다. 탈퇴 중인 회원의 행은 함께 지워지므로 건드리지 않는다
+  v_users := array(
+    select u.id from auth.users u
+     where u.id in (select s.user_id from public.friend_alert_sends s join jsonb_to_recordset(p_results) x (id uuid) on x.id = s.id)
+     order by u.id for key share skip locked);
+  for r in select x.id, x.status, x.ticket from jsonb_to_recordset(p_results) x (id uuid, status text, ticket text) loop
     continue when r.status is null or r.status not in ('sent', 'retry', 'failed', 'done', 'gone');
     if r.status = 'gone' then
       delete from public.friend_push_tokens t using public.friend_alert_sends s
-       where s.id = r.id and s.status in ('claimed', 'sent') and t.token = s.token and t.user_id = s.user_id and t.updated_at <= s.updated_at;
+       where s.id = r.id and s.user_id = any (v_users) and s.status in ('claimed', 'sent') and t.token = s.token and t.user_id = s.user_id and t.updated_at <= s.updated_at;
     end if;
     update public.friend_alert_sends s
        set status = case when r.status = 'gone' or (r.status = 'retry' and s.attempts >= 3) then 'failed' else r.status end,
            ticket = coalesce(r.ticket, s.ticket), updated_at = public.friend_now()
-     where s.id = r.id and ((s.status = 'claimed' and r.status <> 'done') or (s.status = 'sent' and r.status in ('done', 'gone', 'failed')));
-    if found then
-      v_delivered := v_delivered or r.status = 'done';
-      v_rejected := v_rejected or (r.status = 'failed' and r.reason = 'credentials');
-    end if;
+     where s.id = r.id and s.user_id = any (v_users) and ((s.status = 'claimed' and r.status <> 'done') or (s.status = 'sent' and r.status in ('done', 'gone', 'failed')));
   end loop;
-  -- 발송 행을 잠근 뒤 마지막에 잠근다
-  if v_delivered or v_rejected then
-    update public.friend_alert_health h set delivered_at = case when v_delivered then public.friend_now() else h.delivered_at end,
-                                            rejected_at = case when v_rejected then public.friend_now() else h.rejected_at end;
-  end if;
 end;
 $$;
 
@@ -691,13 +690,13 @@ begin
   for r in select p.oid::regprocedure as sig, p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace
             where n.nspname = 'public' and p.proname = any (array['friend_evening_at', 'friend_today', 'friend_next_evening', 'friend_was_revealed', 'friend_instant_allowed',
               'friend_day_seen', 'friend_day_used', 'friend_compare_saves', 'friend_saved_overlaps', 'friend_ack_notices', 'friend_set_alert', 'friend_alert_ready', 'friend_register_push', 'friend_push_registered',
-              'friend_unregister_push', 'friend_alert_day', 'friend_alert_items', 'friend_alert_prepare', 'friend_alert_compare', 'friend_alert_finish', 'friend_alert_claim',
+              'friend_unregister_push', 'friend_alert_day', 'friend_alert_items', 'friend_alert_ran', 'friend_alert_prepare', 'friend_alert_compare', 'friend_alert_finish', 'friend_alert_claim',
               'friend_alert_result', 'friend_alert_tickets']) loop
     execute format('revoke all on function %s from public, anon, authenticated, service_role', r.sig);
     if r.proname = any (array['friend_saved_overlaps', 'friend_ack_notices', 'friend_set_alert', 'friend_register_push', 'friend_push_registered', 'friend_unregister_push']) then
       execute format('grant execute on function %s to authenticated', r.sig);
       if r.proname = 'friend_unregister_push' then execute format('grant execute on function %s to anon', r.sig); end if;
-    elsif r.proname = any (array['friend_alert_prepare', 'friend_alert_compare', 'friend_alert_finish', 'friend_alert_claim', 'friend_alert_result', 'friend_alert_tickets']) then
+    elsif r.proname = any (array['friend_alert_ran', 'friend_alert_prepare', 'friend_alert_compare', 'friend_alert_finish', 'friend_alert_claim', 'friend_alert_result', 'friend_alert_tickets']) then
       execute format('grant execute on function %s to service_role', r.sig);
     end if;
   end loop;

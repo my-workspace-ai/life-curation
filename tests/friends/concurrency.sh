@@ -451,6 +451,40 @@ sleep 1; t0=$(now_ms); out=$(rsql -U supabase_auth_admin -c "delete from auth.us
 wait $hold
 echo "ok 복원한 DB의 동시 탈퇴 20회 오류 0, 잠금이 길어도 $((t1 - t0))ms"
 rm -r "$tmp"
+# 10-7. 저녁 대상 고르기, 결과 기록, 탈퇴가 엇갈려도 교착과 외래 키 오류가 없고 실행 기록이 남는다.
+#     탈퇴는 회원 행을 먼저 잠그고 2초 뒤 연쇄 삭제한다
+tmp=$(mktemp -d)
+sql >/dev/null <<'X11'
+create or replace function public.friend_now() returns timestamptz language sql stable set search_path = '' as $f$ select (((now() at time zone 'Asia/Seoul')::date + time '19:00:30' + case when extract(isodow from (now() at time zone 'Asia/Seoul')) = 4 then interval '1 hour' else interval '0' end) at time zone 'Asia/Seoul') $f$;
+X11
+for end in commit rollback; do
+  sql >/dev/null <<'X12'
+delete from auth.users;
+delete from public.friend_alert_runs;
+insert into auth.users (id, created_at) select t.uid(n), now() - interval '90 days' from generate_series(120, 121) n;
+insert into public.friend_profiles (user_id, nickname) select t.uid(n), '가' from generate_series(120, 121) n;
+insert into public.friend_pairs (user_a, user_b, requested_at, accepted_at, connected_at) values (t.uid(120), t.uid(121), now(), now(), now() - interval '1 day');
+select t.save(n, '밥집', 37.5, 127, '1 hour') from generate_series(120, 121) n;
+insert into public.friend_alerts (user_id, day) values (t.uid(120), public.friend_today());
+insert into public.friend_push_tokens (token, user_id, device_hash, updated_at) values ('ExponentPushToken[device120xxxxxx]', t.uid(120), 'a', public.friend_now() - interval '1 hour');
+insert into public.friend_alert_sends (id, user_id, day, token) values (t.uid(9120), t.uid(120), public.friend_today(), 'ExponentPushToken[device120xxxxxx]');
+update public.friend_alert_health set prepared_at = null, rejected_at = null;
+X12
+  # 저장을 저녁 시각 전으로 바꾼다
+  sql -c "update public.places set created_at = public.friend_evening_at(public.friend_today()) - interval '1 hour' where user_id in (t.uid(120), t.uid(121))" >/dev/null
+  sql -At -c "begin" -c "set deadlock_timeout = '200ms'" -c "select 1 from auth.users where id = t.uid(120) for update" -c "select pg_sleep(2)" -c "delete from auth.users where id = t.uid(120)" -c "$end" >"$tmp/del" 2>&1 &
+  sleep 0.5
+  sql -At -c "select public.friend_alert_prepare()" >"$tmp/prep" 2>&1 &
+  sleep 0.5
+  sql -At -c "select public.friend_alert_result(jsonb_build_array(jsonb_build_object('id', t.uid(9120), 'status', 'failed', 'reason', 'credentials')))" >"$tmp/res" 2>&1 &
+  wait
+  if grep -q 'ERROR\|deadlock' "$tmp/del" "$tmp/prep" "$tmp/res"; then echo "대상·결과·탈퇴 경합 실패 ($end)"; cat "$tmp/del" "$tmp/prep" "$tmp/res" | grep ERROR; exit 1; fi
+  q "select public.friend_alert_ran(true)" >/dev/null
+  got=$(q "select (select count(*) from public.friend_alert_runs where user_id = t.uid(120)) || ' ' || (select count(*) from public.friend_alert_runs where user_id = t.uid(121)) || ' ' || (select prepared_at is not null from public.friend_alert_health)")
+  [ "$got" = "0 1 true" ] || { echo "탈퇴 중인 회원의 대상 기록이 다름 ($end): $got"; exit 1; }
+done
+rm -r "$tmp"
+echo "ok 저녁 대상·결과·탈퇴 경합 (교착 0, 외래 키 오류 0)"
 # 11. 오류를 삼키는 함수 안에서도 교착·시간 초과·중복 키가 없었다 (서버 로그로 확인)
 if docker logs "$cid" 2>&1 | grep -E 'deadlock detected|friend_compare_saves:|friend_run_batch:|friend_place_changed:|friend_alert_compare:'; then echo "삼킨 오류가 있음"; exit 1; fi
 echo "ok 삼킨 오류 없음"

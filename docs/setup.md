@@ -260,11 +260,36 @@ curl -s -X POST https://txxxapjwlakspgzydgtl.supabase.co/functions/v1/polls -H '
 
 APNs 키나 시크릿을 등록하기 전에도 앱과 서버는 동작한다. 다만 저녁 알림 스위치는 cron이 함수를 한 번 실행한 뒤에 켤 수 있다. 첫 실행은 등록한 기기가 없어도 기록되므로 cron을 등록하고 다음 실행(매일 19:00~20:40, 20분 간격)을 기다리거나 함수를 한 번 직접 호출한다. 마지막 실행에서 48시간이 지나면 스위치가 꺼진 것으로 보이고, 작업이 다시 돌면 다시 등록하지 않아도 켜진다.
 
-APNs 키가 없으면 Expo가 발송을 거절한다. 거절이 기록되면 48시간 동안 스위치를 켤 수 없고, 그 안에 전달한 알림이 있으면 막지 않는다. 키를 고친 뒤 바로 켜려면 SQL Editor에서 `update public.friend_alert_health set rejected_at = null;`을 실행한다.
+실행할 때마다 Expo에 회원 정보 없이 요청해 서버의 인증(액세스 토큰)을 확인한다. 401이나 403이 세 번 이어지면 거절로 기록해 48시간 동안 스위치를 켤 수 없고, 다음 실행에서 Expo가 받아들이면 바로 풀린다. 토큰을 고친 뒤 바로 켜려면 함수를 한 번 직접 호출하거나 SQL Editor에서 `update public.friend_alert_health set rejected_at = null;`을 실행한다.
+
+APNs 키가 없거나 잘못되면 스위치는 켜지지만 알림이 도착하지 않는다. 함수 로그의 `denied`가 자격 증명 오류로 거절된 기기 수다. 회원이 다른 프로젝트의 토큰을 등록해도 늘어나므로 알림을 받지 못한 기기가 있을 때 APNs 키를 확인할 때 참고한다.
 
 자격은 `npx expo config --type introspect`와 `npx expo prebuild -p ios` 결과로 확인했다(2026-12-03). 메인 앱 entitlements에 `aps-environment`(`development`)와 App Group이 함께 들어가고 공유 확장에는 App Group만 있다. 값은 EAS의 App Store 서명에서 `production`으로 바뀌어야 하므로 빌드 8을 받은 뒤 TestFlight 기기에서 5번으로 확인한다.
 
 빌드 8부터 `aps-environment` 자격이 들어가 무료 Apple 계정(Personal Team)으로는 실기기 로컬 빌드에 서명할 수 없다. 유료 팀으로 서명한다. 로컬에서 만든 개발 빌드의 푸시는 APNs 개발 환경을 사용한다.
+
+## 6-5. 친구 연결과 저녁 알림 되돌리기 (사용자가 직접)
+
+**친구 연결, 초대, 차단, 숨기기, 겹친 곳, 알림 등록이 모두 지워지며 복구할 수 없다.** 회원의 저장한 곳은 남는다. 화면에서 감추기만 하려면 `docs/product/friends-overlap.md` 9절 6번처럼 앱 권한만 회수하고, 저녁 알림만 멈추려면 6-4의 6번을 실행한다.
+
+1. 이후 마이그레이션이 친구 테이블이나 함수를 사용하는지 확인한다. 사용하면 그 마이그레이션부터 되돌린다.
+2. 지우기 전에 데이터를 백업한다. 파일에는 친구 관계와 기기 토큰이 있으므로 저장소에 넣지 않는다.
+   ```bash
+   supabase db dump --linked --data-only --schema public -f <저장소 밖의 경로>
+   ```
+3. 저녁 작업을 멈춘다. `select cron.unschedule('friend-alerts');`를 실행하고 `supabase functions delete friend-alerts`로 함수를 지운다. 예약을 등록한 적이 없으면 건너뛴다. 다시 켜지 않을 생각이면 시크릿(`FRIEND_ALERT_SECRET`, `EXPO_ACCESS_TOKEN`)과 vault의 `friend_alert_url`, `friend_alert_secret`도 지운다.
+4. SQL Editor에서 `set lc.rollback = 'friends';`를 첫 줄에 적고 `scripts/rollback/friends_down.sql`의 내용을 이어 붙여 한 번에 실행한다. 확인 값이 없거나 다른 객체가 의존하면 아무것도 지우지 않고 실패한다. 다른 요청이 5초 넘게 테이블을 잠그고 있어도 실패하므로 잠시 뒤 다시 실행한다.
+5. 마이그레이션 기록을 되돌린다.
+   ```bash
+   supabase migration repair --linked --status reverted 20261202220000 20261202230000
+   supabase migration list --linked
+   ```
+   4번이 성공한 뒤에 실행한다. 기록을 되돌린 동안 `supabase db push`를 실행하면 두 마이그레이션이 다시 적용되므로, 다시 적용하지 않으려면 두 파일을 저장소에서 지운다.
+6. 설치된 앱의 친구 화면에는 "서버 업데이트가 끝나면 쓸 수 있어요"가 보이고 저장은 그대로 동작한다.
+
+다시 적용할 때는 `supabase db push --linked`를 실행하고 6-4를 처음부터 진행한다. 분석 증거는 만료되지 않은 캐시(30일)에서만 다시 만들므로 그보다 오래된 저장은 비교하지 않는다.
+
+2026-12-03에 로컬 postgres:16에서 적용, 되돌리기, 재적용을 확인했다. 되돌린 뒤의 함수, 테이블, 권한, 트리거, 정책, 제약은 적용하기 전과 같았다.
 
 ## 7. (선택) `redesign/expo-supabase`에 병합되면 자동 배포
 GitHub 저장소 → Settings → Secrets and variables → Actions 에 추가:

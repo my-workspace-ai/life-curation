@@ -246,15 +246,31 @@ export function classifyFriendError(e: { code?: string | null; message?: string 
   return 'network';
 }
 
-/** 로그인 오류면 세션을 한 번 갱신하고 다시 부른다. 연결하지 못해 갱신하지 못한 것은 로그인 오류로 보지 않는다 */
+/**
+ * 로그인 오류면 세션을 한 번 갱신하고 다시 부른다. 연결하지 못해 갱신하지 못한 것은 로그인 오류로 보지 않는다.
+ * 앞 회원이 누른 동작을 다른 회원으로 실행하지 않게, 처음과 같은 회원일 때만 갱신하고 다시 부른다.
+ * who: null = 로그아웃, undefined = 확인하지 못함
+ */
 export async function withFriendAuth<T extends { ok: true } | { ok: false; error: FriendError }>(
   run: () => Promise<T>,
   refresh: () => Promise<'ok' | 'auth' | 'network'>,
+  who: () => Promise<string | null | undefined>,
 ): Promise<T | { ok: false; error: FriendError }> {
+  const ask = () => who().catch(() => undefined);
+  const me = await ask();
   const first = await run();
-  if (first.ok || first.error !== 'auth') return first;
+  if (first.ok || first.error !== 'auth' || me === null) return first;
+  const changed = async (): Promise<{ ok: false; error: FriendError } | null> => {
+    const now = await ask();
+    if (now === null) return { ok: false, error: 'auth' };
+    // 바뀐 회원에게 로그인을 다시 요구하지 않는다
+    return me === undefined || now !== me ? { ok: false, error: 'network' } : null;
+  };
+  const before = await changed();
+  if (before) return before;
   const refreshed = await refresh().catch(() => 'network' as const);
-  return refreshed === 'ok' ? run() : { ok: false, error: refreshed };
+  if (refreshed !== 'ok') return { ok: false, error: refreshed };
+  return (await changed()) ?? run();
 }
 
 /** 만료·취소·차단을 구분해 알리지 않는다 (상대의 선택이 드러나지 않게) */

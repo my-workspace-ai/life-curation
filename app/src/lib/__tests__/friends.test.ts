@@ -163,6 +163,7 @@ test('로그인 오류면 세션을 한 번만 갱신하고 다시 부른다', a
         refreshes += 1;
         return refreshed;
       },
+      async () => 'a',
     );
     return [r.ok ? 'ok' : r.error, calls, refreshes];
   };
@@ -172,4 +173,37 @@ test('로그인 오류면 세션을 한 번만 갱신하고 다시 부른다', a
   assert.deepEqual(await run('auth', 'auth', 'ok'), ['auth', 2, 1]);
   assert.deepEqual(await run('auth', null, 'auth'), ['auth', 1, 1]);
   assert.deepEqual(await run('auth', null, 'network'), ['network', 1, 1]);
+});
+
+test('처음과 다른 회원이면 다시 부르지 않는다', async () => {
+  const run = async (users: Array<string | null | undefined>) => {
+    let asked = 0;
+    const calls: string[] = [];
+    const r = await withFriendAuth(
+      async () => {
+        calls.push('run');
+        return calls.length === 1 ? { ok: false as const, error: 'auth' as const } : { ok: true as const, value: 1 };
+      },
+      async () => {
+        calls.push('refresh');
+        return 'ok';
+      },
+      async () => users[Math.min(asked++, users.length - 1)],
+    );
+    return [r.ok ? 'ok' : r.error, calls.join(' ')];
+  };
+  // 처음, 갱신하기 전, 갱신한 뒤의 회원
+  assert.deepEqual(await run(['a', 'a', 'a']), ['ok', 'run refresh run']);
+  assert.deepEqual(await run(['a', 'a', 'b']), ['network', 'run refresh']);
+  assert.deepEqual(await run(['a', 'b', 'b']), ['network', 'run']);
+  assert.deepEqual(await run(['a', 'a', null]), ['auth', 'run refresh']);
+  assert.deepEqual(await run(['a', 'a', undefined]), ['network', 'run refresh']);
+  assert.deepEqual(await run([null, 'b', 'b']), ['auth', 'run']);
+  assert.deepEqual(await run([undefined, 'b', 'b']), ['network', 'run']);
+});
+
+test('친구 RPC는 모두 회원을 확인하는 호출을 거친다', () => {
+  const api = readFileSync(new URL('../friendsApi.ts', import.meta.url), 'utf8');
+  assert.match(api, /withFriendAuth<FriendResult<T>>\(\(\) => callOnce\(fn, args, parse\), refreshSession, sessionUser\)/);
+  assert.equal(api.split('callOnce').length - 1, 2);
 });

@@ -14,6 +14,7 @@ function setup(over: Partial<Record<string, (body: any) => Response | Promise<Re
   const queue = [[{ id: "i1", token: "ExponentPushToken[aaaaaaaaaa]", count: 2, pair_id: "p1" }]];
   const routes: Record<string, (body: any) => Response | Promise<Response>> = {
     friend_alert_prepare: () => j(null),
+    friend_alert_ran: () => j(undefined, 204),
     friend_alert_compare: () => j(true),
     friend_alert_finish: () => j(undefined, 204),
     friend_alert_claim: () => j(queue.shift() ?? []),
@@ -253,14 +254,63 @@ test("깨진 응답의 내용을 로그에 남기지 않는다", async () => {
   assert.equal(s.logs.join().includes("Token"), false);
 });
 
-test("자격 증명 오류만 이유를 함께 기록한다", async () => {
-  const denied = setup({ friend_alert_claim: once(items(1)), send: () => new Response("", { status: 401 }) });
-  await denied.run();
-  assert.equal(denied.results()[0].reason, "credentials");
-  const ticket = setup({ friend_alert_claim: once(items(2)), send: () => new Response(JSON.stringify({ data: [
-    { status: "error", details: { error: "InvalidCredentials" } },
-    { status: "error", details: { error: "MessageTooBig" } },
-  ] })) });
-  await ticket.run();
-  assert.deepEqual(ticket.results().map((r: any) => r.reason ?? null), ["credentials", null]);
+const ranWith = (s: ReturnType<typeof setup>) => s.calls.filter((c) => c.url.endsWith("friend_alert_ran")).map((c) => c.body.p_accepted);
+
+test("다른 프로젝트 토큰의 자격 증명 오류와 도착은 준비 상태에 영향을 주지 않는다", async () => {
+  const one = [{ id: "i1", token: "ExponentPushToken[attackerattacker]", count: 1, pair_id: null }];
+  for (const ticket of [{ status: "error", details: { error: "InvalidCredentials" } }, { status: "ok", id: "t" }]) {
+    const s = setup({ friend_alert_claim: once(one), send: () => new Response(JSON.stringify({ data: [ticket] })) });
+    await s.run();
+    assert.deepEqual(ranWith(s), [true]);
+    assert.equal(s.results().every((r: any) => !("reason" in r)), true);
+  }
+  // 이 토큰만 있는 요청이 403으로 거절되거나 영수증이 자격 증명 오류여도 같다
+  const refused = setup({ friend_alert_claim: once(one), send: () => new Response("{}", { status: 403 }) });
+  await refused.run();
+  assert.deepEqual(ranWith(refused), [true]);
+  assert.deepEqual(refused.results(), [{ id: "i1", status: "failed" }]);
+  const receipt = setup({
+    friend_alert_claim: () => new Response("[]"),
+    friend_alert_tickets: () => new Response(JSON.stringify([{ id: "i1", ticket: "tk" }])),
+    receipts: () => new Response(JSON.stringify({ data: { tk: { status: "error", details: { error: "InvalidCredentials" } } } })),
+  });
+  await receipt.run();
+  assert.deepEqual(ranWith(receipt), [true]);
+  assert.deepEqual(receipt.results(), [{ id: "i1", status: "failed" }]);
+  assert.match(receipt.logs.join(), /denied=1/);
+});
+
+test("인증 확인 요청에는 회원의 티켓과 토큰이 없고 모두 거절될 때만 거절로 기록한다", async () => {
+  const deny = (codes: number[]) => {
+    let n = 0;
+    return () => new Response('{"data":{}}', { status: codes[Math.min(n++, codes.length - 1)] });
+  };
+  for (const [codes, want] of [[[401], false], [[403], false], [[403, 200], true], [[401, 401, 200], true], [[500], null], [[429], null], [[401, 503], null]] as Array<[number[], boolean | null]>) {
+    const s = setup({ receipts: deny(codes) });
+    await s.run();
+    assert.deepEqual(ranWith(s), [want], codes.join());
+    const checks = s.calls.filter((c) => c.url === EXPO_RECEIPTS_ENDPOINT);
+    assert.ok(checks.length <= 3 && checks.every((c) => JSON.stringify(c.body) === '{"ids":["00000000-0000-0000-0000-000000000000"]}'));
+    // 기록한 뒤에 발송한다
+    const order = s.calls.map((c) => c.url);
+    assert.ok(order.findIndex((u) => u.endsWith("friend_alert_ran")) < order.indexOf(EXPO_SEND_ENDPOINT));
+  }
+  const down = setup({ receipts: () => { throw new Error("net"); } });
+  await down.run();
+  assert.deepEqual(ranWith(down), [null]);
+  assert.equal(down.results()[0].status, "sent");
+});
+
+test("비교할 회원을 고르지 못하면 실행 기록을 남기지 않고 일부만 실패하면 남긴다", async () => {
+  const none = setup({ friend_alert_prepare: () => new Response("", { status: 500 }) });
+  await none.run();
+  assert.deepEqual(ranWith(none), []);
+  let n = 0;
+  const some = setup({ friend_alert_prepare: () => (n++ === 0 ? new Response("", { status: 500 }) : new Response("null")) });
+  await some.run();
+  assert.deepEqual(ranWith(some), [true]);
+  // 기록하지 못해도 발송한다
+  const lost = setup({ friend_alert_ran: () => new Response("", { status: 500 }) });
+  assert.deepEqual(await (await lost.run()).json(), { ok: false });
+  assert.equal(lost.results()[0].status, "sent");
 });

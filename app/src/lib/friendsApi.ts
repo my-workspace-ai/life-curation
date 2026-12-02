@@ -27,8 +27,14 @@ function refreshSession(): Promise<'ok' | 'auth' | 'network'> {
   return refreshing;
 }
 
+async function sessionUser(): Promise<string | null | undefined> {
+  if (!supabase) return undefined;
+  const { data, error } = await withTimeout(supabase.auth.getSession(), CALL_TIMEOUT_MS, () => undefined);
+  return data.session?.user.id ?? (error ? undefined : null);
+}
+
 const call = <T>(fn: string, args: Record<string, unknown>, parse: (raw: unknown) => T | null): Promise<FriendResult<T>> =>
-  withFriendAuth<FriendResult<T>>(() => callOnce(fn, args, parse), refreshSession);
+  withFriendAuth<FriendResult<T>>(() => callOnce(fn, args, parse), refreshSession, sessionUser);
 
 async function callOnce<T>(fn: string, args: Record<string, unknown>, parse: (raw: unknown) => T | null): Promise<FriendResult<T>> {
   if (!supabase) return { ok: false, error: 'network' };

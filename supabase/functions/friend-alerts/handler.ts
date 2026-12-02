@@ -22,6 +22,11 @@ export const PREPARE_WORKERS = 4;
 export const RUN_BUDGET_MS = 100_000;
 const RESULT_TRIES = 3;
 const RESULT_WAIT_MS = 500;
+/** 인증 거절을 다시 확인하는 횟수와 간격. 잠깐의 거절로 저녁 알림을 하루 동안 켜지 못하게 하지 않는다 */
+const AUTH_TRIES = 3;
+const AUTH_WAIT_MS = 2_000;
+/** 인증만 확인하는 요청의 티켓 (없는 티켓) */
+const NO_TICKET = "00000000-0000-0000-0000-000000000000";
 const RPC_TIMEOUT_MS = 10_000;
 const EXPO_TIMEOUT_MS = 15_000;
 /** 비교에 사용하는 시간. 발송 시간을 남긴다 */
@@ -53,8 +58,6 @@ interface Result {
   id: string;
   status: Status;
   ticket?: string;
-  /** APNs 키나 Expo 액세스 토큰 문제로 거절됐다 */
-  reason?: "credentials";
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -101,8 +104,7 @@ function errorCode(v: unknown): unknown {
 }
 
 function errorResult(id: string, v: unknown): Result {
-  const status = errorStatus(v);
-  return status === "failed" && errorCode(v) === "InvalidCredentials" ? { id, status, reason: "credentials" } : { id, status };
+  return { id, status: errorStatus(v) };
 }
 
 function errorStatus(v: unknown): Status {
@@ -175,6 +177,8 @@ export async function handleFriendAlerts(req: Request, deps: FriendAlertDeps): P
   const left = () => RUN_BUDGET_MS - (nowMs() - begun);
   const count: Record<Status, number> = { sent: 0, retry: 0, failed: 0, done: 0, gone: 0 };
   let unsaved: Result[] = [];
+  /** 자격 증명 오류로 거절된 기기 수. 회원이 만들 수 있는 값이라 로그에만 남긴다 */
+  let denied = 0;
   /** 결과를 기록한다. 같은 결과를 두 번 기록해도 DB가 한 번만 반영하므로 응답을 잃어도 다시 부른다 */
   const report = async (results: Result[]) => {
     if (results.length === 0) return;
@@ -191,11 +195,31 @@ export async function handleFriendAlerts(req: Request, deps: FriendAlertDeps): P
     unsaved = [...unsaved, ...results];
   };
 
+  /**
+   * Expo가 이 서버의 인증을 받아들이는지. 회원의 토큰과 티켓을 보내지 않으므로 회원이 결과를 바꿀 수 없다.
+   * 모든 시도가 401·403일 때만 false, 확인하지 못하면 null
+   */
+  const authAccepted = async (): Promise<boolean | null> => {
+    for (let i = 1; ; i++) {
+      try {
+        const res = await expo(EXPO_RECEIPTS_ENDPOINT, { ids: [NO_TICKET] });
+        if (res.ok) return true;
+        if (res.status !== 401 && res.status !== 403) return null;
+        log(`[friend-alerts] auth status=${res.status}`);
+      } catch {
+        return null;
+      }
+      if (i === AUTH_TRIES) return false;
+      if (left() < EXPO_TIMEOUT_MS + 3 * RPC_TIMEOUT_MS) return null;
+      await sleep(AUTH_WAIT_MS);
+    }
+  };
+
   let requests = 0;
   let accepted = false;
   /** 한 묶음을 보내고 바로 결과를 기록한다. 요청 자체가 거절되면(다른 프로젝트의 토큰이 섞임 등) 나눠 보내 나머지를 살린다 */
   const send = async (items: Claimed[]): Promise<void> => {
-    const all = (status: Status, reason?: "credentials") => report(items.map((c) => ({ id: c.id, status, ...(reason ? { reason } : {}) })));
+    const all = (status: Status) => report(items.map((c) => ({ id: c.id, status })));
     // 남은 시간이나 요청 수가 없으면 다음 실행에 맡긴다
     if (requests >= MAX_SEND_REQUESTS || left() < EXPO_TIMEOUT_MS + RPC_TIMEOUT_MS) return all("retry");
     requests += 1;
@@ -209,7 +233,7 @@ export async function handleFriendAlerts(req: Request, deps: FriendAlertDeps): P
     if (!res.ok) {
       log(`[friend-alerts] send status=${res.status} size=${items.length}`);
       // 인증 거절은 나눠도 같다
-      if (res.status === 401 || res.status === 403) return all("failed", "credentials");
+      if (res.status === 401 || res.status === 403) return all("failed");
       let body: unknown = null;
       try {
         body = await res.json();
@@ -236,6 +260,7 @@ export async function handleFriendAlerts(req: Request, deps: FriendAlertDeps): P
     }
     if (!Array.isArray(data) || data.length !== items.length) return all("failed");
     accepted = true;
+    denied += (data as unknown[]).filter((t) => errorCode(t) === "InvalidCredentials").length;
     return report(items.map((c, i) => ticketResult(c.id, (data as unknown[])[i])));
   };
 
@@ -263,6 +288,7 @@ export async function handleFriendAlerts(req: Request, deps: FriendAlertDeps): P
     for (const [ticket, id] of byTicket) {
       const r = data[ticket];
       if (!isObject(r)) continue;
+      if (errorCode(r) === "InvalidCredentials") denied += 1;
       // 영수증의 MessageRateExceeded는 다시 보내지 않는다 (이미 보낸 것으로 세었다)
       const e = errorResult(id, r);
       results.push(r.status === "ok" ? { id, status: "done" } : e.status === "retry" ? { id, status: "failed" } : e);
@@ -271,12 +297,14 @@ export async function handleFriendAlerts(req: Request, deps: FriendAlertDeps): P
   });
 
   const started = nowMs();
+  let ran = false;
   await step("prepare", async () => {
     let slow = 0;
     const worker = async () => {
       while (prepared < MAX_PREPARE && nowMs() - started < PREPARE_BUDGET_MS) {
         // 시작 기록과 비교는 다른 트랜잭션이다. 비교가 멈춰도 이 회원은 다시 첫 번째가 되지 않는다
         const user = await rpc("friend_alert_prepare", {});
+        ran = true;
         if (typeof user !== "string") return;
         prepared += 1;
         try {
@@ -293,6 +321,13 @@ export async function handleFriendAlerts(req: Request, deps: FriendAlertDeps): P
     if (failed) throw failed.reason;
     if (slow > 0) throw new Error(`compare failed=${slow}`);
   });
+
+  // 비교할 회원을 한 번도 고르지 못했으면(마이그레이션 전, 권한 오류) 실행한 것으로 기록하지 않는다
+  if (ran) {
+    await step("ran", async () => {
+      await rpc("friend_alert_ran", { p_accepted: await authAccepted() });
+    });
+  }
 
   await step("send", async () => {
     for (let i = 0; i < MAX_BATCHES && left() > EXPO_TIMEOUT_MS + 2 * RPC_TIMEOUT_MS && requests < MAX_SEND_REQUESTS; i++) {
@@ -312,6 +347,6 @@ export async function handleFriendAlerts(req: Request, deps: FriendAlertDeps): P
     });
   }
 
-  log(`[friend-alerts] prepared=${prepared} sent=${count.sent} retry=${count.retry} failed=${count.failed} gone=${count.gone} receipts_ok=${count.done}${failedStep ? ` failed_step=${failedStep}` : ""}`);
+  log(`[friend-alerts] prepared=${prepared} sent=${count.sent} retry=${count.retry} failed=${count.failed} gone=${count.gone} denied=${denied} receipts_ok=${count.done}${failedStep ? ` failed_step=${failedStep}` : ""}`);
   return new Response(JSON.stringify({ ok: failedStep === null }), { status: 200, headers: { "Content-Type": "application/json" } });
 }
