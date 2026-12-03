@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 import {
-  checkNickname, classifyFriendError, describeFriendError, formatInviteCode, inviteMessage, mutualLabel, nextRevealLabel, parseCandidates, parseConfirm, withFriendAuth,
+  checkNickname, classifyFriendError, describeFriendError, formatInviteCode, INVITE_PAGE, inviteLink, inviteMessage, mutualLabel, nextRevealLabel, parseCandidates, parseConfirm, withFriendAuth,
   parseFriendState, parseInvite, parseInviteCode, parseOverlaps, planMessage, planPlaceIds, refreshOrClear, withTimeout,
 } from '../friends.ts';
 
@@ -26,9 +26,54 @@ test('초대 코드: 길이가 다르거나 쓰지 않는 글자면 null', () =>
 test('초대 코드 표시와 공유 문구', () => {
   assert.equal(formatInviteCode(CODE), '0A1B-2C3D-4E5F-6G7H');
   const m = inviteMessage(CODE);
-  assert.match(m, /lifecuration:\/\/friends\/join\?code=0A1B2C3D4E5F6G7H/);
-  assert.match(m, /설치/);
-  assert.match(m, /48시간/);
+  assert.ok(m.startsWith('시들기 전에, 같이 가요'));
+  assert.ok(!m.includes('lifecuration://'));
+  assert.ok(m.includes(`${INVITE_PAGE}#0A1B-2C3D-4E5F-6G7H`));
+  assert.match(m, /설정 > 둘 다 찜한 곳 > 초대 코드 입력/);
+  assert.match(m, /48시간 안에 한 사람만/);
+});
+
+test('초대 글: 통째로, 링크만, 링크를 뺀 글만, 예전 글 모두 같은 코드를 읽는다', () => {
+  const m = inviteMessage(CODE);
+  assert.equal(parseInviteCode(m), CODE);
+  assert.equal(parseInviteCode(inviteLink(CODE)), CODE);
+  assert.equal(parseInviteCode(`${INVITE_PAGE}#${CODE}`), CODE);
+  assert.equal(parseInviteCode(`${INVITE_PAGE}#${CODE.toLowerCase()}\n보내요`), CODE);
+  assert.equal(parseInviteCode(m.replace(inviteLink(CODE), '')), CODE);
+  // 링크가 잘렸어도 글의 코드로 읽는다
+  assert.equal(parseInviteCode(m.replace(inviteLink(CODE), `${INVITE_PAGE}#0A1B`)), CODE);
+  assert.equal(parseInviteCode(INVITE_PAGE), null);
+  assert.equal(parseInviteCode(`${INVITE_PAGE}#0A1B`), null);
+  const old = ['Life Curation에서 둘 다 찜한 곳을 찾아봐요.', '', '1. Life Curation을 설치하고 로그인해요.', '2. 설정 > 둘 다 찜한 곳 > 초대 코드 입력에 이 글을 붙여 넣어요.', '초대 코드: 0A1B-2C3D-4E5F-6G7H', '', `앱이 있으면 바로 열기: lifecuration://friends/join?code=${CODE}`, '48시간 안에 한 사람만 쓸 수 있어요.'].join('\n');
+  assert.equal(parseInviteCode(old), CODE);
+});
+
+// ---- 초대 페이지 (web/poll/public) ----
+const webUrl = (f: string) => new URL(`../../../../web/poll/public/${f}`, import.meta.url);
+const web = (f: string) => readFileSync(webUrl(f), 'utf8');
+
+test('초대 페이지: 앱과 같은 글을 복사하고 링크의 코드만 읽는다', async () => {
+  const page = await import(webUrl('invite-code.js').href) as { codeFromHash(h: string): string | null; inviteText(c: string): string };
+  assert.equal(page.inviteText(CODE), inviteMessage(CODE));
+  assert.equal(page.codeFromHash(new URL(inviteLink(CODE)).hash), CODE);
+  assert.equal(page.codeFromHash(`#${CODE.toLowerCase()}`), CODE);
+  assert.equal(page.codeFromHash('#OAIB-2C3D-4E5F-6G7H'), CODE);
+  for (const h of ['', '#', '#0A1B', `#${CODE}X`, `${CODE}`, '#0A1B-2C3D-4E5F-6G7U', '#<img src=x onerror=1>', `#${CODE}&x=1`, '#0A1B%2D2C3D', `#${CODE}\n`]) assert.equal(page.codeFromHash(h), null, h);
+});
+
+test('초대 페이지: 코드를 보내거나 저장하지 않고 미리보기는 절대 주소다', () => {
+  const html = web('f.html');
+  const js = web('invite.js') + web('invite-code.js');
+  assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|fetch\(|XMLHttpRequest|sendBeacon|WebSocket|localStorage|sessionStorage|cookie/.test(js));
+  assert.ok(!/<script(?![^>]*src="\/)|<style|\sstyle=|\son\w+=/.test(html));
+  assert.match(html, /noindex/);
+  assert.match(html, /name="referrer" content="no-referrer"/);
+  for (const [, u] of html.matchAll(/(?:src|<link[^>]*href)="([^"]+)"/g)) assert.match(u, /^(\/|data:,)/);
+  assert.ok(html.includes(`property="og:url" content="${INVITE_PAGE}"`));
+  const image = `property="og:image" content="${new URL('/og.png', INVITE_PAGE).href}"`;
+  for (const f of ['f.html', 'index.html']) assert.ok(web(f).includes(image), f);
+  const png = readFileSync(webUrl('og.png'));
+  assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [1200, 630]);
 });
 
 test('이름: 1~12자 한글·영문·숫자·가운데 공백', () => {

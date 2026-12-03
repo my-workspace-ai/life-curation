@@ -39,7 +39,7 @@ const counters = new Map();
 const store = {
   async consumeQuota(rs) { const i = rs.findIndex((r) => (counters.get(r.key) ?? 0) >= r.limit); if (i >= 0) return i + 1; rs.forEach((r) => counters.set(r.key, (counters.get(r.key) ?? 0) + 1)); return 0; },
 };
-const TYPES = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html; charset=utf-8' };
+const TYPES = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html; charset=utf-8', '.png': 'image/png' };
 const csp = (await readFile(new URL('../../web/poll/public/_headers', import.meta.url), 'utf8')).match(/Content-Security-Policy: (.+)/)[1].replace(/connect-src \S+;/, "connect-src 'self';");
 
 createServer(async (req, res) => {
@@ -64,7 +64,7 @@ createServer(async (req, res) => {
     }
     if (path === '/dev-token') return await send(json({ access_token: USER, user }));
     if (path === '/config.js') return await send(new Response("window.POLL_API = '/functions/v1/polls';", { headers: { 'content-type': 'text/javascript' } }));
-    const file = extname(path) && /^\/[a-z]+\.(js|css)$/.test(path) ? path : path === '/privacy' ? '/privacy.html' : '/index.html';
+    const file = extname(path) && /^\/[a-z-]+\.(js|css|png)$/.test(path) ? path : path === '/privacy' || path === '/f' ? `${path}.html` : '/index.html';
     const data = await readFile(join(new URL('../../web/poll/public', import.meta.url).pathname, file));
     return await send(new Response(data, { headers: { 'content-type': TYPES[extname(file)], 'content-security-policy': csp, 'referrer-policy': 'no-referrer' } }));
   } catch (e) {

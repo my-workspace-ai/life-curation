@@ -57,3 +57,13 @@ ul { margin: 0 0 .75rem; padding-left: 1.25rem; }
 main a { color: var(--accentText); }
 footer a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 .25rem; }
 @media (max-width: 22rem) { .links { padding-left: .5rem; } main { padding-left: 1rem; padding-right: 1rem; } }
+/* 친구 초대 페이지 (f.html) */
+.invite [hidden] { display: none; }
+.invite svg { display: block; margin: .5rem 0 1.25rem; }
+.invite .left { fill: var(--accent); }
+.invite .right { fill: var(--accentText); fill-opacity: .6; }
+.invite .code { margin-bottom: 1rem; padding: .875rem .5rem; border-radius: .75rem; background: var(--surfaceMuted); font-size: 1.125rem; font-weight: 700; letter-spacing: .04em; text-align: center; font-variant-numeric: tabular-nums; user-select: all; -webkit-user-select: all; }
+.invite #valid .small { margin-bottom: .375rem; }
+.invite a.primary { display: flex; align-items: center; justify-content: center; min-height: 48px; border-radius: .75rem; color: var(--textOnAccent); font-weight: 600; text-decoration: none; }
+.invite .secondary { width: 100%; margin: .5rem 0; background: var(--surfaceMuted); color: var(--textPrimary); }
+.invite textarea { width: 100%; margin-bottom: .5rem; padding: .75rem; border: 1px solid var(--border); border-radius: .75rem; background: var(--surface); color: var(--textPrimary); font: inherit; }

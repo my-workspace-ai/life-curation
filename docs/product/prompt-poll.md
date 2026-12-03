@@ -10,7 +10,7 @@ API 문서: `docs/api-contract.md` "문장 추천과 투표 — `polls` 함수".
 1. 홈 "어디로 갈지 같이 정하기": 서버가 투표까지 보낼 준비가 됐을 때(`status`)만 보인다. 문장을 쓰거나 iPhone 키보드 받아쓰기로 말한다. 앱은 마이크 권한을 요청하지 않는다.
 2. 추천 받기 `/poll/new`: 홈에서 넘긴 문장만 자동으로 실행하고 외부 링크로 열면 빈 입력칸을 보여 준다. 서버가 지역·날짜·종류·키워드를 찾아 칩으로 보여 준다. 지역을 찾았으면 바로 후보까지 고른다. 사용자가 조건을 고치면 후보를 지우고 다시 추천받게 한다. 서버가 문장을 이해하지 못했거나 한도를 다 썼으면 사용자가 칩으로 직접 고른다.
 3. 후보 3~5곳: 저장한 곳은 배지와 이유 한 줄("3주 전에 저장하고 아직 안 간 곳")을 보여 준다. 어느 지역으로 해석했는지와 추천에 반영하지 않은 말("조용한, 4명")도 알려 준다. 후보를 표시하면 키보드를 닫고 후보 위치로 스크롤한다. 빼기, 바꾸기, 더 넣기를 할 수 있고 2곳부터 보낼 수 있다.
-4. "투표로 보내기": 링크를 만들고 iOS 공유 창을 연다. 사용자가 카카오톡을 고른다.
+4. "투표로 보내기": 링크를 만들고 iOS 공유 창을 연다. 사용자가 카카오톡을 고른다. 공유 글에는 컨셉 문구, 제목, 투표 안내, 링크만 있고 후보 이름은 없다.
 5. 친구는 웹에서 여러 곳을 골라 투표한다. 투표하기 전에는 득표를 숨겨 다른 사람의 선택에 영향을 받지 않게 한다.
 6. 만든 사람은 `/poll`(목록)과 `/poll/[id]`(결과)에서 득표를 보고 장소를 정하거나 정하지 않은 채 마감한다. 정한 곳은 지도로 열거나 한 칸짜리 코스로 저장한다. 투표 알림(원격 푸시)은 1차에 없다.
 
@@ -94,7 +94,7 @@ API 문서: `docs/api-contract.md` "문장 추천과 투표 — `polls` 함수".
 
 출처(2026-12-02 확인): [Supabase Functions 한도](https://supabase.com/docs/guides/functions/limits), [Workers Static Assets](https://developers.cloudflare.com/workers/static-assets/), [Cloudflare Pages](https://developers.cloudflare.com/pages/), [Pages Functions 요금](https://developers.cloudflare.com/pages/functions/pricing/), [GitHub Pages 한도](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits), [Vercel 공정 사용](https://vercel.com/docs/limits/fair-use-guidelines), [Claude 요금](https://platform.claude.com/docs/en/about-claude/pricing).
 
-카카오톡이 미리보기를 만들 때 JavaScript를 실행하는지는 공식 문서에서 확인하지 못했으므로 실행 여부와 무관하게 표시되도록 공통 미리보기를 정적 `og` 태그로 넣는다. `og:image`는 도메인을 정한 뒤 넣는다.
+카카오톡이 미리보기를 만들 때 JavaScript를 실행하는지는 공식 문서에서 확인하지 못했으므로 실행 여부와 무관하게 표시되도록 공통 미리보기를 정적 `og` 태그로 넣는다. `og:image`는 초대 페이지와 같은 `/og.png`의 절대 주소이며 투표 내용을 포함하지 않는다. 같은 Worker의 `/f`는 친구 초대 페이지다(`docs/product/friends-overlap.md` 6절). `not_found_handling`이 `single-page-application`이어도 파일이 있는 `/f`와 `/privacy`는 그 HTML을 돌려주고 `/p/토큰`은 `index.html`을 돌려준다.
 
 ## 8. 운영 반영 순서
 

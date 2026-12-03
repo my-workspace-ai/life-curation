@@ -570,7 +570,7 @@ export function pollStatus(p: Pick<OwnerPoll, 'closed' | 'decided' | 'hidden' | 
 }
 
 export function shareMessage(p: Pick<OwnerPoll, 'title' | 'shareUrl'>): string | null {
-  return p.shareUrl ? `${p.title}\n가고 싶은 곳을 골라 주세요. 앱이나 로그인 없이 투표할 수 있어요.\n${p.shareUrl}` : null;
+  return p.shareUrl ? `시들기 전에, 같이 가요 🌷\n\n${p.title}\n가고 싶은 곳을 모두 골라 주세요. 앱이나 로그인 없이 투표할 수 있어요.\n\n${p.shareUrl}` : null;
 }
 
 const CAFE = /카페|커피|디저트|베이커리|제과|찻집/;

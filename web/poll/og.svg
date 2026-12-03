@@ -1,0 +1,16 @@
+<!-- 미리보기 그림 원본. 글자가 없어 글꼴을 쓰지 않는다. 색은 app/src/theme/tokens.ts 라이트. 1200x630 PNG 로 그려 public/og.png 에 둔다 -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+<rect width="1200" height="630" fill="#FF6B57"/>
+<defs>
+<path id="b" d="M28 0H272A28 28 0 0 1 300 28V428Q300 440 290 433L150 334L10 433Q0 440 0 428V28A28 28 0 0 1 28 0Z"/>
+<clipPath id="l"><use href="#b" x="365" y="95"/></clipPath>
+</defs>
+<use href="#b" x="365" y="95" fill="#FFFFFF"/>
+<use href="#b" x="535" y="95" fill="#FFE7E3"/>
+<g clip-path="url(#l)"><use href="#b" x="535" y="95" fill="#C2412E"/></g>
+<g transform="translate(600 265)">
+<path d="M0 30V130" stroke="#FFE7E3" stroke-width="8" stroke-linecap="round"/>
+<path d="M0 118C-34 112-42 84-42 62C-16 66 0 88 0 118ZM0 118C34 112 42 84 42 62C16 66 0 88 0 118Z" fill="#FFE7E3"/>
+<path d="M-40-50Q-20-42-14-26Q-8-52 0-64Q8-52 14-26Q20-42 40-50C46-4 32 34 0 34C-32 34-46-4-40-50Z" fill="#FFFFFF"/>
+</g>
+</svg>

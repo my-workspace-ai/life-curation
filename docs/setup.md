@@ -226,6 +226,12 @@ curl -s -X POST https://txxxapjwlakspgzydgtl.supabase.co/functions/v1/polls -H '
 
    4. 하나라도 정상이 아니면 `polls/handler.ts`의 `publicIp`가 읽는 헤더를 고치고 함수를 다시 배포한 뒤 1번부터 다시 확인한다. 확인용 투표는 앱에서 지운다.
 
+7. 친구 초대 페이지(`/f`)와 미리보기 그림도 같은 명령으로 올라간다. `web/poll`을 먼저 배포하고 아래 명령이 `친구의 초대`와 `image/png`를 출력하는지 확인한 뒤 앱을 빌드한다. 순서가 바뀌면 초대 링크가 투표 페이지의 "투표를 찾을 수 없어요"로 열린다.
+
+```bash
+curl -s https://life-curation-poll.lifecuration.workers.dev/f | grep -o '친구의 초대' | head -1; curl -sI https://life-curation-poll.lifecuration.workers.dev/og.png | grep -i content-type
+```
+
 ## 6-4. 저녁 겹침 알림 (빌드 8, 사용자가 직접)
 아래를 마치기 전에는 알림을 보내지 않는다. 저장할 때의 안내와 친구 목록은 마이그레이션(`20261202220000`, `20261202230000`, `20261203000000`)과 빌드 8만으로 동작한다. 시크릿 값은 대화나 저장소에 적지 않는다.
 

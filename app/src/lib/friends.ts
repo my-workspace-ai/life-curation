@@ -192,12 +192,12 @@ const CODE_CHARS = '0-9A-HJKMNP-TV-Z';
 const CODE_RE = new RegExp(`^[${CODE_CHARS}]{16}$`);
 
 /**
- * 붙여 넣은 글·딥링크·손으로 적은 값 → 초대 코드 16자. 없으면 null.
+ * 붙여 넣은 글·초대 페이지 링크·딥링크·손으로 적은 값 → 초대 코드 16자. 없으면 null.
  * 손으로 적을 때 헷갈리는 글자만 바꿔 읽는다 (O → 0, I·L → 1).
  */
 export function parseInviteCode(input: string): string | null {
   if (typeof input !== 'string') return null;
-  const fromLink = /friends\/join\?(?:[^\s]*&)?code=([0-9A-Za-z-]+)/.exec(input)?.[1];
+  const fromLink = /(?:friends\/join\?(?:[^\s]*&)?code=|\/f\/?#)([0-9A-Za-z-]+)/.exec(input)?.[1];
   const grouped = /(?:^|[^0-9A-Za-z-])((?:[0-9A-Za-z]{4}-){3}[0-9A-Za-z]{4})(?![0-9A-Za-z-])/.exec(input)?.[1];
   for (const raw of [fromLink, grouped, input]) {
     if (!raw) continue;
@@ -211,16 +211,28 @@ export function formatInviteCode(code: string): string {
   return (code.match(/.{1,4}/g) ?? []).join('-');
 }
 
-/** 카카오톡 등으로 보내는 초대 글. 앱이 없어도 코드가 글에 남아 설치 뒤에 입력할 수 있다 */
+/** 초대 페이지 (web/poll/public/f.html). 코드는 # 뒤에만 붙여 서버로 보내지 않는다 */
+export const INVITE_PAGE = 'https://life-curation-poll.lifecuration.workers.dev/f';
+
+export function inviteLink(code: string): string {
+  return `${INVITE_PAGE}#${formatInviteCode(code)}`;
+}
+
+/**
+ * 카카오톡 등으로 보내는 초대 글. 링크가 열리지 않아도 글에 남은 코드를 앱에 붙여 넣을 수 있다.
+ * web/poll/public/invite-code.js 의 inviteText 와 같은 글이다.
+ */
 export function inviteMessage(code: string): string {
   return [
-    'Life Curation에서 둘 다 찜한 곳을 찾아봐요.',
+    '시들기 전에, 같이 가요 🌷',
     '',
-    '1. Life Curation을 설치하고 로그인해요.',
-    '2. 설정 > 둘 다 찜한 곳 > 초대 코드 입력에 이 글을 붙여 넣어요.',
+    '우리가 똑같이 찜해 둔 곳이 있을지도 몰라요.',
+    '서로의 찜에서 겹치는 곳만 보여요.',
+    '',
+    inviteLink(code),
+    '',
+    '링크로 열리지 않으면 Life Curation 앱의 설정 > 둘 다 찜한 곳 > 초대 코드 입력에 이 글을 붙여 넣어 주세요.',
     `초대 코드: ${formatInviteCode(code)}`,
-    '',
-    `앱이 있으면 바로 열기: lifecuration://friends/join?code=${code}`,
     '48시간 안에 한 사람만 쓸 수 있어요.',
   ].join('\n');
 }

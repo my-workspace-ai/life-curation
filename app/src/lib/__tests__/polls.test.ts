@@ -171,7 +171,7 @@ test('결과와 공유 문구', () => {
   assert.match(pollStatus({ ...base, hidden: true }), /신고/);
   assert.equal(shareMessage({ title: 't', shareUrl: null }), null);
   const msg = shareMessage({ title: '성수 어디로 갈까요?', shareUrl: 'https://p.example/p/abc' }) ?? '';
-  assert.ok(msg.endsWith('https://p.example/p/abc'));
+  assert.equal(msg, '시들기 전에, 같이 가요 🌷\n\n성수 어디로 갈까요?\n가고 싶은 곳을 모두 골라 주세요. 앱이나 로그인 없이 투표할 수 있어요.\n\nhttps://p.example/p/abc');
 });
 
 test('정해진 곳을 코스 한 칸으로', () => {
