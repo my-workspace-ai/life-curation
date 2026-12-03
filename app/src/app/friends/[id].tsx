@@ -1,18 +1,22 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { router, useLocalSearchParams } from 'expo-router';
-import { ActivityIndicator, Alert, Linking, Share, Switch } from 'react-native';
+import { AccessibilityInfo, ActivityIndicator, Alert, AppState, Linking, Share, Switch } from 'react-native';
 
 import { Button } from '@/components/Button';
 import { FriendErrorMessage, FriendScreen, FriendSection, LinkRow, Muted, Name, TextLink } from '@/components/friends/FriendUi';
-import { describeFriendError, mutualLabel, nextRevealLabel, planMessage, planPlaceIds, refreshOrClear, type FriendError, type FriendOverlaps, type OverlapPlace } from '@/lib/friends';
+import { describeFriendError, mutualLabel, nextRevealLabel, overlapGain, PENDING_AGAIN_MS, PENDING_MAX, planMessage, planPlaceIds, refreshOrClear, takeJustConnected, type FriendError, type FriendOverlaps, type OverlapPlace } from '@/lib/friends';
 import { friendsApi, type FriendResult } from '@/lib/friendsApi';
 import { alertFailure, haptic } from '@/lib/haptics';
-import { pollsReady, putHandoffPlaces } from '@/lib/polls';
+import { authDeps } from '@/lib/auth';
+import { describeVisitError, setPlaceVisit } from '@/lib/placeVisit';
+import { pollOfPlace, pollsClient, pollsReady, pollStatus, putHandoffPlaces, putHandoffPrompt, withPollsAuth, type OwnerPoll } from '@/lib/polls';
+import { supabase } from '@/lib/supabase';
 import { useForegroundFocus } from '@/lib/useForegroundFocus';
 import { useTheme } from '@/theme/useTheme';
 
 /**
  * 둘 다 찜한 곳 (/friends/[id]). 화면의 장소는 모두 내가 저장한 행이다.
+ * 겹친 곳마다 약속의 다음 단계를 잇는다: 같이 가자고 하기 → 내가 보낸 투표 보기 → 가 봤어요.
  * 확인하지 못하면 앞서 본 목록을 남기지 않는다 (해제·숨기기가 바로 반영되게).
  */
 export default function OverlapScreen() {
@@ -32,9 +36,15 @@ function Overlaps({ pairId }: { pairId: string }) {
   const running = useRef(false);
   const visible = useRef(true);
   const [planning, setPlanning] = useState<string | null>(null);
+  /** 방금 연결하고 들어왔는지. 화면을 다시 열면 보여 주지 않는다 */
+  const [fresh] = useState(() => takeJustConnected(pairId));
+  /** 내가 보낸 투표. 읽지 못하면 비워 두고 앞서와 같이 새로 만들게 한다 */
+  const [polls, setPolls] = useState<OwnerPoll[]>([]);
+  /** 잠시 숨기는 중이라 비어 있는지 (빈 목록일 때만 확인) */
+  const [paused, setPaused] = useState(false);
+  const [checking, setChecking] = useState(false);
 
   const load = useCallback(async () => {
-    visible.current = true;
     void pollsReady.check();
     const mine = ++turn.current;
     const r = await refreshOrClear(friendsApi.overlaps(pairId), () => {
@@ -45,13 +55,52 @@ function Overlaps({ pairId }: { pairId: string }) {
     if (mine !== turn.current) return;
     setData(r.ok ? r.value : null);
     setError(r.ok ? null : r.error);
+    if (!r.ok) return;
+    if (r.value.places.length === 0) {
+      const s = await friendsApi.state();
+      if (mine === turn.current && s.ok) setPaused(s.value.profile?.paused ?? false);
+    } else {
+      const p = await withPollsAuth((t) => pollsClient.mine(t), authDeps);
+      if (mine === turn.current) setPolls(p.ok ? p.polls : []);
+    }
   }, [pairId]);
+
+  const recheck = async () => {
+    setChecking(true);
+    await load();
+    setChecking(false);
+  };
+
+  // 비교가 끝나지 않았으면 화면을 보고 있는 동안 이어서 확인한다 (서버는 1분 간격으로 이어서 비교한다).
+  // 늘어난 것만 반영하고 실패는 다음에 다시 확인한다. 상대가 끊거나 뺀 순간이 드러나지 않게 한다
+  const shown = useRef<FriendOverlaps | null>(null);
+  useEffect(() => {
+    shown.current = data;
+  }, [data]);
+  const pending = data?.pending ?? false;
+  useEffect(() => {
+    if (!pending) return;
+    let left = PENDING_MAX;
+    const timer = setInterval(() => {
+      if (!visible.current || AppState.currentState !== 'active') return;
+      if (--left <= 0) clearInterval(timer);
+      const mine = turn.current;
+      void friendsApi.overlaps(pairId).then((r) => {
+        if (mine === turn.current && r.ok && shown.current && overlapGain(shown.current, r.value)) setData(r.value);
+      });
+    }, PENDING_AGAIN_MS);
+    return () => clearInterval(timer);
+  }, [pending, pairId]);
 
   const leaveScreen = useCallback(() => {
     turn.current += 1;
     visible.current = false;
   }, []);
-  useForegroundFocus(load, leaveScreen);
+  const enterScreen = useCallback(() => {
+    visible.current = true;
+    void load();
+  }, [load]);
+  useForegroundFocus(enterScreen, leaveScreen);
 
   /** 투표 준비를 확인한 뒤 연다. 확인하지 못하면 마지막 상태로 정한다 */
   const plan = async (places: readonly OverlapPlace[], p: OverlapPlace) => {
@@ -83,6 +132,44 @@ function Overlaps({ pairId }: { pairId: string }) {
     void load();
   };
 
+  /** 겹친 곳이 없어도 갈 곳을 함께 정할 수 있게 추천 화면을 연다. 적던 초안이 있으면 그 초안이 열린다 */
+  const openNewPoll = async () => {
+    setPlanning('new');
+    const ready = await pollsReady.soon();
+    setPlanning(null);
+    if (!visible.current) return;
+    if (!ready) {
+      alertFailure('추천과 투표를 준비하고 있어요', '서버 설정이 끝나면 쓸 수 있어요.');
+      return;
+    }
+    putHandoffPrompt('');
+    router.push('/poll/new');
+  };
+
+  const visit = (p: OverlapPlace) =>
+    Alert.alert(`다녀온 곳으로 기록할까요? ${p.placeName}`, '내 기록에만 남고 상대에게는 보이지 않아요.', [
+      { text: '취소', style: 'cancel' },
+      {
+        text: '가 봤어요',
+        onPress: () =>
+          void (async () => {
+            if (!supabase || running.current) return;
+            const client = supabase;
+            running.current = true;
+            const r = await setPlaceVisit((fn, args) => client.rpc(fn, args), p.placeId, true, null);
+            running.current = false;
+            if (r.ok) {
+              haptic('success');
+              AccessibilityInfo.announceForAccessibility('다녀온 곳으로 기록했어요');
+            } else {
+              const d = describeVisitError(r.kind);
+              alertFailure(d.title, d.message);
+            }
+            if (visible.current) void load();
+          })(),
+      },
+    ]);
+
   const leave = () => (router.canGoBack() ? router.back() : router.replace('/friends'));
 
   const hide = (p: OverlapPlace) =>
@@ -113,6 +200,7 @@ function Overlaps({ pairId }: { pairId: string }) {
             <TextLink label="차단" danger accessibilityLabel="친구 차단" onPress={() => block('친구')} />
           </LinkRow>
         )}
+        {error === 'not_found' ? <TextLink label="친구 화면으로" onPress={() => router.dismissTo('/friends')} /> : null}
       </FriendErrorMessage>
     );
   }
@@ -121,25 +209,59 @@ function Overlaps({ pairId }: { pairId: string }) {
   const next = nextRevealLabel(data.nextBatchAt);
   return (
     <>
-      <Name>{data.pending && data.places.length === 0 ? `${data.nickname}님과 둘 다 찜한 곳을 찾고 있어요` : `${data.nickname}님과 ${mutualLabel(data.places.length)}`}</Name>
-      {data.pending ? <Muted>전에 저장한 곳을 비교하고 있어요. 잠시 뒤 다시 열면 더 보일 수 있어요.</Muted> : null}
-      {data.places.length === 0 && !data.pending ? <Muted>같은 가게인지 확실한 곳만 보여요. 영상에서 찾은 곳을 더 저장하면 겹치는 곳이 생길 수 있어요.</Muted> : null}
+      {fresh ? <Muted>{`${data.nickname}님과 연결됐어요. 시들기 전에, 같이 가요.`}</Muted> : null}
+      <Name>{paused && data.places.length === 0 ? '둘 다 찜한 곳을 잠시 숨기는 중이에요' : data.pending && data.places.length === 0 ? `${data.nickname}님과 둘 다 찜한 곳을 찾고 있어요` : `${data.nickname}님과 ${mutualLabel(data.places.length)}`}</Name>
+      {data.pending ? (
+        <>
+          <Muted>전에 저장한 곳을 비교하고 있어요. 이 화면에서 이어서 확인할게요.</Muted>
+          <Button label={checking ? '확인하는 중…' : '지금 다시 확인'} variant="secondary" disabled={checking} onPress={() => void recheck()} />
+        </>
+      ) : null}
+      {data.places.length === 0 && !data.pending ? (
+        <FriendSection title="이렇게 이어 가요">
+          {paused ? (
+            <>
+              <Muted>친구 화면에서 잠시 숨기기를 끄면 다음 월요일부터 다시 보여요.</Muted>
+              <Button label="친구 화면으로" variant="secondary" onPress={() => router.dismissTo('/friends')} />
+            </>
+          ) : (
+            <>
+              <Muted>같은 가게인지 확실한 곳만 보여요. 영상에서 찾은 곳을 더 저장하면 겹치는 곳이 생길 수 있어요.</Muted>
+              <Muted>기다리지 않고 갈 곳을 추천받아 친구에게 투표로 보내도 좋아요.</Muted>
+              <Button label={planning === 'new' ? '여는 중…' : '갈 곳 추천받아 투표 보내기'} disabled={planning !== null} onPress={() => void openNewPoll()} />
+            </>
+          )}
+        </FriendSection>
+      ) : null}
       {data.places.map((p) => {
         const map = p.kakaoMapUrl ?? p.naverMapUrl;
+        const poll = pollOfPlace(polls, p.placeId);
         return (
           <FriendSection key={p.placeId} title={[p.category, p.visited ? '나는 가 봤어요' : null].filter(Boolean).join(' · ') || '장소'}>
             <Name>{p.placeName}</Name>
             {p.address ? <Muted>{p.address}</Muted> : null}
+            {poll ? (
+              <>
+                <Muted>{`내가 보낸 투표: ${pollStatus(poll)}`}</Muted>
+                <Button
+                  label={poll.decided !== null ? '약속 보기' : '투표 결과 보기'}
+                  accessibilityLabel={`${p.placeName}, ${poll.decided !== null ? '약속 보기' : '투표 결과 보기'}`}
+                  onPress={() => router.push(`/poll/${poll.id}`)}
+                />
+              </>
+            ) : null}
             <Button
-              label={planning === p.placeId ? '여는 중…' : '같이 가자고 하기'}
+              variant={poll ? 'secondary' : 'primary'}
+              label={planning === p.placeId ? '여는 중…' : poll ? '새로 가자고 하기' : '같이 가자고 하기'}
               disabled={planning !== null}
               accessibilityLabel={`${p.placeName} 같이 가자고 하기`}
               accessibilityHint="이 장소를 후보로 넣은 투표를 만들어요. 준비 중이면 장소를 글로 보내요"
               onPress={() => void plan(data.places, p)}
             />
             <LinkRow>
-              {map ? <TextLink label="지도 보기" accessibilityLabel={`${p.placeName} 지도 보기`} onPress={() => void Linking.openURL(map).catch(() => alertFailure('지도를 열지 못했어요'))} /> : null}
-              {p.postId ? <TextLink label="게시물 보기" accessibilityLabel={`${p.placeName} 저장한 게시물 보기`} onPress={() => router.push(`/post/${p.postId}`)} /> : null}
+              {map ? <TextLink label="지도" accessibilityLabel={`${p.placeName} 지도 보기`} onPress={() => void Linking.openURL(map).catch(() => alertFailure('지도를 열지 못했어요'))} /> : null}
+              {p.postId ? <TextLink label="게시물" accessibilityLabel={`${p.placeName} 저장한 게시물 보기`} onPress={() => router.push(`/post/${p.postId}`)} /> : null}
+              {p.visited ? null : <TextLink label="가 봤어요" accessibilityLabel={`${p.placeName} 가 봤어요`} onPress={() => visit(p)} />}
               <TextLink label="비교에서 빼기" accessibilityLabel={`${p.placeName} 비교에서 빼기`} onPress={() => hide(p)} />
             </LinkRow>
           </FriendSection>

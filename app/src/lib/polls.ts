@@ -68,6 +68,7 @@ export interface OwnerPoll {
   region: string;
   date: string | null;
   kind: PollKind | null;
+  createdAt: string | null;
   closesAt: string | null;
   purgeAt: string | null;
   closed: boolean;
@@ -162,7 +163,7 @@ export function toOwnerPoll(raw: unknown): OwnerPoll | null {
   return {
     id, title, region,
     shareUrl: url && /^(https:\/\/|http:\/\/localhost[:/])/.test(url) ? url : null,
-    date: str(raw.date), kind: isKind(raw.kind) ? raw.kind : null, closesAt: str(raw.closes_at), purgeAt: str(raw.purge_at),
+    date: str(raw.date), kind: isKind(raw.kind) ? raw.kind : null, createdAt: str(raw.created_at), closesAt: str(raw.closes_at), purgeAt: str(raw.purge_at),
     closed: raw.closed === true, decided: num(raw.decided), hidden: raw.hidden === true, canReopen: raw.can_reopen === true, removed: num(raw.removed) ?? 0, voters: num(raw.voters) ?? 0,
     options: list(raw.options, (o) => {
       const base = toPlaceBase(o);
@@ -573,6 +574,54 @@ export function shareMessage(p: Pick<OwnerPoll, 'title' | 'shareUrl'>): string |
   return p.shareUrl ? `시들기 전에, 같이 가요 🌷\n\n${p.title}\n가고 싶은 곳을 모두 골라 주세요. 앱이나 로그인 없이 투표할 수 있어요.\n\n${p.shareUrl}` : null;
 }
 
+/** 결과 화면의 다음 할 일. 투표 알림이 없으므로 다시 볼 곳을 알려 준다 */
+export function pollNextStep(p: Pick<OwnerPoll, 'closed' | 'decided' | 'hidden' | 'voters' | 'options'>): string | null {
+  if (p.hidden) return null;
+  if (p.options.some((o) => o.position === p.decided)) return '친구에게 알리고 약속을 이어 가 보세요.';
+  if (p.closed) return '아래에서 갈 곳을 정하면 친구들도 투표 링크에서 볼 수 있어요.';
+  return p.voters === 0
+    ? '친구가 투표하면 여기에 표가 모여요. 투표 알림은 없으니 홈에서 다시 확인해 주세요.'
+    : "다 모였으면 갈 곳의 '여기로 정하기'를 눌러 주세요.";
+}
+
+/** 홈의 투표 줄. 장소 이름은 넣지 않는다 */
+export function homePollLine(p: Pick<OwnerPoll, 'closed' | 'decided' | 'voters'>): string {
+  if (p.decided !== null) return '갈 곳을 정했어요. 약속을 이어 가세요.';
+  if (p.closed) return '투표가 끝났어요. 갈 곳을 정해 주세요.';
+  return p.voters === 0 ? '아직 투표한 친구가 없어요.' : `${p.voters}명이 투표했어요.`;
+}
+
+/** 정한 곳을 친구에게 알리는 글. 투표 링크를 볼 수 없으면 지도 링크를 넣는다 */
+export function decisionMessage(p: Pick<OwnerPoll, 'shareUrl' | 'hidden'>, o: Pick<PollOption, 'place_name' | 'kakao_map_url'>, date: string | null, now: Date = new Date()): string {
+  const when = formatCourseDate(date, now);
+  return ['시들기 전에, 같이 가요 🌷', '', '우리 여기로 가요.', o.place_name, ...(when ? [when] : []), '', p.hidden || p.shareUrl === null ? o.kakao_map_url : p.shareUrl].join('\n');
+}
+
+/** 약속 날짜로 쓸 값. 지난 날짜는 다시 고르게 한다 (한국 날짜) */
+export function upcomingDate(date: string | null, now: Date = new Date()): string | null {
+  const today = new Date(now.getTime() + 9 * 3600_000).toISOString().slice(0, 10);
+  return date !== null && date >= today ? date : null;
+}
+
+const RECENT_MS = 7 * 86_400_000;
+
+/** 아직 이어서 할 일이 있는 투표인지: 투표 중, 정하기 전, 약속 전(날짜가 없으면 만든 지 7일까지) */
+export function pollInProgress(p: Pick<OwnerPoll, 'closed' | 'decided' | 'hidden' | 'date' | 'createdAt' | 'options'>, now: Date = new Date()): boolean {
+  if (p.hidden) return false;
+  if (!p.closed) return true;
+  if (p.date !== null) return upcomingDate(p.date, now) !== null;
+  const t = p.createdAt === null ? NaN : Date.parse(p.createdAt);
+  return Number.isFinite(t) && now.getTime() - t < RECENT_MS;
+}
+
+/** 이 장소가 후보에 든 진행 중인 투표 (최근 것). 다른 곳으로 정해졌으면 아니다 */
+export function pollOfPlace(polls: readonly OwnerPoll[], placeId: string, now: Date = new Date()): OwnerPoll | null {
+  return polls.find((p) => {
+    const o = p.options.find((x) => x.place_id === placeId);
+    return o !== undefined && pollInProgress(p, now) && (p.decided === null || p.decided === o.position);
+  }) ?? null;
+}
+
 const CAFE = /카페|커피|디저트|베이커리|제과|찻집/;
 
 /** 정해진 곳 → 코스 한 칸 (save_course 인자). 좌표가 없으면 null */
@@ -585,7 +634,25 @@ export function courseStopOf(p: Pick<OwnerPoll, 'kind'>, o: PollOption): CourseS
   };
 }
 
+const courseTitleOf = (p: Pick<OwnerPoll, 'region'>): string => `${p.region} 약속`;
+
+/** 이 투표에서 이미 만든 코스. 화면을 다시 열어도 코스를 하나 더 만들지 않게 찾는다 */
+export function courseOfPoll(rows: unknown, p: Pick<OwnerPoll, 'region' | 'createdAt'>, o: PollOption): { id: string; date: string | null } | null {
+  const since = p.createdAt === null ? NaN : Date.parse(p.createdAt);
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!isObject(row)) continue;
+    const id = str(row.id);
+    const at = Date.parse(str(row.created_at) ?? '');
+    const stops = Array.isArray(row.course_stops) ? row.course_stops.filter(isObject) : [];
+    const same = stops.length === 1 && stops[0].place_name === o.place_name && str(stops[0].address) === o.address;
+    if (id && row.title === courseTitleOf(p) && at >= since && same) return { id, date: str(row.course_date) };
+  }
+  return null;
+}
+
+export const POLL_COURSE_COLUMNS = 'id,title,course_date,created_at,course_stops(place_name,address)';
+
 export function courseArgsOf(p: Pick<OwnerPoll, 'kind' | 'region' | 'date'>, o: PollOption): Record<string, unknown> | null {
   const stop = courseStopOf(p, o);
-  return stop && { p_title: `${p.region} 약속`, p_region_label: p.region, p_course_date: p.date, p_transport: 'walk', p_party_size: null, p_stops: [stop] };
+  return stop && { p_title: courseTitleOf(p), p_region_label: p.region, p_course_date: p.date, p_transport: 'walk', p_party_size: null, p_stops: [stop] };
 }

@@ -5,9 +5,9 @@ import { router } from 'expo-router';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
 import { ClipboardSuggestion } from '@/components/ClipboardSuggestion';
+import { HomeNext } from '@/components/HomeNext';
 import { KeyboardFormScroll } from '@/components/KeyboardForm';
 import { PromptCard } from '@/components/PromptCard';
-import { FriendRow } from '@/components/friends/FriendUi';
 import { devLog } from '@/lib/devLog';
 import { displayNameOf, useSession } from '@/lib/auth';
 import { extractFirstUrl } from '@/lib/extractUrl';
@@ -52,21 +52,9 @@ export default function Home() {
           <Text style={styles.subtitle}>쇼츠, 릴스, 틱톡 링크를 넣으면 캡션에서 장소를 찾아 카드로 보여 드려요.</Text>
         </View>
 
-        {authAvailable ? <PromptCard userId={session?.user.id ?? null} /> : null}
+        {authAvailable ? <HomeNext userId={session?.user.id ?? null} /> : null}
 
-        {authAvailable ? (
-          <View style={styles.friendRow}>
-            <FriendRow
-              label="둘 다 찜한 곳"
-              value="서로 동의한 친구와 겹친 곳만 보여요. 시들기 전에, 같이 가요."
-              hint="친구를 연결하고 둘 다 찜한 곳을 봐요"
-              onPress={() => {
-                Keyboard.dismiss();
-                router.push('/friends');
-              }}
-            />
-          </View>
-        ) : null}
+        {authAvailable ? <PromptCard userId={session?.user.id ?? null} /> : null}
 
         <Card style={styles.inputCard}>
           <Text style={styles.cardTitle} accessibilityRole="header">
@@ -151,7 +139,6 @@ const makeStyles = (c: Colors) =>
       color: c.textPrimary,
     },
     subtitle: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textSecondary },
-    friendRow: { paddingHorizontal: spacing.xl },
     inputCard: { gap: spacing.md },
     compactCard: { gap: spacing.sm },
     cardTitle: { fontSize: fontSize.bodyLarge, fontWeight: fontWeight.semibold, color: c.textPrimary },

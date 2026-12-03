@@ -315,6 +315,74 @@ export function mutualLabel(count: number): string {
   return count > 0 ? `둘 다 찜한 곳 ${count}곳` : '아직 둘 다 찜한 곳이 없어요';
 }
 
+/** 친구 목록의 한 줄. 아직 열지 않은 연결의 0곳은 겹치지 않았다는 뜻이 아니다 */
+export function friendRowLabel(count: number, paused: boolean): string {
+  if (paused) return '잠시 숨기는 중이에요';
+  return count > 0 ? mutualLabel(count) : '눌러서 둘 다 찜한 곳을 확인해요';
+}
+
+/** 홈의 친구 줄. 친구 이름과 수는 넣지 않는다 */
+export function homeFriendLine(state: FriendState | null): string {
+  if (state && state.requests.length > 0) return '초대를 수락한 친구가 있어요. 숫자를 입력하면 연결돼요.';
+  if (state && state.waiting.length > 0) return '친구에게 숫자를 알려 주면 연결돼요.';
+  if (state && state.friends.length > 0) {
+    if (state.profile?.paused) return '둘 다 찜한 곳을 잠시 숨기는 중이에요.';
+    return '연결한 친구와 같이 갈 곳을 골라 보세요.';
+  }
+  if (state && state.invites.length > 0) return '보낸 초대를 친구가 수락하면 여기서 알려 드려요.';
+  return '서로 동의한 친구와 겹친 곳만 보여요. 시들기 전에, 같이 가요.';
+}
+
+// ---------------------------------------------------------------- 연결을 기다리는 동안
+
+/** 연결을 기다리는 화면을 보고 있을 때 다시 묻는 간격과 횟수 (5분) */
+export const WATCH_MS = 5_000;
+export const WATCH_MAX = 60;
+
+/** 비교가 끝나지 않은 동안 겹친 곳을 다시 부르는 간격 */
+export const PENDING_AGAIN_MS = 30_000;
+export const PENDING_MAX = 20;
+
+/** 스스로 다시 확인한 겹친 곳을 반영할지. 보던 곳이 빠졌으면 다음에 화면을 열 때 반영한다 */
+export function overlapGain(before: FriendOverlaps, after: FriendOverlaps): boolean {
+  const ids = new Set(after.places.map((p) => p.placeId));
+  if (before.places.some((p) => !ids.has(p.placeId))) return false;
+  return after.places.length > before.places.length || after.pending !== before.pending;
+}
+
+/** 내가 수락한 초대가 확정돼 새로 생긴 친구. 사라진 것만으로는 알리지 않는다(거절·취소와 구분하지 않게) */
+export function newlyConnected(before: FriendState, after: FriendState): { id: string; nickname: string } | null {
+  const known = new Set(before.friends.map((f) => f.id));
+  const still = new Set(after.waiting.map((w) => w.id));
+  const gone = before.waiting.filter((w) => !still.has(w.id));
+  if (gone.length === 0) return null;
+  const added = after.friends.filter((f) => !known.has(f.id));
+  // 이름이 다르면 다른 초대로 연결됐을 수 있어 알리지 않는다. 친구 목록에는 나타난다
+  const found = added.find((f) => gone.some((w) => w.nickname === f.nickname));
+  return found ? { id: found.id, nickname: found.nickname } : null;
+}
+
+/** 기다리는 동안 다시 물은 결과를 화면에 반영할지. 늘어난 것만 반영해 거절·취소한 순간이 드러나지 않게 한다 */
+export function watchGain(before: FriendState, after: FriendState): boolean {
+  const ids = (list: ReadonlyArray<{ id: string }>) => new Set(list.map((v) => v.id));
+  const requests = ids(before.requests);
+  const friends = ids(before.friends);
+  return after.requests.some((r) => !requests.has(r.id)) || after.friends.some((f) => !friends.has(f.id));
+}
+
+/** 방금 연결한 친구. 주소 파라미터로 축하 안내를 띄우지 못하게 앱 안에서만 넘기고 한 번 읽으면 비운다 */
+let justConnected: string | null = null;
+
+export function putJustConnected(pairId: string): void {
+  justConnected = pairId;
+}
+
+export function takeJustConnected(pairId: string): boolean {
+  const hit = justConnected === pairId;
+  justConnected = null;
+  return hit;
+}
+
 const WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
 
 /** 밀린 곳을 확인하는 날짜 (한국 시간 월요일). 값이 이상하면 null */

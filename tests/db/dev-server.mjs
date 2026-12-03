@@ -9,13 +9,20 @@ import { handlePolls } from '../../supabase/functions/polls/handler.ts';
 const PORT = Number(process.env.PORT ?? 8788);
 const PGRST = process.env.PGRST ?? 'http://127.0.0.1:3999';
 const SECRET = 'local-dev-secret-local-dev-secret-32';
-const UID = '11111111-1111-4111-8111-111111111111';
+// 친구 흐름을 두 기기에서 확인할 수 있게 회원을 둘 둔다. 로그인 화면에서 고른다 (dev_seed.sql 과 같은 id)
+const UIDS = { A: '11111111-1111-4111-8111-111111111111', B: '22222222-2222-4222-8222-222222222222' };
 const BASE = `http://localhost:${PORT}`;
 const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
 const jwt = (p) => { const d = `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64(p)}`; return `${d}.${createHmac('sha256', SECRET).update(d).digest('base64url')}`; };
 const SERVICE = jwt({ role: 'service_role' });
-const USER = jwt({ role: 'authenticated', sub: UID, aud: 'authenticated', exp: Math.floor(Date.now() / 1000) + 86400 });
-const user = { id: UID, aud: 'authenticated', role: 'authenticated', email: null, app_metadata: {}, user_metadata: { name: '테스트' }, created_at: '2026-12-01T00:00:00Z', is_anonymous: false };
+const tokenOf = (who) => jwt({ role: 'authenticated', sub: UIDS[who], aud: 'authenticated', exp: Math.floor(Date.now() / 1000) + 86400 });
+const whoOf = (v) => (v === 'B' ? 'B' : 'A');
+/** Authorization 헤더의 회원. 로컬 확인용이라 서명은 PostgREST 가 검사한다 */
+const whoOfToken = (auth) => {
+  try { return whoOf(Object.keys(UIDS).find((k) => UIDS[k] === JSON.parse(Buffer.from(String(auth).split('.')[1], 'base64url')).sub)); } catch { return 'A'; }
+};
+const userOf = (who) => ({ id: UIDS[who], aud: 'authenticated', role: 'authenticated', email: null, app_metadata: {}, user_metadata: { name: `테스트 ${who}` }, created_at: '2026-12-01T00:00:00Z', is_anonymous: false });
+const sessionOf = (who) => ({ access_token: tokenOf(who), refresh_token: who, token_type: 'bearer', expires_in: 86400, user: userOf(who) });
 const json = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json' } });
 
 const shops = ['연무장 식당', '서울숲 국수', '뚝섬 화로', '성수 텃밭', '카페 나무', '벽돌 베이커리'];
@@ -32,7 +39,7 @@ async function fakeFetch(url, init) {
     return json({ content: [{ type: 'text', text: JSON.stringify(out) }], usage: { input_tokens: 600, output_tokens: 40 } });
   }
   if (url.startsWith(`${BASE}/rest/v1/`)) return fetch(url.replace(`${BASE}/rest/v1`, PGRST), init);
-  if (url === `${BASE}/auth/v1/user`) return json(user);
+  if (url === `${BASE}/auth/v1/user`) return json(userOf(whoOfToken(new Headers(init?.headers).get('authorization'))));
   throw new Error(`막힌 요청: ${url}`);
 }
 const counters = new Map();
@@ -54,15 +61,20 @@ createServer(async (req, res) => {
         fetch: fakeFetch, supabaseUrl: BASE, supabaseAnonKey: 'anon', serviceRoleKey: SERVICE, kakaoRestApiKey: 'x', anthropicApiKey: 'x', webBaseUrl: BASE, ipSalt: 'local', store,
       }));
     }
-    if (path === '/auth/v1/user') return await send(json(user));
-    if (path === '/auth/v1/token') return await send(json({ access_token: USER, refresh_token: 'r', token_type: 'bearer', expires_in: 86400, user }));
+    if (path === '/auth/v1/user') return await send(json(userOf(whoOfToken(req.headers.authorization))));
+    // 카카오 로그인 대신 회원을 고르는 화면
+    if (path === '/auth/v1/authorize') return await send(new Response(`<meta name="viewport" content="width=device-width">${Object.keys(UIDS).map((k) => `<p style="font-size:2rem"><a href="lifecuration://auth-callback?code=${k}">회원 ${k}로 로그인</a></p>`).join('')}`, { headers: { 'content-type': 'text/html; charset=utf-8' } }));
+    if (path === '/auth/v1/token') {
+      const sent = JSON.parse(body?.toString() || '{}');
+      return await send(json(sessionOf(whoOf(sent.auth_code ?? sent.refresh_token))));
+    }
     if (path.startsWith('/rest/v1/')) {
       const headers = { ...req.headers };
       for (const h of ['host', 'connection', 'content-length', 'transfer-encoding', 'accept-encoding', 'expect', 'keep-alive']) delete headers[h];
       if (headers.authorization === 'Bearer anon') delete headers.authorization;
       return await send(await fetch(PGRST + req.url.slice('/rest/v1'.length), { method: req.method, headers, ...(body ? { body } : {}) }));
     }
-    if (path === '/dev-token') return await send(json({ access_token: USER, user }));
+    if (path === '/dev-token') return await send(json(sessionOf(whoOf(new URL(req.url, BASE).searchParams.get('who')))));
     if (path === '/config.js') return await send(new Response("window.POLL_API = '/functions/v1/polls';", { headers: { 'content-type': 'text/javascript' } }));
     const file = extname(path) && /^\/[a-z-]+\.(js|css|png)$/.test(path) ? path : path === '/privacy' || path === '/f' ? `${path}.html` : '/index.html';
     const data = await readFile(join(new URL('../../web/poll/public', import.meta.url).pathname, file));

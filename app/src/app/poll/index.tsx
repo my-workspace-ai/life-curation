@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react';
-import { router, useFocusEffect } from 'expo-router';
+import { router } from 'expo-router';
 import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { Button } from '@/components/Button';
@@ -7,8 +7,11 @@ import { Message } from '@/components/Message';
 import { PressableScale } from '@/components/PressableScale';
 import { authDeps } from '@/lib/auth';
 import { describePollsFailure, pollsClient, pollStatus, withPollsAuth, type OwnerPoll } from '@/lib/polls';
+import { useForegroundFocus } from '@/lib/useForegroundFocus';
 import { fontSize, fontWeight, lineHeight, radius, spacing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
+
+const leaveScreen = () => undefined;
 
 /** 보낸 투표 목록 (/poll). 만든 지 14일이 지난 투표는 보여 주지 않고 순차 삭제한다 */
 export default function PollListScreen() {
@@ -25,7 +28,7 @@ export default function PollListScreen() {
       setError(null);
     } else setError(describePollsFailure(r));
   }, []);
-  useFocusEffect(useCallback(() => void load(), [load]));
+  useForegroundFocus(load, leaveScreen);
 
   return (
     <ScrollView

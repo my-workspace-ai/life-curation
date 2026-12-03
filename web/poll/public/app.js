@@ -74,9 +74,15 @@ function deadline(iso) {
 let editing = false;
 /** 늦게 도착한 조회 결과가 고르는 중인 화면을 덮어쓰지 않게 하는 요청 번호 */
 let seq = 0;
+/** 결과를 보고 있어 다시 불러와도 잃을 입력이 없는 상태인지 */
+let watching = false;
+/** 마지막으로 그린 투표. 같으면 다시 그리지 않아 안내와 키보드 초점을 지킨다 */
+let drawn = '';
 
 function render(poll, notice, focus = false) {
+  drawn = JSON.stringify(poll);
   document.title = `${poll.title} · Life Curation`;
+  const decided = poll.options.find((o) => o.position === poll.decided) ?? null;
   const voted = poll.my_votes.length > 0;
   const canVote = !poll.closed && (!voted || editing);
   const picked = new Set(poll.my_votes);
@@ -85,7 +91,9 @@ function render(poll, notice, focus = false) {
   let sending = false;
   const sync = () => { submit.disabled = sending || picked.size === 0; };
 
-  const options = poll.options.map((o) => {
+  // 정한 곳을 찾아 내려가지 않게 맨 위에 둔다
+  const ordered = decided ? [decided, ...poll.options.filter((o) => o !== decided)] : poll.options;
+  const options = ordered.map((o) => {
     const info = el('span', {}, el('span', { class: 'name', text: o.place_name }), el('span', { class: 'meta', text: [o.category, o.address].filter(Boolean).join(' · ') }));
     const card = el('div', { class: 'option' });
     card.classList.toggle('picked', canVote ? picked.has(o.position) : poll.closed ? poll.decided === o.position : picked.has(o.position));
@@ -112,8 +120,8 @@ function render(poll, notice, focus = false) {
     return card;
   });
 
-  const status = poll.closed ? '마감된 투표예요.' : `${deadline(poll.closes_at)}에 마감해요.`;
-  const people = typeof poll.voters === 'number' ? ` 지금까지 ${poll.voters}명이 투표했어요.` : '';
+  const status = decided ? `${decided.place_name}(으)로 정했어요. 시들기 전에, 같이 가요.` : poll.closed ? '투표가 끝났어요. 장소가 정해지면 이 링크에서 볼 수 있어요.' : `${deadline(poll.closes_at)}에 마감해요.`;
+  const people = typeof poll.voters === 'number' ? (poll.closed ? ` 모두 ${poll.voters}명이 투표했어요.` : ` 지금까지 ${poll.voters}명이 투표했어요.`) : '';
   const fields = el('fieldset', {}, el('legend', { text: canVote ? '가고 싶은 곳을 모두 골라 주세요' : '투표 결과' }), ...options);
   const form = el('form', {}, fields);
   form.onsubmit = async (e) => {
@@ -126,7 +134,7 @@ function render(poll, notice, focus = false) {
     try {
       const r = await api('vote', { positions: [...picked].sort() });
       editing = false;
-      render(r.poll, '투표했어요. 결과는 이 링크에서 다시 볼 수 있어요.');
+      render(r.poll, '투표했어요. 장소가 정해지면 이 링크에서 볼 수 있어요.');
     } catch (err) {
       if (err.code === 'CLOSED' || err.code === 'NOT_FOUND') return load(err.message);
       sending = false;
@@ -150,6 +158,7 @@ function render(poll, notice, focus = false) {
     !poll.closed && voted && !editing ? el('button', { class: 'text', type: 'button', text: '결과 새로 보기', onclick: () => load(undefined, true) }) : null,
     footer(),
   ].filter(Boolean));
+  watching = !canVote;
   if (notice || focus) title.focus();
 }
 
@@ -192,7 +201,22 @@ function footer() {
       el('a', { class: 'small', href: 'https://github.com/my-workspace-ai/life-curation/blob/redesign/expo-supabase/docs/privacy.md', target: '_blank', rel: 'noopener noreferrer', text: '전체 개인정보 처리방침' })));
 }
 
+// 다른 앱이나 탭에 다녀오면 결과를 다시 불러온다. 고르거나 신고하는 중이면 그대로 둔다
+async function refresh() {
+  if (!token || !watching || document.visibilityState !== 'visible' || app.querySelector('footer fieldset')) return;
+  const mine = ++seq;
+  try {
+    const r = await api('view');
+    // 기다리는 동안 다시 고르기나 신고를 눌렀으면 그리지 않는다
+    if (mine === seq && watching && !app.querySelector('footer fieldset') && JSON.stringify(r.poll) !== drawn) render(r.poll, undefined, app.contains(document.activeElement));
+  } catch (err) {
+    // 지웠거나 신고로 닫힌 투표는 남기지 않는다. 그 밖에는 보고 있던 결과를 그대로 둔다
+    if (mine === seq && watching && err.code === 'NOT_FOUND') problem('볼 수 없는 투표예요', '기간이 지났거나 만든 사람이 지운 투표예요.', false);
+  }
+}
+
 function problem(title, message, retry) {
+  watching = false;
   document.title = 'Life Curation';
   app.replaceChildren(el('h1', { text: title, tabindex: '-1' }), el('p', { class: 'muted', role: 'alert', text: message }));
   if (retry) app.append(el('button', { class: 'primary', type: 'button', text: '다시 불러오기', onclick: () => load(undefined, true) }));
@@ -213,4 +237,5 @@ async function load(notice, focus = false) {
   }
 }
 
+document.addEventListener('visibilitychange', () => void refresh());
 void load();

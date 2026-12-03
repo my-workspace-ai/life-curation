@@ -186,11 +186,14 @@ test('같이 가자고 하기: 누른 곳 먼저, 같은 지역의 안 가 본 �
   assert.deepEqual(planPlaceIds([...all, place('z', null)], place('y', null)), ['y']);
 });
 
-test('홈과 설정에서 친구 화면으로 가고 홈은 친구 데이터를 부르지 않는다', () => {
+test('홈과 설정에서 친구 화면으로 가고 홈은 친구 상태만 읽는다', () => {
   const read = (f: string) => readFileSync(new URL(f, import.meta.url), 'utf8');
   const home = read('../../app/(tabs)/(home)/index.tsx');
-  assert.match(home, /router\.push\('\/friends'\)/);
   assert.equal(/friendsApi|friendAlerts|friendPush/.test(home), false);
+  const next = read('../../components/HomeNext.tsx');
+  assert.match(next, /router\.push\('\/friends'\)/);
+  assert.deepEqual([...next.matchAll(/friendsApi\.(\w+)/g)].map((m) => m[1]), ['state']);
+  assert.equal(/friendAlerts|friendPush|nickname|place_name/.test(next), false);
   assert.match(read('../../app/(tabs)/settings/index.tsx'), /router\.push\('\/friends'\)/);
 });
 
