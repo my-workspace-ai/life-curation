@@ -227,7 +227,7 @@ curl -s -X POST https://txxxapjwlakspgzydgtl.supabase.co/functions/v1/polls -H '
    4. 하나라도 정상이 아니면 `polls/handler.ts`의 `publicIp`가 읽는 헤더를 고치고 함수를 다시 배포한 뒤 1번부터 다시 확인한다. 확인용 투표는 앱에서 지운다.
 
 ## 6-4. 저녁 겹침 알림 (빌드 8, 사용자가 직접)
-아래를 마치기 전에는 알림을 보내지 않는다. 저장할 때의 안내와 친구 목록은 마이그레이션(`20261202220000`, `20261202230000`)과 빌드 8만으로 동작한다. 시크릿 값은 대화나 저장소에 적지 않는다.
+아래를 마치기 전에는 알림을 보내지 않는다. 저장할 때의 안내와 친구 목록은 마이그레이션(`20261202220000`, `20261202230000`, `20261203000000`)과 빌드 8만으로 동작한다. 시크릿 값은 대화나 저장소에 적지 않는다.
 
 1. **APNs 키**: `cd app && eas credentials -p ios` → production → Push Notifications에서 키를 만들거나 올린다. Apple 개발자 팀에 APNs 키가 이미 있으면 그 키를 고른다. 앱 식별자의 Push Notifications capability는 빌드 8의 EAS 빌드에서 함께 켜진다. 이 빌드는 `--non-interactive` 없이 실행한다.
    ```bash
@@ -235,14 +235,14 @@ curl -s -X POST https://txxxapjwlakspgzydgtl.supabase.co/functions/v1/polls -H '
    ```
    Apple 계정으로 로그인하고 프로비저닝 프로필을 다시 만들겠다고 물으면 동의한다(로그인은 직접 한다). 앞 빌드의 프로필에는 `aps-environment`가 없어 비대화형으로 올리면 서명에서 실패할 수 있다. 다음 빌드부터는 전처럼 `--non-interactive`로 올린다.
 2. **Expo 액세스 토큰**: expo.dev → 조직 → Robot users에서 이 프로젝트용 토큰을 만들고 Project settings → Push notifications에서 Enhanced Push Security를 켠다. 켜면 토큰을 아는 다른 사람이 알림을 보낼 수 없다.
-3. **함수 시크릿**: 전용 시크릿을 만들어 등록한다. `service_role` 키를 cron에 넣지 않는다(pg_net 대기열에 헤더가 잠시 남는다).
+3. **함수 시크릿**: `bash scripts/setup-friend-alerts.sh`를 실행해 2번 토큰을 붙여 넣으면 함수 시크릿과 4번의 vault 값(`friend_alert_secret`)을 함께 등록한다(2026-12-03 등록). 직접 하려면 전용 시크릿을 만들어 등록한다. `service_role` 키를 cron에 넣지 않는다(pg_net 대기열에 헤더가 잠시 남는다).
    ```bash
    openssl rand -hex 32          # 출력한 값을 4번에서도 사용한다
    supabase secrets set FRIEND_ALERT_SECRET=<값> EXPO_ACCESS_TOKEN=<2번 토큰>
    supabase functions deploy friend-alerts --no-verify-jwt
    ```
    이 함수는 CI 자동 배포에 넣지 않았다.
-4. **예약 실행**: 대시보드 → Integrations에서 Cron(`pg_cron`)과 `pg_net`을 켜고 SQL Editor에서 실행한다. cron은 UTC 기준이라 10~11시가 한국 시간 19~20시다. 보낼 시각과 중복은 서버가 확인하므로 20분마다 불러도 하루 한 통이다.
+4. **예약 실행**: 대시보드 → Integrations에서 Cron(`pg_cron`)과 `pg_net`을 켜고 SQL Editor에서 실행한다. cron은 UTC 기준이라 10~11시가 한국 시간 19~20시다. 보낼 시각과 중복은 서버가 확인하므로 20분마다 불러도 하루 한 통이다. 2026-12-03에 등록했고 운영의 작업은 시크릿이 vault에 있을 때만 요청하도록 `from`과 `where`를 추가했다.
    ```sql
    select vault.create_secret('https://<project-ref>.supabase.co', 'friend_alert_url');
    select vault.create_secret('<3번 값>', 'friend_alert_secret');
@@ -260,7 +260,7 @@ curl -s -X POST https://txxxapjwlakspgzydgtl.supabase.co/functions/v1/polls -H '
 
 APNs 키나 시크릿을 등록하기 전에도 앱과 서버는 동작한다. 다만 저녁 알림 스위치는 cron이 함수를 한 번 실행한 뒤에 켤 수 있다. 첫 실행은 등록한 기기가 없어도 기록되므로 cron을 등록하고 다음 실행(매일 19:00~20:40, 20분 간격)을 기다리거나 함수를 한 번 직접 호출한다. 마지막 실행에서 48시간이 지나면 스위치가 꺼진 것으로 보이고, 작업이 다시 돌면 다시 등록하지 않아도 켜진다.
 
-실행할 때마다 Expo에 회원 정보 없이 요청해 서버의 인증(액세스 토큰)을 확인한다. 401이나 403이 세 번 이어지면 거절로 기록해 48시간 동안 스위치를 켤 수 없고, 다음 실행에서 Expo가 받아들이면 바로 풀린다. 토큰을 고친 뒤 바로 켜려면 함수를 한 번 직접 호출하거나 SQL Editor에서 `update public.friend_alert_health set rejected_at = null;`을 실행한다.
+실행할 때마다 Expo에 회원 정보 없이 요청해 서버의 인증(액세스 토큰)을 확인한다. 401이나 403이 세 번 이어지면 거절로 기록해 48시간 동안 스위치를 켤 수 없고, 다음 실행에서 Expo가 받아들이면 바로 풀린다. 토큰을 고친 뒤 바로 켜려면 함수를 한 번 직접 호출하거나 SQL Editor에서 `update public.friend_alert_health set rejected_at = null where only_row;`을 실행한다.
 
 APNs 키가 없거나 잘못되면 스위치는 켜지지만 알림이 도착하지 않는다. 함수 로그의 `denied`가 자격 증명 오류로 거절된 기기 수다. 회원이 다른 프로젝트의 토큰을 등록해도 늘어나므로 알림을 받지 못한 기기가 있을 때 APNs 키를 확인할 때 참고한다.
 
@@ -281,10 +281,10 @@ APNs 키가 없거나 잘못되면 스위치는 켜지지만 알림이 도착하
 4. SQL Editor에서 `set lc.rollback = 'friends';`를 첫 줄에 적고 `scripts/rollback/friends_down.sql`의 내용을 이어 붙여 한 번에 실행한다. 확인 값이 없거나 다른 객체가 의존하면 아무것도 지우지 않고 실패한다. 다른 요청이 5초 넘게 테이블을 잠그고 있어도 실패하므로 잠시 뒤 다시 실행한다.
 5. 마이그레이션 기록을 되돌린다.
    ```bash
-   supabase migration repair --linked --status reverted 20261202220000 20261202230000
+   supabase migration repair --linked --status reverted 20261202220000 20261202230000 20261203000000
    supabase migration list --linked
    ```
-   4번이 성공한 뒤에 실행한다. 기록을 되돌린 동안 `supabase db push`를 실행하면 두 마이그레이션이 다시 적용되므로, 다시 적용하지 않으려면 두 파일을 저장소에서 지운다.
+   4번이 성공한 뒤에 실행한다. 기록을 되돌린 동안 `supabase db push`를 실행하면 세 마이그레이션이 다시 적용되므로, 다시 적용하지 않으려면 세 파일을 저장소에서 지운다.
 6. 설치된 앱의 친구 화면에는 "서버 업데이트가 끝나면 쓸 수 있어요"가 보이고 저장은 그대로 동작한다.
 
 다시 적용할 때는 `supabase db push --linked`를 실행하고 6-4를 처음부터 진행한다. 분석 증거는 만료되지 않은 캐시(30일)에서만 다시 만들므로 그보다 오래된 저장은 비교하지 않는다.
