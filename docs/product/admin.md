@@ -11,6 +11,7 @@
 | 지표 (첫 탭) | 저장 → 가 봤어요 전환율, 방문까지 걸린 일수, 주간 활성 회원, 리마인드 → 방문, 코스 퍼널 | `admin_core_metrics()` |
 | 한도 | 호출 한도 12개를 보고 바꾸기, 지금 사용량, 변경 이력, HikerAPI 남은 호출 | `admin_list_settings()`·`admin_set_setting()`·`admin_setting_history()`, `admin` 함수 |
 | 실패 | 플랫폼별 분석 실패율·실패 코드, 장소 0개 결과 비율, 좌표 없는 장소·장소 0개 게시물 목록 | `admin_failure_insights()` |
+| 의견 | 안 읽은 수, 최신순 의견(글·버전·기기·보던 화면·시각), 처리함 표시. 회원은 익명 닉네임으로 구분한다(마이그레이션 `20261203150000_feedback.sql`) | `admin_list_feedback()`·`admin_set_feedback_done()` |
 | 상단 경고 | 서비스 전체 한도의 오늘 사용량이 80% 이상이면 빨간 상자. 누르면 한도 탭 | `admin_list_settings()` |
 
 `app/src/app/admin.tsx`의 변경 범위를 줄이려고 새 탭은 `app/src/components/admin/`에 따로 만들고 `admin.tsx`에는 탭 연결만 넣었다. 계산과 응답 해석은 순수 함수(`app/src/lib/adminInsights.ts`, `adminSettings.ts`)로 만들어 테스트한다.

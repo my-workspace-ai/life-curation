@@ -16,7 +16,7 @@ sql < tests/friends/stubs.sql
 for f in supabase/migrations/*.sql; do { echo "set client_min_messages = warning;"; cat "$f"; } | sql --single-transaction || { echo "마이그레이션 실패: $f" >&2; exit 1; }; done
 sql < tests/friends/helpers.sql
 case "$mode" in
-  test) { sql < tests/friends/attacks.sql && sql < tests/friends/alert-helpers.sql && sql < tests/friends/alerts.sql; } 2>&1 | sed 's/^.*NOTICE:  //' | grep -v '^ *$' ;;
+  test) { sql < tests/friends/attacks.sql && sql < tests/friends/direct.sql && sql < tests/friends/invite-places.sql && sql < tests/friends/alert-helpers.sql && sql < tests/friends/alerts.sql; } 2>&1 | sed 's/^.*NOTICE:  //' | grep -v '^ *$' ;;
   concurrency) . tests/friends/concurrency.sh ;;
   estimate) sql < tests/friends/estimate.sql ;;
   probe) { sql < tests/friends/alert-helpers.sql && sql < tests/friends/probe.sql; } 2>&1 | sed 's/^.*NOTICE:  //' | grep -v '^ *$' ;;

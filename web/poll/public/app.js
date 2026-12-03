@@ -1,4 +1,6 @@
 // 투표 페이지. XSS를 막기 위해 서버에서 받은 글자는 textContent로만 넣고 링크는 정해진 지도 주소만 연다.
+import { courseView, planView, today } from './course.js';
+
 const app = document.getElementById('app');
 const token = /^\/p\/([0-9a-f]{32})\/?$/.exec(location.pathname)?.[1] ?? null;
 const VOTER_KEY = 'poll-voter:';
@@ -78,11 +80,52 @@ let seq = 0;
 let watching = false;
 /** 마지막으로 그린 투표. 같으면 다시 그리지 않아 안내와 키보드 초점을 지킨다 */
 let drawn = '';
+/** 자정이 지나면 내일·오늘 표시가 바뀌므로 날짜도 비교한다 */
+const drawKey = (poll) => today() + JSON.stringify(poll);
+
+/** 코스: 순서대로 칸, 다음 칸까지 거리, 지도 링크 */
+function courseCard(course) {
+  return el('section', { class: 'course', 'aria-label': '코스' },
+    course.summary ? el('p', { class: 'muted', text: course.summary }) : null,
+    el('ol', {}, ...course.stops.map((s) => el('li', {},
+      el('div', { class: 'option' },
+        el('span', { class: 'badge', text: s.slot }),
+        el('div', { class: 'static' }, el('span', { class: 'name', text: s.place_name }), s.meta ? el('span', { class: 'meta', text: s.meta }) : null),
+        mapLinks(s)),
+      s.next ? el('p', { class: 'leg', text: s.next }) : null))));
+}
+
+/** 정한 약속: 장소와 날짜. 앱에서 열기만 크게 보여 준다 */
+function planHead(plan) {
+  const hint = el('p', { class: 'small', role: 'status' });
+  const open = plan.canOpenApp ? el('a', { class: 'primary open', href: `lifecuration://poll/received?token=${token}`, text: '앱에서 열기' }) : null;
+  // 앱으로 넘어가면 페이지가 가려진다. 그대로면 여는 방법을 안내한다
+  if (open) {
+    open.onclick = () => setTimeout(() => {
+      if (document.visibilityState === 'visible') hint.textContent = '앱이 열리지 않으면 이 페이지를 Safari나 Chrome에서 열고 다시 눌러 주세요. 앱이 없어도 약속은 여기에서 볼 수 있어요.';
+    }, 1500);
+  }
+  return el('section', { class: 'plan', 'aria-label': '약속' },
+    el('p', { class: 'where', text: plan.place.place_name }),
+    el('p', { class: 'when' }, document.createTextNode(plan.date), plan.dayText ? el('span', { class: `day ${plan.day}`, text: plan.dayText }) : null),
+    open, hint);
+}
+
+function placeCard(o) {
+  return el('div', { class: 'option' },
+    el('div', { class: 'static' }, el('span', { class: 'name', text: o.place_name }), el('span', { class: 'meta', text: [o.category, o.address].filter(Boolean).join(' · ') })),
+    mapLinks(o));
+}
 
 function render(poll, notice, focus = false) {
-  drawn = JSON.stringify(poll);
-  document.title = `${poll.title} · Life Curation`;
-  const decided = poll.options.find((o) => o.position === poll.decided) ?? null;
+  // 다시 불러와도 펼친 결과를 접지 않는다
+  const opened = app.querySelector('details')?.open === true;
+  drawn = drawKey(poll);
+  const course = courseView(poll);
+  const plan = planView(poll, today());
+  const decided = plan?.place ?? null;
+  const heading = plan ? plan.title : poll.title;
+  document.title = `${heading} · Life Curation`;
   const voted = poll.my_votes.length > 0;
   const canVote = !poll.closed && (!voted || editing);
   const picked = new Set(poll.my_votes);
@@ -120,7 +163,7 @@ function render(poll, notice, focus = false) {
     return card;
   });
 
-  const status = decided ? `${decided.place_name}(으)로 정했어요. 시들기 전에, 같이 가요.` : poll.closed ? '투표가 끝났어요. 장소가 정해지면 이 링크에서 볼 수 있어요.' : `${deadline(poll.closes_at)}에 마감해요.`;
+  const status = decided ? '같이 갈 곳을 정했어요.' : poll.closed ? '투표가 끝났어요. 장소가 정해지면 이 링크에서 볼 수 있어요.' : `${deadline(poll.closes_at)}에 마감해요.`;
   const people = typeof poll.voters === 'number' ? (poll.closed ? ` 모두 ${poll.voters}명이 투표했어요.` : ` 지금까지 ${poll.voters}명이 투표했어요.`) : '';
   const fields = el('fieldset', {}, el('legend', { text: canVote ? '가고 싶은 곳을 모두 골라 주세요' : '투표 결과' }), ...options);
   const form = el('form', {}, fields);
@@ -147,13 +190,16 @@ function render(poll, notice, focus = false) {
   if (canVote) form.append(submit);
   sync();
 
-  const title = el('h1', { text: poll.title, tabindex: '-1' });
+  const title = el('h1', { text: heading, tabindex: '-1' });
+  const statusLine = el('p', { class: 'muted', text: status + people });
+  const removed = poll.removed > 0 ? el('p', { class: 'muted', text: `만든 사람이 장소를 지우거나 고쳐서 후보 ${poll.removed}곳이 빠졌어요.` }) : null;
+  const message = notice ? el('p', { role: 'status', text: notice }) : null;
+  const body = plan
+    ? [message, planHead(plan), course ? courseCard(course) : placeCard(plan.place), el('details', { open: opened }, el('summary', { text: '투표 결과 보기' }), el('p', { class: 'name', text: poll.title }), statusLine, removed, form)]
+    : [statusLine, removed, message, form];
   app.replaceChildren(...[
     title,
-    el('p', { class: 'muted', text: status + people }),
-    poll.removed > 0 ? el('p', { class: 'muted', text: `만든 사람이 장소를 지우거나 고쳐서 후보 ${poll.removed}곳이 빠졌어요.` }) : null,
-    notice ? el('p', { role: 'status', text: notice }) : null,
-    form,
+    ...body,
     !poll.closed && voted && !editing ? el('button', { class: 'text', type: 'button', text: '다시 고르기', onclick: () => { editing = true; seq += 1; render(poll, undefined, true); } }) : null,
     !poll.closed && voted && !editing ? el('button', { class: 'text', type: 'button', text: '결과 새로 보기', onclick: () => load(undefined, true) }) : null,
     footer(),
@@ -194,7 +240,7 @@ function footer() {
     })), send);
   };
   return el('footer', {},
-    el('p', { class: 'small', text: '이름이나 로그인 없이 투표해요. 중복 투표와 도배를 막으려고 IP 주소와 브라우저 값의 해시를 저장해요. 만든 지 14일이 지나면 투표를 열 수 없고, 그 뒤 순서대로 지워요.' }),
+    el('p', { class: 'small', text: '이름이나 로그인 없이 투표해요. 중복 투표와 도배를 막으려고 IP 주소와 브라우저 값의 해시를 저장해요. 만든 지 14일까지 열리고, 날짜를 정한 약속은 날짜 3일 뒤까지(만든 날부터 최대 104일) 열려요. 그 뒤 순서대로 지워요.' }),
     open, box,
     el('p', {},
       el('a', { class: 'small', href: '/privacy', target: '_blank', rel: 'noopener noreferrer', text: '개인정보 처리 안내' }), ' ',
@@ -208,7 +254,7 @@ async function refresh() {
   try {
     const r = await api('view');
     // 기다리는 동안 다시 고르기나 신고를 눌렀으면 그리지 않는다
-    if (mine === seq && watching && !app.querySelector('footer fieldset') && JSON.stringify(r.poll) !== drawn) render(r.poll, undefined, app.contains(document.activeElement));
+    if (mine === seq && watching && !app.querySelector('footer fieldset') && drawKey(r.poll) !== drawn) render(r.poll, undefined, app.contains(document.activeElement));
   } catch (err) {
     // 지웠거나 신고로 닫힌 투표는 남기지 않는다. 그 밖에는 보고 있던 결과를 그대로 둔다
     if (mine === seq && watching && err.code === 'NOT_FOUND') problem('볼 수 없는 투표예요', '기간이 지났거나 만든 사람이 지운 투표예요.', false);

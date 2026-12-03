@@ -3,14 +3,11 @@
 // 시크릿이 없거나 다르면 404 (꺼진 것과 구분하지 않는다). 로그에는 수만 기록하고 토큰·회원·장소는 기록하지 않는다.
 import type { FetchLike } from "../_shared/types.ts";
 import { normalizeSupabaseUrl } from "../_shared/supabase.ts";
+import { BATCH_SIZE, EXPO_RECEIPTS_ENDPOINT, EXPO_SEND_ENDPOINT, EXPO_TIMEOUT_MS, PUSH_TTL_SECONDS, createExpoSender, errorCode, errorStatus, postExpo } from "../_shared/expoPush.ts";
+import type { PushStatus } from "../_shared/expoPush.ts";
+export { EXPO_PROJECT, EXPO_RECEIPTS_ENDPOINT, EXPO_SEND_ENDPOINT, foreignTokens } from "../_shared/expoPush.ts";
 
-export const EXPO_SEND_ENDPOINT = "https://exp.host/--/api/v2/push/send";
-export const EXPO_RECEIPTS_ENDPOINT = "https://exp.host/--/api/v2/push/getReceipts";
 export const MIN_SECRET_LENGTH = 32;
-/** 이 앱의 Expo 프로젝트 (app/app.json의 owner와 slug). 다른 프로젝트의 토큰을 구분한다 */
-export const EXPO_PROJECT = "@seonghun127s-team/life-curation";
-/** Expo 한 요청 상한 */
-export const BATCH_SIZE = 100;
 /** 한 번 실행에서 비교하는 회원 수와 보내는 묶음 수. 나머지는 20분 뒤 실행이 맡는다 */
 export const MAX_PREPARE = 300;
 export const MAX_BATCHES = 10;
@@ -28,11 +25,8 @@ const AUTH_WAIT_MS = 2_000;
 /** 인증만 확인하는 요청의 티켓 (없는 티켓) */
 const NO_TICKET = "00000000-0000-0000-0000-000000000000";
 const RPC_TIMEOUT_MS = 10_000;
-const EXPO_TIMEOUT_MS = 15_000;
 /** 비교에 사용하는 시간. 발송 시간을 남긴다 */
 const PREPARE_BUDGET_MS = 40_000;
-/** 늦게 도착하지 않게 세 시간 뒤에는 버린다 */
-const TTL_SECONDS = 3 * 3_600;
 
 export interface FriendAlertDeps {
   fetch: FetchLike;
@@ -53,10 +47,9 @@ interface Claimed {
   pairId: string | null;
 }
 
-type Status = "sent" | "retry" | "failed" | "done" | "gone";
 interface Result {
   id: string;
-  status: Status;
+  status: PushStatus;
   ticket?: string;
 }
 
@@ -78,7 +71,7 @@ export function pushMessage(c: Claimed): Record<string, unknown> {
     title: "둘 다 찜한 곳이 생겼어요",
     body: `친구와 함께 저장한 곳이 ${c.count}곳 있어요. 시들기 전에 이야기해 보세요.`,
     data: { url: c.pairId ? `lifecuration://friends/${c.pairId}` : "lifecuration://friends" },
-    ttl: TTL_SECONDS,
+    ttl: PUSH_TTL_SECONDS,
     // 결과를 알 수 없어 다시 보내도 화면에는 하나만 남는다
     collapseId: "friend-overlap",
   };
@@ -91,47 +84,6 @@ export function parseClaims(raw: unknown): Claimed[] {
       ? [{ id: v.id, token: v.token, count: v.count, pairId: typeof v.pair_id === "string" ? v.pair_id : null }]
       : []
   );
-}
-
-/** Expo 티켓 하나 → 결과 */
-export function ticketResult(id: string, ticket: unknown): Result {
-  if (isObject(ticket) && ticket.status === "ok" && typeof ticket.id === "string") return { id, status: "sent", ticket: ticket.id };
-  return errorResult(id, ticket);
-}
-
-function errorCode(v: unknown): unknown {
-  return isObject(v) && isObject(v.details) ? v.details.error : null;
-}
-
-function errorResult(id: string, v: unknown): Result {
-  return { id, status: errorStatus(v) };
-}
-
-function errorStatus(v: unknown): Status {
-  const code = errorCode(v);
-  if (code === "DeviceNotRegistered") return "gone";
-  return code === "MessageRateExceeded" ? "retry" : "failed";
-}
-
-/**
- * PUSH_TOO_MANY_EXPERIENCE_IDS의 프로젝트별 토큰에서 다른 프로젝트의 토큰. 문서는 details가 프로젝트 이름과 토큰의 대응이라고만 적어
- * 값이 배열이나 문자열이 아니거나 우리 프로젝트가 없으면 빈 집합 (나눠 보내는 방법으로 돌아간다)
- */
-export function foreignTokens(body: unknown, project: string): Set<string> {
-  const none = new Set<string>();
-  const errors = isObject(body) && Array.isArray(body.errors) ? body.errors : [];
-  const found = errors.find((e) => isObject(e) && e.code === "PUSH_TOO_MANY_EXPERIENCE_IDS");
-  if (!isObject(found) || !isObject(found.details)) return none;
-  const own = new Set<string>();
-  const foreign = new Set<string>();
-  for (const [name, raw] of Object.entries(found.details)) {
-    const tokens: unknown[] = Array.isArray(raw) ? raw : [raw];
-    if (tokens.some((t) => typeof t !== "string")) return none;
-    for (const t of tokens as string[]) (name === project ? own : foreign).add(t);
-  }
-  if (own.size === 0) return none;
-  for (const t of own) foreign.delete(t);
-  return foreign;
 }
 
 export async function handleFriendAlerts(req: Request, deps: FriendAlertDeps): Promise<Response> {
@@ -160,22 +112,11 @@ export async function handleFriendAlerts(req: Request, deps: FriendAlertDeps): P
       throw new Error(`${name} invalid JSON`);
     }
   };
-  const expo = (url: string, body: unknown): Promise<Response> =>
-    deps.fetch(url, {
-      method: "POST",
-      headers: {
-        Accept: "application/json",
-        "Content-Type": "application/json",
-        ...(deps.expoAccessToken ? { Authorization: `Bearer ${deps.expoAccessToken}` } : {}),
-      },
-      body: JSON.stringify(body),
-      redirect: "manual",
-      signal: AbortSignal.timeout(EXPO_TIMEOUT_MS),
-    });
+  const expo = (url: string, body: unknown): Promise<Response> => postExpo(deps.fetch, deps.expoAccessToken, url, body);
 
   const begun = nowMs();
   const left = () => RUN_BUDGET_MS - (nowMs() - begun);
-  const count: Record<Status, number> = { sent: 0, retry: 0, failed: 0, done: 0, gone: 0 };
+  const count: Record<PushStatus, number> = { sent: 0, retry: 0, failed: 0, done: 0, gone: 0 };
   let unsaved: Result[] = [];
   /** 자격 증명 오류로 거절된 기기 수. 회원이 만들 수 있는 값이라 로그에만 남긴다 */
   let denied = 0;
@@ -216,53 +157,21 @@ export async function handleFriendAlerts(req: Request, deps: FriendAlertDeps): P
   };
 
   let requests = 0;
-  let accepted = false;
-  /** 한 묶음을 보내고 바로 결과를 기록한다. 요청 자체가 거절되면(다른 프로젝트의 토큰이 섞임 등) 나눠 보내 나머지를 살린다 */
-  const send = async (items: Claimed[]): Promise<void> => {
-    const all = (status: Status) => report(items.map((c) => ({ id: c.id, status })));
-    // 남은 시간이나 요청 수가 없으면 다음 실행에 맡긴다
-    if (requests >= MAX_SEND_REQUESTS || left() < EXPO_TIMEOUT_MS + RPC_TIMEOUT_MS) return all("retry");
-    requests += 1;
-    let res: Response;
-    try {
-      res = await expo(EXPO_SEND_ENDPOINT, items.map(pushMessage));
-    } catch {
-      return all("retry");
-    }
-    if (res.status === 429 || res.status >= 500) return all("retry");
-    if (!res.ok) {
-      log(`[friend-alerts] send status=${res.status} size=${items.length}`);
-      // 인증 거절은 나눠도 같다
-      if (res.status === 401 || res.status === 403) return all("failed");
-      let body: unknown = null;
-      try {
-        body = await res.json();
-      } catch {
-        // 아래의 나눠 보내기로 처리한다
-      }
-      const foreign = foreignTokens(body, EXPO_PROJECT);
-      const keep = items.filter((c) => !foreign.has(c.token));
-      if (keep.length > 0 && keep.length < items.length) {
-        await report(items.filter((c) => foreign.has(c.token)).map((c) => ({ id: c.id, status: "gone" as const })));
-        return send(keep);
-      }
-      // 같은 형식의 다른 메시지가 통과했으면 이 토큰이 잘못된 것이라 지운다
-      if (items.length === 1) return all(accepted ? "gone" : "failed");
-      const half = Math.ceil(items.length / 2);
-      await send(items.slice(0, half));
-      return send(items.slice(half));
-    }
-    let data: unknown;
-    try {
-      data = ((await res.json()) as { data?: unknown } | null)?.data;
-    } catch {
-      data = null;
-    }
-    if (!Array.isArray(data) || data.length !== items.length) return all("failed");
-    accepted = true;
-    denied += (data as unknown[]).filter((t) => errorCode(t) === "InvalidCredentials").length;
-    return report(items.map((c, i) => ticketResult(c.id, (data as unknown[])[i])));
-  };
+  // 남은 시간이나 요청 수가 없으면 다음 실행에 맡긴다
+  const send = createExpoSender<Claimed>({
+    post: (messages) => expo(EXPO_SEND_ENDPOINT, messages),
+    message: pushMessage,
+    take: () => {
+      if (requests >= MAX_SEND_REQUESTS || left() < EXPO_TIMEOUT_MS + RPC_TIMEOUT_MS) return false;
+      requests += 1;
+      return true;
+    },
+    report: (outcomes) => report(outcomes.map(({ item, ...r }) => ({ id: item.id, ...r }))),
+    onDenied: (n) => {
+      denied += n;
+    },
+    log: (line) => log(`[friend-alerts] ${line}`),
+  });
 
   let prepared = 0;
   let failedStep: string | null = null;
@@ -290,8 +199,8 @@ export async function handleFriendAlerts(req: Request, deps: FriendAlertDeps): P
       if (!isObject(r)) continue;
       if (errorCode(r) === "InvalidCredentials") denied += 1;
       // 영수증의 MessageRateExceeded는 다시 보내지 않는다 (이미 보낸 것으로 세었다)
-      const e = errorResult(id, r);
-      results.push(r.status === "ok" ? { id, status: "done" } : e.status === "retry" ? { id, status: "failed" } : e);
+      const e = errorStatus(r);
+      results.push({ id, status: r.status === "ok" ? "done" : e === "retry" ? "failed" : e });
     }
     await report(results);
   });

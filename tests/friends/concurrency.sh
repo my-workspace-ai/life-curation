@@ -40,6 +40,114 @@ for round in 1 2 3 4 5; do
   [ "$blocked" = 0 ] || [ "$active" = 0 ] || { echo "차단했는데 연결이 남음"; exit 1; }
   echo "ok 동시성 ${round}회차 (차단 $blocked, 연결 $active)"
 done
+# 4-1. 바로 연결: 동시 수락, 두 번 누르기, 빌드 8 수락과 섞인 수락, 서로 초대, 10명 상한, 차단·취소·탈퇴 경합
+field() { echo "$1" | sed "s/.*\"$2\": \"\([^\"]*\)\".*/\1/"; }
+direct() { q "$(login "$1") select (public.friend_create_direct_invite())::text"; }
+# 오류의 종류(교착 등)가 남도록 마지막 줄만 자르지 않는다
+qa() { sql -At -c "set client_min_messages = error" -c "$1" 2>&1 | grep -v '^CONTEXT' || true; }
+join() { qa "$(login "$1") select public.friend_join_invite('$2', '나')::text"; }
+clean() { if grep -q 'deadlock\|duplicate\|23503\|foreign key' "$tmp"/d* 2>/dev/null; then echo "바로 연결 교착 또는 키 오류"; cat "$tmp"/d*; exit 1; fi; }
+fresh() { clean; sql -c "delete from public.friend_invites where true" -c "delete from public.friend_pairs where true" -c "delete from public.friend_blocks where true" >/dev/null; rm -f "$tmp/d1" "$tmp/d2" "$tmp/d3" "$tmp/d4" "$tmp/d5" "$tmp/d6"; }
+for n in 1 2 3 4 5; do sql -c "select t.member($n)" -c "select t.login($n)" -c "select public.friend_set_profile('가', false)" >/dev/null; done
+for round in 1 2 3 4 5; do
+  fresh; code=$(field "$(direct 1)" code)
+  for k in 1 2 3 4 5 6; do join $((2 + k % 3)) "$code" >"$tmp/d$k" & done; wait
+  [ "$(q "select count(*) from public.friend_pairs where active and unseen_by = t.uid(1)")" = 1 ] || { echo "바로 연결: 동시 수락이 한 명이 아님"; cat "$tmp"/d*; exit 1; }
+  # 먼저 온 한 명은 두 번 눌러도 두 응답 모두 연결, 나머지는 모두 NOT_FOUND
+  [ "$(cat "$tmp"/d* | grep -c connected)" = 2 ] && [ "$(cat "$tmp"/d* | grep -c NOT_FOUND)" = 4 ] || { echo "바로 연결: 응답이 다름"; cat "$tmp"/d*; exit 1; }
+  # 새 앱의 수락과 빌드 8의 수락이 같은 초대에 동시에 온다
+  fresh; code=$(field "$(direct 1)" code)
+  join 2 "$code" >"$tmp/d1" & qa "$(login 3) select public.friend_accept_invite('$code', '다')::text" >"$tmp/d2" & qa "$(login 2) select public.friend_accept_invite('$code', '다')::text" >"$tmp/d3" & wait
+  [ "$(q "select (select count(*) from public.friend_pairs where active) + (select count(*) from public.friend_invites where status = 'accepted')")" = 1 ] || { echo "섞인 수락이 한 명이 아님"; cat "$tmp"/d*; exit 1; }
+  if grep -q 'deadlock\|duplicate' "$tmp"/d*; then echo "바로 연결 교착"; cat "$tmp"/d*; exit 1; fi
+  # 서로 초대하고 동시에 수락
+  fresh; a=$(field "$(direct 1)" code); b=$(field "$(direct 2)" code)
+  join 2 "$a" >"$tmp/d1" & join 1 "$b" >"$tmp/d2" & wait
+  [ "$(cat "$tmp"/d1 "$tmp"/d2 | grep -c connected)" = 1 ] && grep -q ALREADY_FRIENDS "$tmp"/d1 "$tmp"/d2 || { echo "서로 초대"; cat "$tmp"/d*; exit 1; }
+  # 초대한 사람이 9명일 때 세 초대를 동시에 수락
+  fresh
+  sql -c "insert into auth.users (id, created_at) select t.uid(n), now() from generate_series(20, 28) n on conflict do nothing" -c "insert into public.friend_profiles (user_id, nickname) select t.uid(n), '가' from generate_series(20, 28) n on conflict do nothing" \
+    -c "insert into public.friend_pairs (user_a, user_b, requested_at, accepted_at) select t.uid(1), t.uid(n), now(), now() from generate_series(20, 28) n" >/dev/null
+  a=$(field "$(direct 1)" code); b=$(field "$(direct 1)" code); c=$(field "$(direct 1)" code)
+  join 2 "$a" >"$tmp/d1" & join 3 "$b" >"$tmp/d2" & join 4 "$c" >"$tmp/d3" & wait
+  [ "$(q "select public.friend_count(t.uid(1))")" = 10 ] || { echo "동시 수락으로 10명을 넘음"; cat "$tmp"/d*; exit 1; }
+  # 수락한 사람이 9명일 때 세 사람의 초대를 동시에 수락
+  fresh
+  sql -c "insert into public.friend_pairs (user_a, user_b, requested_at, accepted_at) select t.uid(5), t.uid(n), now(), now() from generate_series(20, 28) n" >/dev/null
+  a=$(field "$(direct 1)" code); b=$(field "$(direct 2)" code); c=$(field "$(direct 3)" code)
+  join 5 "$a" >"$tmp/d1" & join 5 "$b" >"$tmp/d2" & join 5 "$c" >"$tmp/d3" & wait
+  [ "$(q "select public.friend_count(t.uid(5))")" = 10 ] || { echo "한 사람의 동시 수락으로 10명을 넘음"; cat "$tmp"/d*; exit 1; }
+  # 지난 연결의 차단과 수락
+  fresh; code=$(field "$(direct 1)" code); join 2 "$code" >/dev/null; pid=$(q "select id from public.friend_pairs"); q "$(login 1) select public.friend_disconnect('$pid')" >/dev/null
+  code=$(field "$(direct 1)" code)
+  join 2 "$code" >"$tmp/d1" & qa "$(login 1) select public.friend_block('$pid', null)" >"$tmp/d2" & qa "$(login 2) select public.friend_block('$pid', null)" >"$tmp/d3" & wait
+  [ "$(q "select count(*) from public.friend_blocks")" = 2 ] && [ "$(q "select count(*) from public.friend_pairs where active or unseen_by is not null")" = 0 ] || { echo "차단했는데 바로 연결이 남음"; cat "$tmp"/d*; exit 1; }
+  # 취소와 수락, 확인과 끊기
+  fresh; inv=$(direct 1); code=$(field "$inv" code); id=$(field "$inv" id)
+  join 2 "$code" >"$tmp/d1" & qa "$(login 1) select public.friend_cancel_invite('$id')" >"$tmp/d2" & wait
+  [ "$(cat "$tmp"/d1 | grep -c connected)" = "$(q "select count(*) from public.friend_pairs where active")" ] || { echo "취소와 수락이 엇갈림"; cat "$tmp"/d*; exit 1; }
+  pid=$(q "select coalesce((select id from public.friend_pairs limit 1), t.uid(0))")
+  qa "$(login 1) select public.friend_ack_friends(array['$pid'::uuid])" >"$tmp/d3" & qa "$(login 2) select public.friend_disconnect('$pid')" >"$tmp/d4" & wait
+  # 초대한 사람·수락한 사람의 탈퇴와 수락
+  for who in 1 2; do
+    fresh; code=$(field "$(direct 1)" code)
+    join 2 "$code" >"$tmp/d1" & qa "delete from auth.users where id = t.uid($who)" >"$tmp/d2" & wait
+    if grep -q 'deadlock\|23503\|foreign key' "$tmp"/d*; then echo "탈퇴와 수락 경합"; cat "$tmp"/d*; exit 1; fi
+    [ "$(q "select count(*) from public.friend_pairs")" = 0 ] || { echo "탈퇴한 회원의 연결이 남음"; exit 1; }
+    sql -c "select t.member($who)" -c "select t.login($who)" -c "select public.friend_set_profile('가', false)" >/dev/null
+  done
+done
+clean
+echo "ok 바로 연결 동시성 5회"
+# 탈퇴 트랜잭션이 커밋되기 전에 기다리던 수락은 연결도 외래 키 오류도 남기지 않는다
+for who in 1 2; do
+  fresh; code=$(field "$(direct 1)" code)
+  sql -At -c "begin" -c "delete from auth.users where id = t.uid($who)" -c "select pg_sleep(2)" -c "commit" >/dev/null 2>&1 &
+  sleep 1; out=$(join 2 "$code"); wait
+  case "$out" in *NOT_FOUND*|*'로그인 필요'*) ;; *) echo "탈퇴를 기다린 수락: $out"; exit 1 ;; esac
+  sql -c "select t.member($who)" -c "select t.login($who)" -c "select public.friend_set_profile('가', false)" >/dev/null
+done
+echo "ok 탈퇴를 기다린 수락은 연결하지 않음"
+fresh
+# 4-2. 수락하면서 저장: 두 번 누르기, 서로 초대, 초대한 사람의 장소 삭제·수정·숨기기·탈퇴, 수락한 사람의 게시물 삭제와 경합
+withp() { q "$(login "$1") select (public.friend_create_direct_invite(array(select (e ->> 'place_id')::uuid from jsonb_array_elements(public.friend_invite_candidates()) e limit 5)))::text"; }
+joinp() { qa "$(login "$1") select public.friend_join_invite('$2', '나', array[0,1,2,3,4])::text"; }
+ready() {
+  fresh; sql -c "delete from auth.users where id in (t.uid(31), t.uid(32))" >/dev/null
+  for n in 31 32; do sql -c "select t.member($n)" -c "select t.login($n)" -c "select public.friend_set_profile('가', false)" >/dev/null; done
+  for k in 1 2 3 4 5; do sql -c "select t.save(31, '초대$k호집', 36.5 + $k * 0.01, 127)" -c "select t.save(32, '맞초대$k호집', 36.8 + $k * 0.01, 127)" >/dev/null; done
+}
+for round in 1 2 3 4 5; do
+  ready; code=$(field "$(withp 31)" code)
+  for k in 1 2 3 4; do joinp 32 "$code" >"$tmp/d$k" & done; wait
+  [ "$(grep -l connected "$tmp"/d* | wc -l | tr -d ' ')" = 4 ] && [ "$(q "select count(*) || ' ' || count(distinct post_id) from public.places where user_id = t.uid(32) and place_name like '초대%'")" = "5 1" ] \
+    && [ "$(q "select count(*) from public.friend_matches")" = 5 ] || { echo "저장하는 수락을 여러 번 누름"; cat "$tmp"/d*; exit 1; }
+  ready; a=$(field "$(withp 31)" code); b=$(field "$(withp 32)" code)
+  joinp 32 "$a" >"$tmp/d1" & joinp 31 "$b" >"$tmp/d2" & wait
+  [ "$(cat "$tmp"/d1 "$tmp"/d2 | grep -c connected)" = 1 ] && [ "$(q "select count(*) from public.places p join public.posts o on o.id = p.post_id where o.source_platform = 'friend'")" = 5 ] || { echo "서로 초대하고 저장"; cat "$tmp"/d*; exit 1; }
+  ready; code=$(field "$(withp 31)" code)
+  joinp 32 "$code" >"$tmp/d1" &
+  qa "delete from public.posts where user_id = t.uid(31) and id in (select post_id from public.places where place_name in ('초대1호집', '초대2호집'))" >"$tmp/d2" &
+  qa "update public.places set place_name = '고친집', origin = 'user' where user_id = t.uid(31) and place_name = '초대3호집'" >"$tmp/d3" &
+  qa "$(login 31) select public.friend_set_place_excluded((select id from public.places where user_id = t.uid(31) and place_name = '초대4호집'), true)" >"$tmp/d4" &
+  qa "$(login 32) delete from public.posts where user_id = t.uid(32)" >"$tmp/d5" & wait
+  grep -q connected "$tmp/d1" || { echo "삭제와 저장하는 수락"; cat "$tmp"/d*; exit 1; }
+  pid=$(q "select id from public.friend_pairs")
+  [ "$(q "select count(*) from public.friend_visible_matches('$pid') v join public.places p on p.id in (v.place_a, v.place_b) and p.user_id = t.uid(31) and p.place_name <> '초대5호집'")" = 0 ] || { echo "지우거나 고치거나 숨긴 곳이 보임"; exit 1; }
+  for who in 31 32; do
+    ready; code=$(field "$(withp 31)" code)
+    joinp 32 "$code" >"$tmp/d1" & qa "delete from auth.users where id = t.uid($who)" >"$tmp/d2" & q "select public.friend_public_invite('$code')::text" >/dev/null & wait; clean
+    [ "$(q "select count(*) from public.friend_pairs")" = 0 ] && [ "$(q "select count(*) from public.places where user_id = t.uid($who)")" = 0 ] || { echo "탈퇴와 저장하는 수락"; cat "$tmp"/d*; exit 1; }
+  done
+done
+# 초대한 사람의 장소가 잠겨 있으면 기다리지 않고 나머지를 저장한다
+ready; code=$(field "$(withp 31)" code)
+sql -At -c "begin" -c "delete from public.places where user_id = t.uid(31) and place_name = '초대1호집'" -c "select pg_sleep(3)" -c "rollback" >/dev/null 2>&1 &
+sleep 1; t0=$(date +%s); joinp 32 "$code" >"$tmp/d1"; t1=$(date +%s)
+[ $((t1 - t0)) -lt 2 ] && grep -q connected "$tmp/d1" && [ "$(q "select count(*) from public.places where user_id = t.uid(32) and place_name like '초대%'")" = 4 ] || { echo "잠긴 장소를 기다림"; cat "$tmp/d1"; exit 1; }
+wait
+fresh; sql -c "delete from auth.users where id in (t.uid(31), t.uid(32))" >/dev/null
+echo "ok 수락하면서 저장 동시성 5회"
 # 5. 비교 중 장소 삭제와 계정 삭제: 오류와 교착이 없다
 sql >/dev/null <<'X'
 delete from public.friend_invites; delete from public.friend_pairs; delete from public.friend_blocks;

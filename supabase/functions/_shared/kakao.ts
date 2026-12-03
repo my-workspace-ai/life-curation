@@ -105,28 +105,29 @@ export interface NearbySuggestion extends SearchResult {
   distance_m: number;
 }
 
-/** 카테고리 검색 요청 URL (x=경도, y=위도, 거리순). 키는 헤더로만 */
-export function categorySearchUrl(code: KakaoCategoryCode, lat: number, lng: number, radiusM = NEARBY_KAKAO_RADIUS_M, size = KAKAO_SIZE_MAX): string {
+/** 카테고리 검색 요청 URL (x=경도, y=위도, 기본 거리순). 키는 헤더로만 */
+export function categorySearchUrl(code: KakaoCategoryCode, lat: number, lng: number, radiusM = NEARBY_KAKAO_RADIUS_M, size = KAKAO_SIZE_MAX, sort: "distance" | "accuracy" = "distance"): string {
   const n = Math.max(1, Math.min(KAKAO_SIZE_MAX, Math.floor(size)));
   const params = new URLSearchParams({
     category_group_code: code,
     x: String(lng),
     y: String(lat),
     radius: String(Math.round(radiusM)),
-    sort: "distance",
+    sort,
     size: String(n),
   });
   return `${KAKAO_CATEGORY_URL}?${params}`;
 }
 
-/** 카테고리 검색 → documents 배열 (원본, 거리순). 반경 기본값은 주변 추천 800m. 실패는 KakaoError (기본 타임아웃 3초) */
+/** 카테고리 검색 → documents 배열 (원본, 기본 거리순). 반경 기본값은 주변 추천 800m. 실패는 KakaoError (기본 타임아웃 3초) */
 export function searchCategory(
   code: KakaoCategoryCode,
   center: { lat: number; lng: number },
   opts: KakaoSearchOptions,
   radiusM: number = NEARBY_KAKAO_RADIUS_M,
+  sort: "distance" | "accuracy" = "distance",
 ): Promise<unknown[]> {
-  return kakaoDocuments(categorySearchUrl(code, center.lat, center.lng, radiusM, opts.size ?? KAKAO_SIZE_MAX), "카카오 카테고리 검색", opts);
+  return kakaoDocuments(categorySearchUrl(code, center.lat, center.lng, radiusM, opts.size ?? KAKAO_SIZE_MAX, sort), "카카오 카테고리 검색", opts);
 }
 
 /**

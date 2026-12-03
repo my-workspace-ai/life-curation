@@ -61,7 +61,7 @@ supabase functions deploy places --no-verify-jwt   # 장소 편집·검색·주�
 supabase secrets set KAKAO_REST_API_KEY=<REST API 키>
 ```
 
-마이그레이션은 아래 순서로 적용한다. 함수 배포보다 먼저 적용한다. 2026-12-03 기준 운영 DB에는 `20261202230000`까지 적용했다(`20261202190000`은 보류).
+마이그레이션은 아래 순서로 적용한다. 함수 배포보다 먼저 적용한다. 2026-12-03 기준 운영 DB에는 `20261203000000`까지 적용했다(`20261202190000`은 보류).
 
 | 파일 | 내용 |
 |---|---|
@@ -83,6 +83,17 @@ supabase secrets set KAKAO_REST_API_KEY=<REST API 키>
 | `20261202210000_bookmark_drawer.sql` | 책갈피 서랍. 투표 테이블이 없으면 적용이 실패한다 |
 | `20261202220000_friends_overlap.sql` | 친구 연결, 둘 다 찜한 곳 |
 | `20261202230000_friend_alerts.sql` | 저장할 때의 겹침 안내, 저녁 알림 |
+| `20261203000000_friend_alert_ran_where.sql` | 저녁 알림의 실행 기록 보완 |
+| `20261203010000_poll_course.sql` | 투표에 코스 붙이기 |
+| `20261203020000_plan_date.sql` | 약속 날짜와 링크 기간 |
+| `20261203030000_received_plans.sql` | 받은 약속 담기 |
+| `20261203120000_friend_direct_invite.sql` | 수락하면 바로 연결. 확인 숫자는 빌드 8이 만들거나 수락한 초대에만 사용한다 |
+| `20261203140000_friend_invite_places.sql` | 초대에 붙이는 장소와 수락하면서 저장하기. `20261203120000` 다음에 적용한다 |
+| `20261203150000_feedback.sql` | 의견 보내기와 관리자 의견 탭 |
+| `20261203160000_plan_shares.sql` | 친구에게 약속 보내기. `20261203030000`과 `20261203140000` 다음에 적용한다 |
+
+빌드 9의 일곱 개(`20261203010000` → `20261203020000` → `20261203030000` → `20261203120000` → `20261203140000` → `20261203150000` → `20261203160000`)를 반영하는 순서는 6-6절에 있다.
+
 Project ref와 publishable 키 위치는 스크립트가 안내한다. **secret / service_role 키는 앱에 넣지 않는다.**
 
 ## 5. 내 폰에서 앱 실행
@@ -232,6 +243,15 @@ curl -s -X POST https://txxxapjwlakspgzydgtl.supabase.co/functions/v1/polls -H '
 curl -s https://life-curation-poll.lifecuration.workers.dev/f | grep -o '친구의 초대' | head -1; curl -sI https://life-curation-poll.lifecuration.workers.dev/og.png | grep -i content-type
 ```
 
+8. 초대 페이지에 초대한 사람의 장소를 보이려면 `20261203140000`을 적용하고 아래 함수를 배포한다. `web/poll`은 빌드 9 앱 다음에 배포한다(6-6절). 시크릿은 투표 함수의 `POLL_WEB_BASE_URL`과 `ANALYZE_IP_SALT`를 함께 사용한다. 7절의 Secrets를 등록하면 CI가 함께 배포한다. 함수가 없으면 페이지는 장소 없이 지금의 초대장을 보인다. 설치 주소가 정해지면 `web/poll/public/config.js`의 `APP_INSTALL_URL`에 적는다.
+
+```bash
+supabase functions deploy friend-invite --no-verify-jwt
+curl -s -X POST https://txxxapjwlakspgzydgtl.supabase.co/functions/v1/friend-invite -H 'content-type: application/json' -d '{"code":"0000000000000000"}'
+```
+
+`NOT_FOUND`가 나오면 정상이다. 멈출 때는 `supabase functions delete friend-invite`를 실행한다.
+
 ## 6-4. 저녁 겹침 알림 (빌드 8, 사용자가 직접)
 아래를 마치기 전에는 알림을 보내지 않는다. 저장할 때의 안내와 친구 목록은 마이그레이션(`20261202220000`, `20261202230000`, `20261203000000`)과 빌드 8만으로 동작한다. 시크릿 값은 대화나 저장소에 적지 않는다.
 
@@ -276,33 +296,72 @@ APNs 키가 없거나 잘못되면 스위치는 켜지지만 알림이 도착하
 
 ## 6-5. 친구 연결과 저녁 알림 되돌리기 (사용자가 직접)
 
-**친구 연결, 초대, 차단, 숨기기, 겹친 곳, 알림 등록이 모두 지워지며 복구할 수 없다.** 회원의 저장한 곳은 남는다. 화면에서 감추기만 하려면 `docs/product/friends-overlap.md` 9절 6번처럼 앱 권한만 회수하고, 저녁 알림만 멈추려면 6-4의 6번을 실행한다.
+**친구 연결, 초대, 차단, 숨기기, 겹친 곳, 알림 등록이 모두 지워지며 복구할 수 없다.** 회원의 저장한 곳은 친구의 초대에서 저장한 것까지 남는다. 화면에서 감추기만 하려면 `docs/product/friends-overlap.md` 9절 6번처럼 앱 권한만 회수하고, 저녁 알림만 멈추려면 6-4의 6번을 실행한다.
 
-1. 이후 마이그레이션이 친구 테이블이나 함수를 사용하는지 확인한다. 사용하면 그 마이그레이션부터 되돌린다.
+1. 이후 마이그레이션이 친구 테이블이나 함수를 사용하는지 확인한다. 사용하면 그 마이그레이션부터 되돌린다. `20261203160000`을 적용했으면 6-6절의 "되돌리기" 1번을 먼저 실행한다.
 2. 지우기 전에 데이터를 백업한다. 파일에는 친구 관계와 기기 토큰이 있으므로 저장소에 넣지 않는다.
    ```bash
    supabase db dump --linked --data-only --schema public -f <저장소 밖의 경로>
    ```
-3. 저녁 작업을 멈춘다. `select cron.unschedule('friend-alerts');`를 실행하고 `supabase functions delete friend-alerts`로 함수를 지운다. 예약을 등록한 적이 없으면 건너뛴다. 다시 켜지 않을 생각이면 시크릿(`FRIEND_ALERT_SECRET`, `EXPO_ACCESS_TOKEN`)과 vault의 `friend_alert_url`, `friend_alert_secret`도 지운다.
+3. `supabase functions delete friend-invite`로 초대 페이지 조회를 지운다(배포하지 않았으면 건너뛴다). 저녁 작업을 멈춘다. `select cron.unschedule('friend-alerts');`를 실행하고 `supabase functions delete friend-alerts`로 함수를 지운다. 예약을 등록한 적이 없으면 건너뛴다. 다시 켜지 않을 생각이면 시크릿(`FRIEND_ALERT_SECRET`, `EXPO_ACCESS_TOKEN`)과 vault의 `friend_alert_url`, `friend_alert_secret`도 지운다.
 4. SQL Editor에서 `set lc.rollback = 'friends';`를 첫 줄에 적고 `scripts/rollback/friends_down.sql`의 내용을 이어 붙여 한 번에 실행한다. 확인 값이 없거나 다른 객체가 의존하면 아무것도 지우지 않고 실패한다. 다른 요청이 5초 넘게 테이블을 잠그고 있어도 실패하므로 잠시 뒤 다시 실행한다.
 5. 마이그레이션 기록을 되돌린다.
    ```bash
-   supabase migration repair --linked --status reverted 20261202220000 20261202230000 20261203000000
+   supabase migration repair --linked --status reverted 20261202220000 20261202230000 20261203000000 20261203120000 20261203140000
    supabase migration list --linked
    ```
-   4번이 성공한 뒤에 실행한다. 기록을 되돌린 동안 `supabase db push`를 실행하면 세 마이그레이션이 다시 적용되므로, 다시 적용하지 않으려면 세 파일을 저장소에서 지운다.
+   4번이 성공한 뒤에 실행한다. 기록을 되돌린 동안 `supabase db push`를 실행하면 다섯 마이그레이션이 다시 적용되므로, 다시 적용하지 않으려면 다섯 파일을 저장소에서 지운다.
 6. 설치된 앱의 친구 화면에는 "서버 업데이트가 끝나면 쓸 수 있어요"가 보이고 저장은 그대로 동작한다.
 
 다시 적용할 때는 `supabase db push --linked`를 실행하고 6-4를 처음부터 진행한다. 분석 증거는 만료되지 않은 캐시(30일)에서만 다시 만들므로 그보다 오래된 저장은 비교하지 않는다.
 
 2026-12-03에 로컬 postgres:16에서 적용, 되돌리기, 재적용을 확인했다. 되돌린 뒤의 함수, 테이블, 권한, 트리거, 정책, 제약은 적용하기 전과 같았다.
 
+## 6-6. 빌드 9 반영과 되돌리기 (사용자가 직접)
+
+1. `supabase db push --linked`로 아래 일곱 개를 차례로 적용한다. 파일 번호 순서와 같다. `docs/privacy.md`를 함께 게시한다.
+
+   | 순서 | 파일 | 앞서 필요한 것 |
+   | --- | --- | --- |
+   | 1 | `20261203010000_poll_course.sql` | 투표, 서랍 |
+   | 2 | `20261203020000_plan_date.sql` | 1번 |
+   | 3 | `20261203030000_received_plans.sql` | 2번 |
+   | 4 | `20261203120000_friend_direct_invite.sql` | 친구 연결 |
+   | 5 | `20261203140000_friend_invite_places.sql` | 4번 |
+   | 6 | `20261203150000_feedback.sql` | 관리자 역할 |
+   | 7 | `20261203160000_plan_shares.sql` | 3번, 5번 |
+
+2. 함수를 배포한다. `friend-alerts`는 CI에 없으므로 직접 배포한다. `places`는 약속 장소 주변 코스, `friend-alerts`는 `polls`와 함께 사용하는 발송 코드 때문에 다시 배포한다.
+
+   ```bash
+   supabase functions deploy polls --no-verify-jwt
+   supabase functions deploy places --no-verify-jwt
+   supabase functions deploy friend-invite --no-verify-jwt
+   supabase functions deploy friend-alerts --no-verify-jwt
+   ```
+
+3. 빌드 9를 올리고 받은 약속 화면(`/poll/received`)과 초대 수락 화면이 열리는지 확인한다. 빌드 8은 1번과 2번 뒤에도 전과 같이 동작한다.
+4. `web/poll`을 배포한다(6-3절 2번). 정한 약속 페이지의 "앱에서 열기"는 받은 약속 화면이 있는 앱에서만 동작하므로 앱 다음에 게시한다.
+
+### 되돌리기
+
+1. 친구에게 약속 보내기: SQL Editor에서 `set lc.rollback = 'plan_shares';`를 첫 줄에 적고 `scripts/rollback/plan_shares_down.sql`을 이어 붙여 한 번에 실행한다. 보낸 기록이 모두 지워지며 투표와 담은 코스는 남는다. 이어서 마이그레이션 기록을 되돌린다.
+
+   ```bash
+   supabase migration repair --linked --status reverted 20261203160000
+   ```
+
+2. 초대 장소와 바로 연결: 새 초대만 멈출 때는 `docs/product/friends-overlap.md` 9절 6번을 실행한다. 친구 기능 전체를 되돌릴 때는 1번을 먼저 마치고 6-5절을 실행한다. 순서를 바꾸면 `friends_down.sql`이 의존 오류로 멈추고 아무것도 바꾸지 않는다.
+3. 초대 페이지 조회: `supabase functions delete friend-invite`를 실행하면 페이지는 장소 없는 초대장을 보인다.
+4. 의견 보내기: `revoke execute on function public.send_feedback(uuid, text, text, text, text, text, text) from authenticated;`를 실행하면 앱에서 보낼 수 없다.
+5. 코스 붙이기, 약속 날짜, 담기(`20261203010000`~`20261203030000`)와 의견 테이블을 되돌리는 스크립트는 없다. 투표와 코스 테이블을 바꾸는 마이그레이션이므로 되돌려야 하면 데이터를 백업한 뒤 새 마이그레이션으로 고친다.
+
 ## 7. (선택) `redesign/expo-supabase`에 병합되면 자동 배포
 GitHub 저장소 → Settings → Secrets and variables → Actions 에 추가:
 - `SUPABASE_ACCESS_TOKEN`: Supabase 대시보드 → Account → Access Tokens에서 발급
 - `SUPABASE_PROJECT_REF`: 1단계 프로젝트의 ref
 
-추가하면 `.github/workflows/ci.yml`이 **`redesign/expo-supabase`** push(병합) 때 테스트 통과 후 `analyze`·`places`·`admin`·`polls`를 자동 배포한다. 없으면 배포를 건너뛰고 실행 화면에 "함수를 배포하지 않았습니다" 경고와 수동 배포 명령을 남긴다(잡은 성공으로 끝난다). 2026-12-03 기준 등록하지 않아 수동으로 배포한다.
+추가하면 `.github/workflows/ci.yml`이 **`redesign/expo-supabase`** push(병합) 때 테스트 통과 후 `analyze`·`places`·`admin`·`polls`·`friend-invite`를 자동 배포한다. 없으면 배포를 건너뛰고 실행 화면에 "함수를 배포하지 않았습니다" 경고와 수동 배포 명령을 남긴다(잡은 성공으로 끝난다). 2026-12-03 기준 등록하지 않아 수동으로 배포한다.
 - `main`은 재설계 이전 구버전이라 배포하지 않는다.
 - DB 마이그레이션이 들어간 변경은 **병합 전에** 마이그레이션을 먼저 적용한다(`supabase db push`). 함수가 먼저 배포돼도 분석은 되지만, 테이블이 생길 때까지 캐시·호출 제한·저장이 조용히 꺼진다(로그 `cache=error`·`quota=error`·`save_error=`).
 - 수동 배포: GitHub → Actions → ci → Run workflow → 브랜치 `redesign/expo-supabase` 선택.

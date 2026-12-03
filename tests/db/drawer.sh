@@ -11,7 +11,7 @@ DRAWER=supabase/migrations/20261202210000_bookmark_drawer.sql
 src() { if [ -f "$1" ]; then cat "$1"; else git show "$POLLS_REF:$1"; fi; }
 src "$POLLS" >/dev/null || { echo "투표 마이그레이션이 없다. POLLS_REF 를 투표 커밋으로 지정한다"; exit 1; }
 
-name="drawer-db-$$"
+name="${DB_NAME_PREFIX:-drawer-db}-$$"
 docker run -d --name "$name" -e POSTGRES_PASSWORD=test postgres:16 >/dev/null
 work="$(mktemp -d)"
 trap 'docker rm -f "$name" >/dev/null; rm -r "$work"' EXIT
@@ -21,12 +21,17 @@ run() { docker exec -i "$name" psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 
 src tests/db/supabase_stub.sql | run
 for f in supabase/migrations/*.sql; do
   case "$f" in "$POLLS" | "$DRAWER") continue ;; esac
+  [[ "$f" > "$DRAWER" ]] && continue
   run < "$f" >/dev/null || { echo "실패: $f"; exit 1; }
 done
 # 투표 없이 적용하면 실패하고 아무것도 남기지 않는다
 if { echo 'begin;'; cat "$DRAWER"; echo 'commit;'; } | run >/dev/null 2>&1; then echo "실패: 투표 없이 서랍이 적용됨"; exit 1; fi
 src "$POLLS" | run >/dev/null
 run < "$DRAWER" >/dev/null
+for f in supabase/migrations/*.sql; do
+  [[ "$f" > "$DRAWER" ]] || continue
+  run < "$f" >/dev/null || { echo "실패: $f"; exit 1; }
+done
 
 run < tests/db/drawer.sql 2>"$work/drawer.log" | grep 'drawer ok' || { grep -E 'ERROR|FAIL' "$work/drawer.log"; exit 1; }
 src tests/db/polls.sql | run 2>"$work/polls.log" | grep 'polls.sql OK' || { grep -E 'ERROR|FAIL' "$work/polls.log"; exit 1; }

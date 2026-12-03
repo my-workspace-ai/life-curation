@@ -25,6 +25,7 @@ Deno.serve((req: Request) =>
     anthropicApiKey: env("ANTHROPIC_API_KEY"),
     webBaseUrl: env("POLL_WEB_BASE_URL"),
     ipSalt: env("ANALYZE_IP_SALT"),
+    expoAccessToken: env("EXPO_ACCESS_TOKEN"),
     store,
     jwks,
     readyCache,

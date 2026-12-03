@@ -58,7 +58,7 @@ jobs:
         run: bash tests/friends/run.sh test
 
   deploy-analyze:
-    # 작업 브랜치 redesign/expo-supabase에 병합(push)되고 테스트가 통과하면 analyze·places·admin·polls 함수를 자동 배포한다.
+    # 작업 브랜치 redesign/expo-supabase에 병합(push)되고 테스트가 통과하면 analyze·places·admin·polls·friend-invite 함수를 자동 배포한다.
     # main은 재설계 이전 구버전이라 배포하지 않는다 (main에서 배포하면 구버전이 올라갈 위험).
     # 필요한 저장소 Secrets: SUPABASE_ACCESS_TOKEN, SUPABASE_PROJECT_REF (docs/setup.md 참고)
     needs: test
@@ -75,12 +75,12 @@ jobs:
           if [ -z "$SUPABASE_ACCESS_TOKEN" ] || [ -z "$SUPABASE_PROJECT_REF" ]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
             # 잡은 성공으로 끝나므로 실행 화면에서 바로 보이게 경고와 요약을 남긴다
-            echo "::warning title=함수를 배포하지 않았습니다::저장소 Secrets에 SUPABASE_ACCESS_TOKEN 또는 SUPABASE_PROJECT_REF가 없습니다. analyze, places, admin, polls를 수동으로 배포해야 합니다 (docs/setup.md 7절)."
+            echo "::warning title=함수를 배포하지 않았습니다::저장소 Secrets에 SUPABASE_ACCESS_TOKEN 또는 SUPABASE_PROJECT_REF가 없습니다. analyze, places, admin, polls, friend-invite를 수동으로 배포해야 합니다 (docs/setup.md 7절)."
             {
               echo "### 함수를 배포하지 않았습니다"
               echo "저장소 Secrets에 \`SUPABASE_ACCESS_TOKEN\` 또는 \`SUPABASE_PROJECT_REF\`가 없습니다. 아래 명령으로 수동 배포합니다."
               echo '```bash'
-              for f in analyze places admin polls; do echo "supabase functions deploy $f --no-verify-jwt"; done
+              for f in analyze places admin polls friend-invite; do echo "supabase functions deploy $f --no-verify-jwt"; done
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -100,3 +100,6 @@ jobs:
       - name: Deploy polls
         if: steps.check.outputs.skip != 'true'
         run: supabase functions deploy polls --project-ref "$SUPABASE_PROJECT_REF" --no-verify-jwt
+      - name: Deploy friend-invite
+        if: steps.check.outputs.skip != 'true'
+        run: supabase functions deploy friend-invite --project-ref "$SUPABASE_PROJECT_REF" --no-verify-jwt

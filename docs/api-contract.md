@@ -247,8 +247,34 @@
 - 저장 장소 배치: 칸마다 그 종류의 후보 또는 빈 칸으로 모든 조합을 따져 ① 이동수단 구간 상한(직선 거리, 걷기 1.5km·대중교통 5km·자동차 15km)을 넘는 구간 수가 적은 순 ② 채운 칸이 많은 순 ③ 총 거리에 되돌아가는 거리의 절반을 더한 비용이 적은 순으로 고른다(2026-12-02 변경, 요청·응답 형식은 그대로). 한 장소는 한 칸에만 놓는다.
 - 빈 칸 채우기: 카카오 카테고리 검색(`FD6` 식사, `AT4` 뒤 결과가 없으면 `CT1` 볼거리, `CE7` 카페)을 빈 칸마다 호출한다. 기준점은 앞 칸 저장 장소, 없으면 뒤 칸, 둘 다 없으면 후보 좌표 평균이다. 반경은 걷기 800m·대중교통 2km·자동차 5km. 결과 중 이름이 후보 장소·코스의 다른 칸과 같은 곳은 빼고, 앞 칸과 뒤 칸까지 거리 합에 코스 전체에서 되돌아가는 거리의 절반을 더한 비용이 가장 적은 곳을 고른다. 카카오 실패·결과 없음·`KAKAO_REST_API_KEY` 없음이면 그 칸은 `missing`에 넣고 200으로 응답한다.
 - `CourseStop` = `{ "slot", "source" ("saved" | "suggested"), "place_id" (saved면 places.id, 아니면 null), "place_name", "address", "category", "lat", "lng", "naver_map_url", "kakao_map_url", "leg_distance_m" (바로 앞 칸에서 직선 거리 m 정수, 첫 칸 null) }`. `total_distance_m`은 `leg_distance_m` 합.
-- 호출 한도(2026-12-02 변경): `course` 전용 사용자당 시간 10회·하루 30회(KST, 저장소 키 `places-course:user:`)와 `search`·`nearby` 공통 버킷(시간 60회·하루 300회)을 한 번에 1씩 함께 쓴다(둘 중 하나라도 넘으면 아무것도 세지 않고 429 `RATE_LIMITED` + `Retry-After`, message는 "코스 짜기가 너무 많아요…" 또는 "오늘 코스 짜기 한도를 다 썼어요…"). 카카오 호출은 칸마다 3초, 최대 5번(볼거리 칸은 2번까지)이라 사용자당 카카오 호출은 하루 최대 150번이다. 한도 저장소 오류는 허용(fail-open, `search`와 같음).
+- 호출 한도(2026-12-02 변경): `course` 전용 사용자당 시간 10회·하루 30회(KST, 저장소 키 `places-course:user:`)와 `search`·`nearby` 공통 버킷(시간 60회·하루 300회)을 한 번에 1씩 함께 쓴다(둘 중 하나라도 넘으면 아무것도 세지 않고 429 `RATE_LIMITED` + `Retry-After`, message는 "코스 짜기가 너무 많아요…" 또는 "오늘 코스 짜기 한도를 다 썼어요…"). 카카오 호출은 칸마다 3초, 최대 5번(볼거리 칸은 2번까지)이다. `anchor`가 있으면 두 번의 검색을 합쳐 3초, 최대 8번이라 사용자당 카카오 호출은 하루 최대 240번이다(2026-12-03 변경). 한도 저장소 오류는 허용(fail-open, `search`와 같음).
 - 취향 문장(2차, 선택): 요청에 `"taste": "조용한 곳 위주로"`(공백 정리 후 1~100자, 빈 문자열·null은 없음으로 본다, 넘으면 400)를 넣으면 Claude Haiku(`claude-haiku-5-5`, thinking 끔, 8초)에 후보 이름·카테고리만 짧은 id(`c1`…)로 보내 `preferred`·`avoid`·한 줄 `summary`(60자)를 받는다. `avoid` 후보는 빼고(다 빠지면 그대로), 배치 기준 ②(채운 칸 수) 다음에 ③ 선호 장소 수가 많은 조합을 고른다. 한도는 사용자당 하루 10회 + 전체 하루 100회(KST, 저장소 키 `course-taste:`). 한도를 셀 수 없으면 Claude를 부르지 않는다(fail-closed): 한도 저장소가 없으면 `reason: "off"`, 저장소 오류면 `"failed"`. Claude를 부른 뒤에는 토큰을 `analyze_events`에 한 행(`outcome = 'course_taste'`, `platform` null, `cache` `off`)으로 남겨 관리자 비용 화면에 더한다(관리자 요청·실패 수에서는 뺀다). 응답 `course.taste` = `{ "applied": boolean, "reason": null | "none" | "off" | "limit" | "failed", "summary": string | null }`. 한도 초과·키 없음·호출 실패여도 취향 없이 200이다. 앱은 취향 문장이 있을 때 시간 상한을 25초로 늘린다.
+
+#### 약속 장소 주변 — 선택 필드 `anchor` (2026-12-03 추가)
+정한 곳 하나를 코스에 반드시 넣고 남은 칸을 그 주변에서 채운다. `anchor`가 없으면(또는 null) 위 규칙과 응답이 그대로다.
+
+요청
+```json
+{ "action": "course", "placeIds": [], "transport": "walk", "slots": ["lunch", "sight", "cafe", "dinner"],
+  "anchor": { "place_id": null, "place_name": "성수 국밥", "address": "서울 성동구 성수이로 10", "category": "국밥", "lat": 37.5445, "lng": 127.0557 } }
+```
+성공 (한 칸의 나머지 필드는 `CourseStop`과 같다)
+```json
+{ "ok": true, "course": { "transport": "walk", "stops": [CourseStop], "missing": [], "total_distance_m": 820,
+  "taste": { "applied": false, "reason": "none", "summary": null },
+  "anchor_slot": "lunch",
+  "alternatives": { "sight": [CourseStop], "cafe": [CourseStop], "dinner": [] } } }
+```
+- `anchor`: `place_name`(1~200자)과 `lat`·`lng`(위도 32.9~38.7, 경도 124.5~132)는 필수, `address`(300자)·`category`(50자)·`place_id`(uuid)는 선택이다. 제어 문자와 보이지 않는 글자가 있거나 형식이 다르면 400 `BAD_REQUEST`이며 호출 한도를 쓰지 않는다. 값은 저장하거나 로그로 남기지 않는다.
+- `anchor`가 있으면 `placeIds`는 0~30개(생략하면 0개), `slots`를 생략하면 네 칸이다. `transport`는 그대로 필수다.
+- `place_id`가 본인 저장 장소면 그 칸은 `source: "saved"`와 그 id, 아니면 `source: "suggested"`와 `place_id: null`이다. 이름·주소·좌표는 요청 값을 그대로 돌려주고, `category`가 비면 본인 저장 장소의 값을 사용한다. 지도 링크는 서버가 만든다.
+- 정한 곳의 칸(`anchor_slot`): 카페는 `cafe`, 볼거리는 `sight`, 식사는 요청한 `lunch`·`dinner` 중 채운 칸이 많고 동선이 짧은 쪽(같으면 `lunch`), 술집은 `dinner`, 종류를 모르거나 숙소면 `lunch`다. 요청한 `slots`에 맞는 칸이 없으면 그 칸을 추가하므로 응답의 칸이 요청보다 하나 많을 수 있다.
+- 남은 칸: `placeIds` 중 정한 곳에서 이동수단 구간 상한 안에 있는 저장 장소를 먼저 놓는다. 빈 칸은 정한 곳을 중심으로 카카오 카테고리 검색을 정확도순으로 호출해 채운다. 식사 `FD6`, 카페 `CE7`, 볼거리는 `AT4`와 `CT1`을 모두 본다. 고르는 규칙은 `docs/product/course-and-review.md` 4-4절에 있다.
+- 구간은 모두 이동수단 상한을 넘지 않는다. 정한 곳이 식사이고 요청한 사이 칸(볼거리·카페)이 모두 비면 식사가 연달아 나오지 않게 다른 식사 칸도 비운다. 점심과 저녁만 요청하면 그대로 채운다.
+- `alternatives`: `anchor_slot`을 뺀 칸마다(`missing` 칸 포함) 바꿔 넣을 곳 0~4개. 쓰지 않은 저장 장소가 먼저고 다음은 같은 검색 결과다. 카카오를 더 부르지 않으므로 저장 장소로 모두 채운 종류는 저장 장소만 나온다. `leg_distance_m`은 지금 코스의 바로 앞 칸에서 잰 값이다. 점심과 저녁 목록에 같은 곳이 나올 수 있어 앱은 바꾼 뒤 코스에 이미 있는 곳을 뺀다.
+- 카카오 호출: 처음 최대 4번(반경 걷기 800m·대중교통 2km·자동차 5km)이고, 빈 칸이 남거나 동네 시설뿐인 종류만 한 번 넓혀(1.5km·5km·15km) 다시 찾는다. 최대 8번, 합쳐서 3초다. 실패한 카테고리는 다시 부르지 않는다. 카카오 실패·`KAKAO_REST_API_KEY` 없음이면 정한 곳과 저장 장소만으로 200이다.
+- 취향 문장은 저장 장소 후보가 있을 때만 적용한다. 후보가 없으면 Claude를 부르지 않고 `reason: "off"`다.
+- 이 기능이 없는 서버는 `anchor`를 무시한다. `placeIds`가 비면 400 `BAD_REQUEST`를 돌려주고, 있으면 `anchor_slot` 없는 응답을 준다.
 
 ### 코스 저장·후기 (2026-12-02 추가, 마이그레이션 `20261202130000_courses.sql`)
 - 테이블 `courses`(제목·동네·날짜·이동수단·인원·상태 `planned|active|done`·`is_public`·총 거리), `course_stops`(칸 순서·slot·source·`place_id` (places on delete set null)·이름·주소·카테고리·좌표·지도 링크·구간 거리), `reviews`(칸당 1개: `rating` 1~5, `body` null 또는 1~500자, `visited_at`). RLS 본인 행만. `authenticated` 권한은 `courses`·`reviews` select·delete, `course_stops` select. 코스를 지우면 칸·후기가 cascade로 지워진다.
@@ -321,11 +347,11 @@
 
 ## 문장 추천과 투표 — `polls` 함수 (2026-12-02 추가, 마이그레이션 `20261202200000_prompt_polls.sql`, 설계 `docs/product/prompt-poll.md`)
 - `POST /functions/v1/polls`, 본문 `{ "action": ... }`. 게이트웨이 JWT 검증은 끈다(`verify_jwt = false`).
-- 회원 액션(`parse`·`recommend`·`create`·`mine`·`close`·`reopen`·`reset`·`delete`)은 `places`와 같은 방식으로 사용자 토큰을 확인한다. 공개 액션(`view`·`vote`·`report`)은 토큰을 확인하지 않으며 웹 투표 페이지가 헤더 없이 호출한다.
+- 회원 액션(`parse`·`recommend`·`create`·`mine`·`close`·`reopen`·`reset`·`delete`·`course`·`date`·`received`·`receive`·`send`·`unsend`·`dismiss`)은 `places`와 같은 방식으로 사용자 토큰을 확인한다. 공개 액션(`view`·`vote`·`report`)은 토큰을 확인하지 않으며 웹 투표 페이지가 헤더 없이 호출한다.
 - `status`는 토큰 없이 호출하며 `{ ok: true, ready: boolean }`을 돌려준다. `POLL_WEB_BASE_URL`·`ANALYZE_IP_SALT`·service_role 키가 모두 있고 마이그레이션이 적용됐으면(`polls_ready` RPC) `ready: true`. 하나라도 없으면 `parse`·`recommend`·`create`는 Claude·카카오 호출과 한도 차감 전에 `CONFIG_MISSING`으로 답한다. 공개 액션은 환경변수가 없을 때 `CONFIG_MISSING`으로 답한다. DB가 일시적으로 답하지 않으면 `SERVICE_UNAVAILABLE`로 답하며 준비 안 됨으로 판정하지 않는다. 함수 인스턴스는 DB 확인 결과를 준비됨이면 5분, 안 됨이면 30초 동안 기억하고 앱도 같은 시간 동안 다시 묻지 않는다.
 - CORS는 `POLL_WEB_BASE_URL`의 출처를 허용한다(로컬 주소면 다른 로컬 주소도). 공개 액션에 다른 `Origin`이 있으면 `FORBIDDEN`으로 거절한다.
-- 실패 `{ "ok": false, "error": { "code", "message" } }`: `BAD_REQUEST` 400, `AUTH_REQUIRED` 401, `FORBIDDEN` 403, `NOT_FOUND` 404, `CONFIRM_REQUIRED`·`LIMIT_EXCEEDED`·`CLOSED` 409, `RATE_LIMITED` 429(`Retry-After`), `CONFIG_MISSING` 500, `SEARCH_FAILED` 502, `SERVICE_UNAVAILABLE` 503.
-- 요청 본문이 8KB를 넘으면 `BAD_REQUEST`로 거절한다.
+- 실패 `{ "ok": false, "error": { "code", "message" } }`: `BAD_REQUEST` 400, `AUTH_REQUIRED` 401, `FORBIDDEN` 403, `NOT_FOUND` 404, `CONFIRM_REQUIRED`·`LIMIT_EXCEEDED`·`CLOSED`·`OWN_POLL`·`NOT_DECIDED`·`NOT_REPLACEABLE` 409, `RATE_LIMITED` 429(`Retry-After`), `CONFIG_MISSING` 500, `SEARCH_FAILED` 502, `SERVICE_UNAVAILABLE` 503.
+- 요청 본문이 8KB를 넘으면 `BAD_REQUEST`로 거절한다. `Content-Length`가 없어도 8KB를 넘는 순간 읽기를 중단한다.
 
 타입:
 - `PollKind` = `"meal" | "cafe" | "sight" | "bar"`
@@ -338,17 +364,74 @@
 - `parse` `{ text }`(1~200자) → `{ ok: true, conditions, understood: boolean, reason: null | "unclear" | "limit" | "failed" | "off", dateMissed: boolean, dateRange: boolean, ignored: string[] }`. `dateMissed` = 날짜로 보이는 말이 있는데 찾지 못했거나 지났음, `dateRange` = 여러 날을 적어 첫날을 `date`에 넣었음, `ignored` = 추천에 반영하지 않는 말(최대 4개). Claude Haiku 5.5로 조건만 추출한다. `region`(덩어리별)·`keyword`는 문장에 있는 글자일 때만 받는다. 연도 없는 월·일은 올해로 해석하고 지났으면 내년 날짜가 오늘(KST)부터 90일 이내일 때만 내년으로 해석한다. 더 멀면 null이다. 문장에 적힌 연도는 그대로 사용하고 지난 날짜는 null로 바꾼다. 날짜는 모델이 고른 요일 코드로 서버가 한국 날짜를 계산한다. 문장과 맞지 않는 코드(지난 날, "내후년", "다다음 주", "3일 뒤", 문장에 없는 월·일)는 null로 바꾼다. 호출 실패·한도·이해 실패는 200에 `understood: false`와 빈 조건으로 답한다. 문장은 저장하거나 로그로 남기지 않는다.
 - `recommend` `{ conditions }`(`region` 필수) → `{ ok: true, candidates: Candidate[], spares: Candidate[], kakao: "ok" | "partial" | "fail" | "off", area: string | null, region: SignedRegion }`. `area` = 서버가 해석한 지역. `region.label`은 카카오에서 같은 이름의 지역·역·장소를 찾았으면 `conditions.region`, 찾지 못했으면 저장 장소 주소의 시·도, 시·도도 없으면 "우리 동네"다. `candidates`는 최대 5곳, `spares`는 바꾸기용 최대 10곳. 저장 장소는 가 보지 않은 곳만 넣는다. 카카오로 지역 위치를 찾지 못하면 주소에 지역 이름이 있는 저장 장소만 고른다.
 - `create` `{ region, conditions, options, confirmedPlaceIds, requestId }` → `{ ok: true, poll: OwnerPoll }`. `region` = `recommend`가 준 `SignedRegion` 그대로(후보가 모두 저장 장소여도 필요). `conditions.region`은 사용하지 않는다. `options` 2~5개, 각각 `{ place_id }` 또는 `{ place_name, address, category, lat, lng, sig }`(`recommend`가 준 값 그대로, 다르거나 하루가 지났으면 `BAD_REQUEST`). 같은 `requestId`(uuid)로 다시 보내면 먼저 만든 투표를 돌려준다. 약속 날짜가 끝나는 한국 자정과 7일 뒤 중 이른 때에 마감한다. 저장 장소 정보는 서버가 DB에서 복사한다. `manual` 장소의 id가 `confirmedPlaceIds`(공개해도 된다고 확인한 저장 장소 id)에 없으면 `CONFIRM_REQUIRED`. 한국 날짜로 하루 10개(지워도 줄지 않음)·보관 중 30개를 넘으면 `LIMIT_EXCEEDED`.
-- `OwnerPoll` = `{ id, title, share_url, region, date, kind, created_at, closes_at, purge_at, closed, decided: position | null, hidden, can_reopen, removed, voters, options: (PollOption & { place_id })[] }`
+- `OwnerPoll` = `{ id, title, share_url, region, date, kind, created_at, closes_at, purge_at, closed, decided: position | null, hidden, can_reopen, removed, voters, options: (PollOption & { place_id })[], course_id?: uuid | null, decided_title: string | null, plan_date?: "YYYY-MM-DD" | null, plan_date_max?: "YYYY-MM-DD", sent_pair_ids?: uuid[] }`. `course_id`는 아래 "투표에 코스 붙이기", `sent_pair_ids`는 "친구에게 약속 보내기", 나머지는 "약속 날짜"
 - `mine` → `{ ok: true, polls: OwnerPoll[] }`(최근 순). `close` `{ pollId, position | null }` → `{ ok: true, poll }`(다시 부르면 정해진 곳만 바꾼다). `delete` `{ pollId }` → `{ ok: true }`. `reopen` `{ pollId }` → 신고로 닫힌 링크를 한 번 다시 연다(두 번째는 `LIMIT_EXCEEDED`). `reset` `{ pollId }` → 받은 표를 모두 지운다(마감 뒤 `CLOSED`).
 - 저장 장소를 지우거나 이름·주소·위치를 고치면 그 후보와 표가 투표에서 빠지고 `removed`가 늘어난다. 후보가 한 곳 남으면 투표를 마감하고 없으면 투표를 지운다. 종류(`category`)만 고치면 후보와 표는 남기고 사본의 종류를 비운다.
 
 공개 액션 (`token` = 링크의 32자 hex, `voterId` = 브라우저가 만든 무작위 uuid):
-- `view` `{ token, voterId }` → `{ ok: true, poll: PublicPoll }`. `PublicPoll` = `{ title, date, closes_at, closed, decided, my_votes: position[], removed: number, voters: number | null, options: PollOption[] }`. `voters`·`votes`는 투표했거나 마감된 뒤에만 숫자이고 그 전에는 null이다.
+- `view` `{ token, voterId }` → `{ ok: true, poll: PublicPoll }`. `PublicPoll` = `{ title, date, closes_at, closed, decided, my_votes: position[], removed: number, voters: number | null, options: PollOption[], course: PublicCourse | null, decided_title: string | null, plan_date?: "YYYY-MM-DD" | null }`. `voters`·`votes`는 투표했거나 마감된 뒤에만 숫자이고 그 전에는 null이다.
 - `vote` `{ token, voterId, positions }`(1~5개) → `{ ok: true, poll: PublicPoll }`. 같은 브라우저가 다시 보내면 이전 선택을 바꾼다. 마감 뒤에는 `CLOSED`, 투표 하나에 100명이나 같은 IP 8명을 넘으면 `LIMIT_EXCEEDED`로 거절한다.
 - `report` `{ token, voterId, reason: "privacy" | "spam" | "other" }` → `{ ok: true, counted: boolean }`. 투표한 브라우저의 신고를 집계한다(`counted`). `privacy`는 한 건, 나머지는 서로 다른 IP 3곳이면 링크가 `NOT_FOUND`가 된다. 마감된 투표에서는 투표하지 않은 브라우저의 `privacy`도 집계하고 서로 다른 IP 3곳이면 링크를 닫는다. 링크를 다시 연 뒤에는 `privacy`도 3곳을 채워야 닫는다. 한 번 집계한 신고는 투표 초기화 뒤 다시 신고해도 집계에 남는다.
 - `view`·`mine`·`create`는 삭제 시점이 지난 투표를 함께 지운다. 익명 로그인 계정은 회원 액션에서, 정지·탈퇴 계정은 `create`에서도 `AUTH_REQUIRED`로 거절한다. 공개 액션의 IP는 `cf-connecting-ip`, 없으면 `x-forwarded-for` 마지막 항목이다.
 - 공개 응답에는 만든 사람·투표 id·저장 장소 id·메모·캡션·영상 링크가 없다.
 - 호출 한도(KST): `parse` 회원 하루 20·전체 하루 200, `recommend` 회원 시간 20·하루 60, `view` IP 시간 240, `vote`·`report` IP 시간 60. `parse`는 호출 횟수를 집계할 수 없으면 Claude를 호출하지 않는다. 나머지는 저장소 오류가 나도 통과시킨다.
+
+### 투표에 코스 붙이기 (2026-12-03 추가, 마이그레이션 `20261203010000_poll_course.sql`)
+정한 장소로 만든 코스를 만든 사람이 직접 붙이면 같은 투표 링크에서 친구가 로그인 없이 코스를 본다. 새 링크를 만들지 않고 저절로 붙이지 않는다.
+- 회원 액션 `course` `{ pollId, courseId: uuid | null, confirmedPlaceIds?: uuid[] }` → `{ ok: true, poll: OwnerPoll }`. `courseId: null`이면 뗀다(이미 없어도 성공). 이미 붙인 코스와 같은 값을 보내도 성공하고 다른 코스를 보내면 바꾼다.
+  - `NOT_FOUND` 404: 본인의 투표·코스가 아니거나 없거나 기간이 지남.
+  - `BAD_REQUEST` 400: 장소를 정해 마감한 투표가 아님, 신고로 숨긴 투표나 코스, 칸의 이름·주소·종류에 공개할 수 없는 글자(`poll_text_is_unsafe`, `://`)가 있음, 저장 장소를 지운 칸이 있음. 앱은 `message`를 그대로 보여 준다.
+  - `CONFIRM_REQUIRED` 409: 직접 추가하거나 고친 장소(`places.origin = 'user'`)가 있는데 `confirmedPlaceIds`에 없음. 투표 만들기와 같은 기준이며, 이 투표의 후보로 이미 공개했고 이름·주소가 후보와 같은 장소는 다시 묻지 않는다. 앱은 `course_stops.place_id`로 이름을 찾아 묻고 확인받은 id를 넣어 다시 보낸다.
+  - `CONFIG_MISSING` 500: 마이그레이션 전.
+- `OwnerPoll.course_id`: 지금 친구에게 보이는 코스의 id. 붙이지 않았거나 붙인 뒤 아래 이유로 보이지 않으면 null이다. 마이그레이션 전 서버는 값을 보내지 않는다. 앱은 값이 없으면 코스 붙이기를 보여 주지 않는다.
+- `PublicCourse` = `{ date: "YYYY-MM-DD" | null, transport: "walk" | "transit" | "car", total_distance_m: number, stops: [{ slot: "lunch" | "sight" | "cafe" | "dinner", place_name, category: string | null, address: string | null, naver_map_url, kakao_map_url, leg_distance_m: number | null }] }`. 지도 링크는 저장된 값을 사용하지 않고 이름·주소·좌표로 다시 만든다. 좌표는 따로 보내지 않지만 지도 링크에 들어 있다. 회원 id·`place_id`·`source`·인원·메모·후기·코스 제목·동네·코스 id는 없다.
+- 코스를 바꾸면 다음 `view`에 반영된다. 코스를 지우거나, `close`로 정한 곳을 바꾸거나, 정한 곳의 저장 장소를 지우거나 고치거나, `reopen`하면 연결이 풀린다. `reset`은 마감 전에만 되므로 붙은 코스가 없다.
+- 코스에 든 저장 장소를 지우거나 이름·주소·위치를 고치면 코스 전체가 `null`이 된다(`course_id`도 null). 다시 붙이면 공개 확인을 다시 받는다. 종류만 고치면 그 칸의 `category`가 null이 된다. 코스에 확인하지 않은 직접 추가 장소가 들어오거나 관리자가 코스를 숨겨도 null이다.
+- 링크가 숨겨지거나 만료되거나 투표를 지우면 `view` 전체가 `NOT_FOUND`다.
+- DB: `polls.course_id`(courses, on delete set null), `rpc/set_poll_course(p_poll_id uuid, p_course_id uuid, p_confirmed uuid[] default '{}') → jsonb`(`authenticated`만). 익명·정지·탈퇴 계정은 42501이다.
+
+### 약속 날짜 (2026-12-03 추가, 마이그레이션 `20261203020000_plan_date.sql`)
+정한 약속의 날짜를 투표에 저장한다. 링크, 붙은 코스, 서랍이 같은 날짜를 사용한다.
+- 회원 액션 `date` `{ pollId, date: "YYYY-MM-DD" | null }` → `{ ok: true, poll: OwnerPoll }`. null이면 날짜를 비운다. 오늘(KST)부터 `plan_date_max`(오늘부터 90일과 만든 날부터 103일 중 이른 날)까지 저장한다. 계획 상태의 같은 코스를 붙인 투표가 더 있으면 날짜가 함께 바뀌므로 그 투표들이 고를 수 있는 날까지 비교해 가장 이른 날이 `plan_date_max`다. 링크에 바로 보이므로 앱은 저장하기 전에 알린다. 붙은 코스가 계획 상태면 `course_date`도 함께 바꾼다.
+  - `NOT_FOUND` 404: 본인 투표가 아니거나 없거나 기간이 지남. `BAD_REQUEST` 400: 장소를 정해 마감한 투표가 아님, 숨긴 투표, 범위를 벗어난 날짜. `CONFIG_MISSING` 500: 마이그레이션 전.
+- `rpc/set_course_date(p_course_id uuid, p_date date) → courses`: 앱이 supabase-js로 부른다. 계획 상태의 본인 코스, 오늘부터 90일 안, null이면 비운다. 그 코스를 붙인 투표의 약속 날짜도 바꾼다. 오류는 42501, P0002 `NOT_FOUND`, 22023 `BAD_REQUEST`(붙인 투표의 `plan_date_max`를 넘어도 같다).
+- 코스를 붙일 때 약속 날짜가 없거나 날짜를 따로 저장한 적이 없으면 코스 날짜를 약속 날짜로 저장한다. 코스 날짜가 지났거나 `plan_date_max`보다 늦으면 붙이기는 성공하고 약속 날짜는 그대로다. 코스 날짜를 저장하지 않았고 오늘 이후의 약속 날짜가 있으면 그 날짜를 계획 상태의 코스에 적용한다. 약속 날짜가 없거나 지났으면 코스 날짜도 그대로이고, 다음에 `date`나 `set_course_date`로 날짜를 정하면 같아진다. 링크에는 약속 날짜만 보여 준다. 진행 중이거나 다녀온 코스의 `course_date`는 바꾸지 않고 링크에는 약속 날짜를 보여 준다.
+- `OwnerPoll.plan_date` = 지금 약속 날짜(저장한 값, 없으면 투표 날짜). `OwnerPoll.date`는 만들 때의 투표 날짜 그대로다. `PublicPoll.date`와 `PublicCourse.date`는 약속 날짜이고 `PublicPoll.plan_date`는 정한 투표에만 값이 있다. `decided_title`("성수 약속")은 정한 투표에만 있다. 마이그레이션 전 서버는 `plan_date`를 보내지 않는다. 앱은 값이 있을 때만 날짜를 저장한다.
+
+| 상태 | `purge_at` |
+| --- | --- |
+| 정하지 않음, 날짜 없음 | 만든 때 + 14일 |
+| 장소를 정했고 날짜가 있음 | 약속 날짜 3일 뒤가 끝날 때(한국 자정). 만든 때 + 14일보다 이르지 않고 + 104일을 넘지 않음 |
+| 날짜를 앞당김 | 위 식으로 다시 계산. 오늘로 바꿔도 3일 넘게 남음 |
+| 날짜를 비움, 정한 곳을 취소함(저장 장소를 지운 경우 포함) | 만든 때 + 14일. 이미 지났거나 14일보다 적게 남으면 지금부터 14일. 이전 만료보다 늘리지 않음 |
+| 정한 곳만 바꿈, 숨김, 다시 열기 | 그대로 |
+| 이미 만료됨 | 되살리지 않음 |
+
+적용 전에 정한 투표는 14일 그대로이며 날짜를 저장하거나 다시 정할 때 계산한다.
+
+### 내 약속에 담기 (2026-12-03 추가, 마이그레이션 `20261203030000_received_plans.sql`)
+링크를 받은 회원이 공개된 약속을 본인 코스로 복사한다. 앱은 `lifecuration://poll/received?token=<32자 hex>`에서 공개 `view`로 내용을 보여 주고 사용자가 누른 뒤에만 담는다.
+- 회원 액션 `receive` `{ token, replace?: boolean }` → `{ ok: true, courseId: uuid, created: boolean, replaced: boolean }`. 코스가 보이면 그 칸, 아니면 정한 장소 한 칸을 담는다. 같은 링크를 다시 담으면 `created: false`와 기존 코스 id를 돌려준다. `replace: true`면 이미 담은 코스의 칸, 날짜, 이동수단을 지금 내용으로 바꾼다.
+  - `OWN_POLL` 409: 본인이 만든 투표. `error.pollId`로 `/poll/[id]`를 연다. `NOT_DECIDED` 409: 아직 정하지 않음. `NOT_REPLACEABLE` 409: 계획 상태가 아니거나 후기가 있음. `LIMIT_EXCEEDED` 409: 코스 200개나 하루 20번(새로 담기와 다시 담기)을 넘음. `BAD_REQUEST` 400: 위치가 없는 장소. `NOT_FOUND` 404: 없거나 지웠거나 숨겼거나 만료됨(구분하지 않음). `CONFIG_MISSING` 500: 마이그레이션 전.
+- 회원 액션 `received` → `{ ok: true, plans: ReceivedPlan[] }`(최근 순). `ReceivedPlan` = `{ course_id, token, share_url, title, date, status, created_at, place_name, stop_count, link: "open" | "undecided" | "closed", changed: boolean, replaceable: boolean }`. `changed`는 담은 뒤 링크의 날짜, 이동수단, 장소 순서·이름·주소·위치가 바뀌었다는 뜻이다. 담은 사람이 고친 날짜는 포함하지 않는다.
+- 담은 코스는 `courses.received_token`이 있는 본인 코스다. 제목은 "성수 약속", 인원은 null이다. 본인이 저장한 같은 가게가 한 곳만 있으면(`friend_same_place`) `place_id`를 잇고 `source`는 `saved`, 아니면 `suggested`다. 시들기 멈춤, 코스 시작, 후기는 다른 코스와 같다.
+- 만든 사람의 id·이름·`place_id`·인원·후기는 저장하지 않고 담은 사실을 알리지 않는다. 투표나 원래 코스를 지우거나 만든 사람이 탈퇴해도 담은 코스는 남는다. 담은 회원이 코스를 지우거나 탈퇴하면 지운다.
+- 담은 코스는 다른 사람의 코스로 공개(`set_course_public`)하거나 다른 투표에 붙일 수 없다(22023 `BAD_REQUEST`). 만든 사람이 링크에만 공개한 장소일 수 있기 때문이다.
+
+### 친구에게 약속 보내기 (2026-12-03 추가, 마이그레이션 `20261203160000_plan_shares.sql`)
+정한 약속을 연결된 친구의 앱에 바로 보낸다. 앱이 없는 친구에게는 지금처럼 링크를 보낸다.
+- 회원 액션 `send` `{ pollId, pairIds: uuid[] }`(1~10개) → `{ ok: true, sent: uuid[] }`. `pairIds`는 `friend_state().friends[].id`다. `sent`는 요청한 연결 중 지금 `friend_state`에 친구로 보이는 것이다. 이미 보낸 친구를 다시 넣어도 성공하고 아무것도 바뀌지 않는다. 친구가 닫았거나 담았거나 잠시 숨기는 중이거나 알림을 껐거나 앱을 열지 않아도 응답은 같다.
+  - `NOT_FOUND` 404: 본인 투표가 아니거나 없거나 기간이 지남. `NOT_DECIDED` 409: 아직 정하지 않음. `BAD_REQUEST` 400: 신고로 숨긴 투표, 지난 날짜, 입력 형식. `LIMIT_EXCEEDED` 409: 한 투표에 10명, 회원마다 하루 30번, 같은 친구에게 하루 5번(취소하고 다시 보낸 것 포함)을 넘음. 상한을 넘으면 요청 전체를 보내지 않는다. `AUTH_REQUIRED` 401: 익명·정지·탈퇴 계정. `CONFIG_MISSING` 500: 마이그레이션 전.
+- 회원 액션 `unsend` `{ pollId, pairIds: uuid[] }` → `{ ok: true }`. 친구의 받은 목록에서 사라진다. 친구가 이미 담은 코스와 이미 열어 본 링크는 남는다. 오류는 `send`의 `NOT_FOUND`·`BAD_REQUEST`·`AUTH_REQUIRED`·`CONFIG_MISSING`과 같다.
+- `OwnerPoll.sent_pair_ids`: 지금 보낸 상태인 연결 id. 친구가 닫거나 담아도 그대로다. 앱은 값이 있을 때만 친구에게 보내기를 보여 준다(마이그레이션 전 서버는 값을 보내지 않는다).
+- 회원 액션 `received` `{ seen?: boolean }` → `{ ok: true, plans: ReceivedPlan[], shares?: SharedPlan[], summary?: { new_count: number, next: SharedPlan | null } }`. 마이그레이션 전 서버는 `shares`와 `summary`를 보내지 않는다. `seen: true`면 응답한 `shares`를 본 것으로 기록하며, 이 응답의 `is_new`와 `changed`는 기록하기 전 값이다. 받은 약속 화면에서만 `true`를 보내고 홈에서는 생략한다. 정지 계정은 `AUTH_REQUIRED`다.
+- `SharedPlan` = `{ share_id: uuid, pair_id: uuid, nickname, token, share_url, title, date: "YYYY-MM-DD" | null, place_name, stop_count, course_id: uuid | null, is_new: boolean, changed: boolean }`. `nickname`은 친구가 정한 이름이다. `course_id`는 이미 담은 코스이고, 담은 약속은 `plans`에도 있으므로 앱은 `course_id`가 null인 것만 새로 받은 약속으로 그린다. `changed`는 담은 뒤(담기 전이면 마지막으로 본 뒤) 내용이 바뀌었다는 뜻이다. 지금 보이는 약속 가운데 최근에 보낸 순서로 100개까지다.
+- `summary.new_count`는 아직 보지도 담지도 않았고 날짜가 지나지 않은 약속의 수다. `summary.next`는 그중 날짜가 가장 가까운 것이고 날짜가 없으면 뒤로 간다.
+- 열기는 `token`으로 공개 `view`, 담기는 `receive { token }`을 그대로 사용한다.
+- 회원 액션 `dismiss` `{ shareId }` → `{ ok: true }`. 받은 사람만 할 수 있다(아니면 `NOT_FOUND`). 같은 투표는 다시 보내거나 취소하고 보내거나 다시 연결해도 나타나지 않는다. 보낸 사람의 응답은 바뀌지 않는다.
+- 투표가 지워지거나 만료되거나 숨겨지거나 정한 곳을 취소하거나, 연결을 끊거나 차단하거나, 어느 쪽이 정지되거나 탈퇴하면 받은 목록에서 바로 사라진다. 다시 연 투표와 다시 이은 연결에는 다시 보내야 나타난다. 담은 코스는 모두 남는다.
+- 알림: 보낸 직후 한 번 "친구가 약속을 보냈어요."를 보낸다. 이름과 장소는 없고 `data.url`은 `lifecuration://poll/received`다. 한국 시간 8시부터 22시 전까지만, 같은 친구에게 하루 2번, 받는 회원마다 하루 5번까지 보낸다. 알림을 끈 연결, 잠시 숨기는 중인 회원, 등록한 기기가 없는 회원에게는 보내지 않는다. 밤에 보낸 약속은 아침에도 알리지 않는다. 응답은 알림을 기다리지 않으며 `EXPO_ACCESS_TOKEN`이 없으면 알림만 생략한다.
+- DB: `rpc/plan_send`·`plan_unsend`·`plan_inbox`·`plan_dismiss`(`authenticated`만), `plan_push_claim`·`plan_push_gone`(`service_role`만). 테이블 `plan_shares`는 어떤 API 역할도 직접 접근할 수 없다.
 
 ## 서랍 (2026-12-02 추가, 마이그레이션 `20261202210000_bookmark_drawer.sql`, 설계 `docs/product/bookmark-drawer.md`)
 
@@ -363,19 +446,37 @@
 
 `places`에 `fade_from`, `later_at`, `drawer_on`이 추가됐고 조회 권한은 기존과 같다(본인 행). `drawer_on`은 서랍으로 내려갈 예정일(한국 날짜)이며 null이면 예정이 없다. 지금 서랍에 있는지는 앱이 예정일, 마감일, 약속으로 계산한다(`app/src/lib/fading.ts` `placeFadeStage`). 코스나 투표를 지우거나 투표 약속이 짧아져도 `drawer_on`은 그대로이며, `drawer_holds()`의 `ended`로 7일 여유를 준다. `set_place_visit` 응답 행의 `drawer_on`과 `fade_from`을 화면에 반영한다.
 
-## 친구 (2026-12-02 추가, 마이그레이션 `20261202220000_friends_overlap.sql`·`20261202230000_friend_alerts.sql`, 설계 `docs/product/friends-overlap.md`)
+## 친구 (2026-12-02 추가, 마이그레이션 `20261202220000_friends_overlap.sql`·`20261202230000_friend_alerts.sql`·`20261203120000_friend_direct_invite.sql`·`20261203140000_friend_invite_places.sql`, 설계 `docs/product/friends-overlap.md`)
 앱이 supabase-js로 직접 부른다. 모두 security definer이며 `authenticated`만 실행한다. 다른 회원의 `places`·`posts` 원본은 계속 읽을 수 없다.
 - 오류: 비로그인·정지·탈퇴·익명 42501, 없음·만료·이미 씀·차단·당사자 아님은 구분 없이 `NOT_FOUND`(P0002), 입력 `BAD_REQUEST`(22023), 이름 없음 `NICKNAME_REQUIRED`(22023), 상한 `LIMIT_EXCEEDED`(22023), 숨긴 가게 상한 `HIDE_LIMIT`(22023).
 - `rpc/friend_set_profile(p_nickname text, p_paused boolean) → void`: 친구에게 보이는 이름(한글·영문·숫자·가운데 공백 1~12자)과 잠시 숨기기. 숨기기를 끄면 다음 월요일부터 다시 보인다.
-- `rpc/friend_create_invite() → jsonb { id, code, expires_at }`: 코드 16자(80비트), 48시간, 한 번. 열린 초대 3개, 24시간에 10개, 친구 10명까지. 코드 원문은 이 응답에만 있다.
+- `rpc/friend_create_invite() → jsonb { id, code, expires_at }`: 코드 16자(80비트), 48시간, 한 번. 빌드 8용이며 확인 숫자가 필요하다. 열린 초대 3개, 24시간에 10개, 친구 10명까지. 코드 원문은 이 응답에만 있다.
+- `rpc/friend_create_direct_invite() → jsonb { id, code, expires_at, direct: true }` (2026-12-03 추가): 수락하면 바로 연결되는 초대. 새 앱은 이 RPC를 사용한다. 만료와 상한은 `friend_create_invite`와 같고 합쳐서 센다.
+- `rpc/friend_join_invite(p_code text, p_nickname text default null) → jsonb { result: 'connected', pair_id, nickname } | { result: 'check', id, nickname, check_code }` (2026-12-03 추가): 새 앱의 수락. `direct` 초대면 그 자리에서 연결하고 `connected`를 준다. `friend_create_invite`로 만든 초대면 `check`를 주고 `friend_accept_invite`와 같은 확인 숫자 흐름을 이어 간다. `nickname`은 초대한 사람의 이름이다. `p_nickname`이 null이면 이미 정한 이름을 사용하고 정한 이름이 없으면 `NICKNAME_REQUIRED`를 낸다. 빈 문자열은 `BAD_REQUEST`다. 잠시 숨기기 설정은 바뀌지 않는다. 응답을 받지 못해 같은 회원이 다시 부르면 같은 결과를 준다(`check`는 기한이 남은 동안, `connected`는 연결된 동안). 본인의 친구가 10명이면 `LIMIT_EXCEEDED`, 초대한 사람이 10명이면 `NOT_FOUND`다. 나머지 오류는 `friend_accept_invite`와 같다. 앱은 `connected` 뒤에 `friend_overlaps`를 불러 첫 비교를 실행한다.
+- 초대 장소 (2026-12-03 추가, `20261203140000`)
+  - `rpc/friend_invite_candidates() → jsonb [{ place_id, place_name, area, category }]`: 초대에 붙일 수 있는 최근 내 장소 30곳까지, 최근 저장 순서. 앞의 5곳이 자동으로 채울 곳이다. 잠시 숨기는 중(`paused` 또는 `hidden_until`)이면 빈 배열이다. 영상에서 찾은 곳 가운데 지도 위치와 분석 증거가 있고, 다녀오지 않았고, 마감 전이고, 비교에서 빼지 않은 곳만 나온다. `area`는 시·구·동까지이며 모르면 null이다. 건물 이름이나 건물의 동일 수 있는 낱말은 빼고 앞까지만 보낸다.
+  - `rpc/friend_create_direct_invite(p_place_ids uuid[] default null)`: 생략하거나 null이면 위의 응답 그대로다. 배열이면 응답에 `places: [InvitePlace]`를 더한다. 붙일 수 없는 장소와 남의 장소는 빼므로 보낸 수보다 적을 수 있다. 6개 이상이거나 null이 섞이면 `BAD_REQUEST`.
+  - `InvitePlace = { position: 0~4, place_name, area: string | null, category: string | null, naver_map_url, kakao_map_url }`. 순서는 이름순이다. 장소 id, 도로명 주소, 좌표 필드, 캡션, 메모, 저장 시각은 없다(지도 링크에는 위치가 들어 있다).
+  - `rpc/friend_peek_invite(p_code)`: 응답에 `places: [InvitePlace]`를 더한다. 없으면 빈 배열이다. 그사이 지우거나 고치거나 뺀 곳은 빠지고 남은 곳의 `position`은 바뀌지 않는다.
+  - `rpc/friend_join_invite(p_code, p_nickname default null, p_positions integer[] default null)`: `p_positions`를 생략하거나 null이면 위의 응답 그대로다. 배열이면(빈 배열 포함) `connected` 응답에 `places: [{ position, place_id, post_id, place_name, already }]`를 더한다. 값은 모두 수락한 회원의 행이고 `already`가 true면 이미 저장한 곳이라 새로 저장하지 않았다. 그사이 빠진 곳은 결과에 없다. 0~4가 아닌 값, null, 6개 이상은 `BAD_REQUEST`. `check` 응답에는 `places`가 없고 저장하지 않는다. 저장이 실패하면 연결도 되지 않는다. 10분 안에 다시 부르면 저장하지 않고 같은 결과를 주며 그 뒤에는 빈 배열이다.
+  - 저장한 곳은 바로 둘 다 찜한 곳이 되고 주 상한에 세지 않는다. 수락한 회원이 숨긴 가게, 직접 고친 같은 장소, 잠시 숨기는 중이면 열지 않는다.
+  - 저장한 게시물은 `source_platform = 'friend'`, `source_url = ''`, `caption = ''`, 썸네일 없음이며 한 초대에 한 행이다. 장소는 `origin = 'ai'`다. 빌드 8은 모르는 플랫폼의 게시물을 목록에서 뺀다.
+- `rpc/friend_ack_friends(p_pair_ids uuid[]) → void` (2026-12-03 추가): 초대한 사람이 새로 연결된 친구를 확인했다. 1~100개이며 비었거나 null이면 `BAD_REQUEST`다. 본인의 `is_new`만 지우고 남의 연결과 없는 연결은 건너뛴다. 상대의 응답은 바뀌지 않는다.
+- 빌드 8 조합: 빌드 8의 초대를 새 앱이 수락하면 `check`다. 새 초대를 빌드 8이 `friend_accept_invite`로 수락하면 바로 연결되지 않고 `requests`에 나타나므로 새 앱도 확인 숫자를 입력하는 화면을 유지한다. 빌드 8로 수락한 회원이 새 앱에서 같은 `direct` 초대를 `friend_join_invite`로 다시 부르면 바로 연결된다. `friend_create_invite`, `friend_accept_invite`, `friend_confirm_invite`의 동작과 응답은 바뀌지 않았다.
 - `rpc/friend_cancel_invite(p_id uuid) → void`: 초대한 사람의 취소·거절 또는 수락한 사람의 취소.
-- `rpc/friend_peek_invite(p_code text) → jsonb { nickname, expires_at }`, `rpc/friend_accept_invite(p_code text, p_nickname text) → jsonb { id, nickname, check_code }`: 수락만으로는 연결되지 않는다. 유효한 초대에서만 본인이 만든 초대는 `SELF_INVITE`, 이미 연결된 상대의 초대는 `ALREADY_FRIENDS`(둘 다 P0002)를 낸다. 만료·사용·차단·정지는 먼저 확인해 `NOT_FOUND`로 같으므로 두 오류로 상대의 차단이나 끊김을 알 수 없다.
+- `rpc/friend_peek_invite(p_code text) → jsonb { nickname, expires_at, direct }`, `rpc/friend_accept_invite(p_code text, p_nickname text) → jsonb { id, nickname, check_code }`: 미리보기는 사용하지 않은 초대만 읽고 연결하지 않는다. `direct`가 true면 수락하자마자 연결된다고 안내한다. `friend_accept_invite`는 빌드 8용이며 수락만으로는 연결되지 않는다. 유효한 초대에서만 본인이 만든 초대는 `SELF_INVITE`, 이미 연결된 상대의 초대는 `ALREADY_FRIENDS`(둘 다 P0002)를 낸다. 만료·사용·차단·정지는 먼저 확인해 `NOT_FOUND`로 같으므로 두 오류로 상대의 차단이나 끊김을 알 수 없다.
 - `rpc/friend_confirm_invite(p_id uuid, p_check_code text) → jsonb { result: 'connected', pair_id } | { result: 'mismatch', attempts_left }`: 초대한 사람만, 수락 뒤 48시간 안에. 다섯 번 틀리면 초대가 끝난다. 연결만 확정한다. 앱은 이어서 `friend_overlaps`를 불러 첫 비교를 실행한다.
 - `rpc/friend_disconnect(p_pair_id uuid)`, `rpc/friend_block(p_pair_id uuid, p_invite_id uuid)`(둘 중 하나), `rpc/friend_unblock(p_id uuid)`: 알림 없음. 상대의 응답은 해제와 차단이 같다. `friend_disconnect`는 상대가 정지 중이거나 이미 끊긴 연결이어도 성공한다(남의 연결·없는 연결만 `NOT_FOUND`).
 - `rpc/friend_candidates() → jsonb [{ place_id, place_name, address, category, excluded, returns_at }]`: 비교에 쓰는 최근 내 장소(최근 2,000행 안에서 최대 1,000). `returns_at`은 다시 넣은 곳이 돌아오는 시각이며 계속 숨긴 곳은 null. `rpc/friend_set_place_excluded(p_place_id uuid, p_excluded boolean)`: 이름 키가 같고 300m 안인 내 저장까지 함께 뺀다. 좌표가 없거나 유효하지 않은 장소는 거리와 관계없이 이름 키가 같은 내 저장을 모두 뺀다. 빼기는 바로, 다시 넣기는 다음 월요일부터 반영한다.
-- `rpc/friend_state() → jsonb { profile: { nickname, paused, hidden_until } | null, next_batch_at, friends: [{ id, nickname, overlap_count }], requests: [{ id, nickname }], waiting: [{ id, nickname, check_code }], invites: [{ id, expires_at }], blocks: [{ id, nickname }], past: [{ id, nickname }] }`: `friends[].id`와 `past[].id`는 연결 id이며 회원 id는 없다. 비교를 실행하지 않는다. `overlap_count`는 본인이 `friend_overlaps`를 마지막으로 부른 주(연결한 주 포함)까지 열린 곳만 센다. `past`는 지금 보이지 않는 연결로 `friend_disconnect`·`friend_block`에 쓴다.
+- `rpc/friend_state() → jsonb { profile: { nickname, paused, hidden_until } | null, next_batch_at, friends: [{ id, nickname, overlap_count, is_new }], requests: [{ id, nickname }], waiting: [{ id, nickname, check_code }], invites: [{ id, expires_at, direct }], blocks: [{ id, nickname }], past: [{ id, nickname }] }`: `friends[].id`와 `past[].id`는 연결 id이며 회원 id는 없다. 비교를 실행하지 않는다. `is_new`는 내 초대를 수락해 바로 연결됐고 내가 아직 `friend_ack_friends`로 확인하지 않은 친구다. 수락한 사람과 확인 숫자로 연결한 사람에게는 false다. `overlap_count`는 본인이 `friend_overlaps`를 마지막으로 부른 주(연결한 주 포함)까지 열린 곳만 센다. `past`는 지금 보이지 않는 연결로 `friend_disconnect`·`friend_block`에 쓴다.
 - `rpc/friend_overlaps(p_pair_id uuid) → jsonb { nickname, next_batch_at, places: [{ place_id, post_id, place_name, address, category, lat, lng, naver_map_url, kakao_map_url, visited }], alert_on, pending? }`: `pending`이 true면 비교를 끝내지 못했으니 잠시 뒤 다시 부른다(없으면 false). 장소 값은 모두 요청한 회원 자신의 행이다. `alert_on`은 본인의 친구별 알림 설정이다. 저장할 때 열린 곳은 저녁 시각부터(저장한 사람은 바로) 들어간다.
 - 비교: 한국 시간 월요일 0시 기준 주 1회, 그 주에 처음 `friend_overlaps`를 부를 때 한 번(첫 비교 포함). 2초 안에 끝나지 않으면 진행을 기록하고 이미 열린 곳만 돌려준다. 10분 이상 지난 호출에서 이어서 하며 그 주에 세 번까지 시도한다. 첫 비교는 판정한 곳을 먼저 열고 처음 세 번은 1분, 그 뒤 10~60분 간격으로 이어서 하며 30번 시도하고 2주가 지나면 끝낸다. 다른 요청이 비교하고 있으면 기다리지 않는다. 처음에는 회원마다 100곳을 비교해 10곳까지, 그 뒤 주마다 5곳을 더 비교해 2곳까지 드러난다. 연결한 뒤 저장한 곳은 저장한 지 3일이 지나야 주 1회 비교에 들어간다. 저장할 때의 비교와 더해 한 주 5곳(첫 비교가 처음 열린 주 하나는 10곳)을 넘지 않는다. 이름이 60자(NFKC)를 넘는 곳은 비교하지 않는다. `origin = 'ai'`이고 서버 분석 캐시에 같은 이름·주소·좌표가 있었던 곳만 사용한다. `friend_place_evidence`(해시만)는 `analyze_cache` 트리거가 채운다.
+
+### 초대 페이지 조회 (2026-12-03 추가)
+`POST /functions/v1/friend-invite` `{ code }`. 로그인이 필요 없고 초대 페이지의 출처와 출처 없는 호출만 받는다. 코드는 URL에 넣지 않는다.
+- `200 { ok: true, nickname, places: [{ place_name, area, category, naver_map_url, kakao_map_url }] }`: 새 앱이 만든(`direct`) 열린 초대이고 보일 장소가 하나 이상일 때만.
+- `404 NOT_FOUND`: 없음·형식 오류·만료·취소·수락·거절·정지·탈퇴·빌드 8의 초대·장소 없음을 구분하지 않는다. 로그인하지 않은 조회라 차단은 회원별로 확인할 수 없고, 앱의 `friend_peek_invite`와 `friend_join_invite`가 확인한다.
+- `400 BAD_REQUEST`(1KB를 넘는 요청 본문은 읽기를 중단한다), `403 FORBIDDEN`, `429 RATE_LIMITED`(IP당 1시간 120번, `Retry-After`), `500 CONFIG_MISSING`, `503 SERVICE_UNAVAILABLE`. 조회한 사실은 저장하지 않는다.
 
 ### 겹침 알림 (2026-12-02 추가)
 `analyze`의 요청과 응답은 바뀌지 않는다. 앱은 `saved.existing = false`인 응답을 받은 뒤 아래를 부른다.
@@ -388,6 +489,16 @@
 - 저녁 알림의 `data.url`은 `lifecuration://friends` 또는 `lifecuration://friends/{pair_id}`다.
 - 함수 `POST /functions/v1/friend-alerts`(헤더 `x-friend-alert-secret`): pg_cron 전용. 시크릿이 없거나 다르면 404, 실행하면 `200 { ok }`. `service_role`로 `friend_alert_ran(p_accepted boolean)`(실행 기록), `friend_alert_prepare() → uuid | null`(비교할 다음 회원), `friend_alert_compare(p_user uuid) → boolean`, `friend_alert_finish(p_user uuid, p_ok boolean)`, `friend_alert_claim`, `friend_alert_result`, `friend_alert_tickets`만 부른다. 비교할 회원이나 다시 시도할 회원이 남았으면 `friend_alert_claim`은 저녁 시각부터 40분까지 새 알림을 돌려주지 않는다. 알림의 수는 3곳까지 적는다. 함수는 `friend_alert_prepare`가 한 번이라도 성공하면(비교할 회원이 없거나 저녁이 아니어도) 발송하기 전에 `friend_alert_ran`을 부른다. `p_accepted`는 회원의 토큰과 티켓을 넣지 않은 Expo 요청의 결과다. 성공이면 true, 401·403이 세 번 이어지면 false, 확인하지 못했으면 null(앞 기록 유지)이다. 발송 결과와 영수증은 준비 상태를 바꾸지 않는다.
 - 앱은 이 RPC가 없는 서버(`PGRST202`)에서 안내와 저녁 알림 설정만 동작하지 않는다.
+
+## 의견 보내기 (2026-12-03 추가, 마이그레이션 `20261203150000_feedback.sql`)
+앱이 supabase-js로 직접 호출한다. 테이블 `app_feedback`은 RLS를 켜고 정책과 직접 권한을 두지 않는다.
+
+- `rpc/send_feedback(p_request_id uuid, p_body text, p_app_version text, p_build text, p_os text, p_device text, p_screen text) → void`: 로그인 회원만 호출한다. 익명 로그인, 정지, 탈퇴 회원은 `AUTH_REQUIRED`(42501). 본문은 1~500자이고 공백만 있거나 줄바꿈·탭이 아닌 제어 문자나 글 방향을 바꾸는 문자가 있으면 `BAD_REQUEST`(22023). 한 회원이 하루(KST) 20건을 넘기면 `LIMIT_EXCEEDED`(22023). 같은 회원이 같은 `p_request_id`를 다시 보내면 먼저 저장한 의견을 그대로 두고 성공한다. 앱·기기 정보와 `p_screen`은 형식이 다르면 null로 저장한다.
+- `p_screen`은 경로 이름이다(예: `/post/[id]`). 앱이 동적 값을 `[id]`로 바꾸고 쿼리를 뺀다. 의견을 보내려고 거친 `/settings`와 `/feedback` 대신 그 전에 보던 화면을 보낸다.
+- `rpc/admin_list_feedback(p_limit int default 30, p_before bigint default null) → jsonb`: 최고 관리자만(아니면 42501). `{ open_count, items: [{id, nickname, body, app_version, build, os, device, screen, status, created_at}] }`. 최신순이고 다음 쪽은 마지막 항목의 `id`를 `p_before`로 보낸다. `p_limit` 1~100. `nickname`은 공개 코스와 같은 `anon_nickname`이고 카카오 이름·이메일·회원 id는 돌려주지 않는다.
+- `rpc/admin_set_feedback_done(p_id bigint, p_done boolean) → boolean`: 최고 관리자만. 의견이 없으면 `false`.
+- 180일이 지난 의견은 의견을 보내거나 목록을 읽을 때, 그리고 pg_cron이 설치된 프로젝트에서는 매일 지운다. 계정을 삭제하면 의견도 함께 지운다.
+- 앱은 이 RPC가 없는 서버(`PGRST202`)에서 글을 유지하고 "지금은 보낼 수 없어요"를 보여 준다.
 
 ## 알려진 한계 (2026-12-01)
 - 사용자 토큰처럼 보이는 위조 JWT 중 서명 키로 판단할 수 없는 것(HS256, 모르는 `kid`)을 보내면 요청마다 `GET /auth/v1/user`를 한 번 부른다. 그 경로의 한도가 차도 ES256 토큰을 가진 회원은 영향이 없다. 이 호출 자체에는 호출 제한이 없다 (IP 한도는 분석 단계에서만 쓴다).

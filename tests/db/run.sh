@@ -11,3 +11,7 @@ run < tests/db/supabase_stub.sql
 for f in supabase/migrations/*.sql; do run < "$f" >/dev/null || { echo "실패: $f"; exit 1; }; done
 run < tests/db/drawer.sql | grep -v '^ *t\{0,1\} *$' | tail -3
 run < tests/db/polls.sql | grep -v '^ *t\{0,1\} *$' | tail -3
+run < tests/db/poll_course.sql | grep -v '^ *t\{0,1\} *$' | tail -3
+run < tests/db/plan_date.sql | grep -v '^ *t\{0,1\} *$' | tail -3
+run < tests/db/plan_shares.sql | grep -v '^ *t\{0,1\} *$' | tail -3
+run < tests/db/feedback.sql | grep -v '^ *t\{0,1\} *$' | tail -3

@@ -57,6 +57,22 @@ ul { margin: 0 0 .75rem; padding-left: 1.25rem; }
 main a { color: var(--accentText); }
 footer a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 .25rem; }
 @media (max-width: 22rem) { .links { padding-left: .5rem; } main { padding-left: 1rem; padding-right: 1rem; } }
+/* 투표 링크에 붙은 코스 */
+.plan { margin: .75rem 0 1rem; }
+.plan .where { margin: 0; font-size: 1.25rem; font-weight: 700; line-height: 1.35; }
+.plan .when { margin: .25rem 0 0; color: var(--textSecondary); }
+.plan .day { margin-left: .5rem; font-weight: 700; color: var(--accentText); }
+.plan .day.past { color: var(--textSecondary); }
+.plan .open { display: flex; align-items: center; justify-content: center; min-height: 48px; margin-top: 1rem; border-radius: .75rem; color: var(--textOnAccent); font-weight: 600; text-decoration: none; }
+.plan .small { margin: .5rem 0 0; }
+.plan .small:empty { display: none; }
+.course ol { margin: 1rem 0 0; padding: 0; list-style: none; }
+.course .leg { margin: 0 0 .75rem; padding-left: 1rem; font-size: .875rem; color: var(--textSecondary); }
+details { margin-top: 1rem; }
+summary { display: flex; align-items: center; min-height: 44px; color: var(--textSecondary); font-weight: 600; cursor: pointer; }
+summary::before { content: '+'; width: 1.25rem; }
+details[open] summary::before { content: '-'; }
+summary:focus-visible { outline: 2px solid var(--accentText); outline-offset: 2px; }
 /* 친구 초대 페이지 (f.html) */
 .invite [hidden] { display: none; }
 .invite svg { display: block; margin: .5rem 0 1.25rem; }
@@ -65,5 +81,15 @@ footer a { display: inline-flex; align-items: center; min-height: 44px; padding:
 .invite .code { margin-bottom: 1rem; padding: .875rem .5rem; border-radius: .75rem; background: var(--surfaceMuted); font-size: 1.125rem; font-weight: 700; letter-spacing: .04em; text-align: center; font-variant-numeric: tabular-nums; user-select: all; -webkit-user-select: all; }
 .invite #valid .small { margin-bottom: .375rem; }
 .invite a.primary { display: flex; align-items: center; justify-content: center; min-height: 48px; border-radius: .75rem; color: var(--textOnAccent); font-weight: 600; text-decoration: none; }
+.invite #open { margin-bottom: .5rem; }
 .invite .secondary { width: 100%; margin: .5rem 0; background: var(--surfaceMuted); color: var(--textPrimary); }
 .invite textarea { width: 100%; margin-bottom: .5rem; padding: .75rem; border: 1px solid var(--border); border-radius: .75rem; background: var(--surface); color: var(--textPrimary); font: inherit; }
+.invite a.secondary:not([hidden]) { display: flex; align-items: center; justify-content: center; min-height: 48px; border-radius: .75rem; color: var(--textPrimary); font-weight: 600; text-decoration: none; }
+.invite.shared svg { width: 56px; height: 48px; margin: 0 0 .75rem; }
+.invite.shared .plain { display: none; }
+.invite #places { margin: 0 0 1rem; padding: 0; list-style: none; }
+.invite .place { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: .375rem 0; border-bottom: 1px solid var(--border); }
+.invite .maps { display: flex; flex: none; }
+.invite .maps a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 .375rem; font-size: .875rem; font-weight: 600; text-underline-offset: 3px; }
+.invite.shared .text { color: var(--textSecondary); }
+.invite.shared #install { margin-bottom: .75rem; }

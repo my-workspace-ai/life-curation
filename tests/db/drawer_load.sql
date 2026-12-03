@@ -110,3 +110,173 @@ declare u uuid := gen_random_uuid(); v uuid; p uuid; begin
   commit;
   delete from auth.users where id = u;
 end $$;
+-- 약속 날짜, 코스 붙이기, 담기. 만든 사람은 a1, a2·a3, 서로 담는다
+insert into auth.users (id) values ('00000000-0000-0000-0000-0000000000a2'), ('00000000-0000-0000-0000-0000000000a3');
+create function public.lp_login2() returns uuid language plpgsql as $$ declare u uuid := ('00000000-0000-0000-0000-0000000000a' || (1 + floor(random() * 3)))::uuid; begin
+  perform set_config('request.jwt.claim.sub', u::text, true); return u; end $$;
+create function public.lp_plan(u uuid) returns uuid language plpgsql as $$
+declare v uuid; a uuid[]; c uuid; begin
+  insert into public.polls (user_id, region_label, request_id) values (u, '성수', gen_random_uuid()) returning id into v;
+  insert into public.poll_options (poll_id, position, place_name, address, lat, lng) select v, i, '약속 장소' || i, '서울 성동구 연무장길 1', 37.5, 127 from generate_series(0, 2) i;
+  update public.polls set closed_at = now(), decided_position = 0 where id = v;
+  c := public.save_course('c', '성수', public.drawer_today() + 4, 'walk', null, '[{"slot":"lunch","source":"suggested","place_name":"l1","lat":37.5,"lng":127,"naver_map_url":"https://map.naver.com/x","kakao_map_url":"https://map.kakao.com/x"}]');
+  perform public.set_poll_course(v, c);
+  return v;
+end $$;
+create procedure public.load_plan_make() language plpgsql as $$ declare u uuid := public.lp_login2(); begin
+  if (select count(*) from public.polls where user_id = u and decided_position is not null) < 12 then perform public.lp_plan(u); end if;
+  delete from public.courses where user_id = u and id in (select id from public.courses where user_id = u and received_token is null order by random() limit (case when random() < 0.2 then 1 else 0 end));
+exception when sqlstate '22023' or sqlstate 'P0002' then null;
+end $$;
+create procedure public.load_plan_date() language plpgsql as $$ declare u uuid := public.lp_login2(); begin
+  perform public.set_poll_date(id, case when random() < 0.2 then null else public.drawer_today() + (random() * 60)::int end) from (select id from public.polls where user_id = u and decided_position is not null order by random() limit 1) x;
+exception when sqlstate '22023' or sqlstate 'P0002' then null;
+end $$;
+create procedure public.load_plan_course_date() language plpgsql as $$ declare u uuid := public.lp_login2(); begin
+  perform public.set_course_date(id, public.drawer_today() + (random() * 60)::int) from (select id from public.courses where user_id = u and title = 'c' order by random() limit 1) x;
+exception when sqlstate '22023' or sqlstate 'P0002' then null;
+end $$;
+create procedure public.load_plan_attach() language plpgsql as $$ declare u uuid := public.lp_login2(); begin
+  perform public.set_poll_course(p.id, case when random() < 0.2 then null else (select id from public.courses where user_id = u and received_token is null order by random() limit 1) end)
+  from (select id from public.polls where user_id = u and decided_position is not null order by random() limit 1) p;
+exception when sqlstate '22023' or sqlstate 'P0002' then null;
+end $$;
+create procedure public.load_plan_decide() language plpgsql as $$ declare u uuid := public.lp_login2(); begin
+  perform public.close_poll(id, (random() * 2)::smallint) from (select id from public.polls where user_id = u and decided_position is not null order by random() limit 1) x;
+exception when sqlstate '22023' or sqlstate 'P0002' then null;
+end $$;
+create procedure public.load_plan_delete() language plpgsql as $$ declare u uuid := public.lp_login2(); begin
+  if random() < 0.0005 then perform public.delete_poll(id) from (select id from public.polls where user_id = u and decided_position is not null order by random() limit 1) x; end if;
+exception when sqlstate 'P0002' then null;
+end $$;
+create procedure public.load_plan_receive() language plpgsql as $$ declare u uuid := public.lp_login2(); r jsonb; begin
+  delete from public.analyze_rate_limits where key like 'plan-receive%';
+  commit;
+  perform set_config('request.jwt.claim.sub', u::text, true);
+  begin
+  r := public.save_received_course((select token from public.polls where user_id <> u and decided_position is not null order by random() limit 1), random() < 0.7);
+  perform public.received_plans();
+  exception when sqlstate '22023' or sqlstate 'P0002' then null;
+  end;
+end $$;
+create procedure public.load_plan_activate() language plpgsql as $$ declare u uuid := public.lp_login2(); begin
+  if random() < 0.5 then perform public.set_course_status(id, case when random() < 0.7 then 'planned' else 'done' end) from (select id from public.courses where user_id = u order by random() limit 1) x;
+  else perform public.save_stop_review(id, 5::smallint, 'x') from (select id from public.course_stops where user_id = u order by random() limit 1) x; end if;
+exception when sqlstate '22023' or sqlstate 'P0002' or foreign_key_violation then null;
+end $$;
+-- 담는 중인 회원의 탈퇴와 만든 사람의 탈퇴
+create procedure public.load_plan_withdraw() language plpgsql as $$
+declare a uuid := gen_random_uuid(); b uuid := gen_random_uuid(); v uuid; t text; begin
+  insert into auth.users (id) values (a), (b);
+  commit;
+  perform set_config('request.jwt.claim.sub', a::text, true);
+  v := public.lp_plan(a);
+  commit;
+  perform set_config('request.jwt.claim.sub', b::text, true);
+  perform public.save_received_course((select token from public.polls where id = v), false);
+  commit;
+  delete from auth.users where id = case when random() < 0.5 then a else b end;
+  commit;
+  delete from auth.users where id in (a, b);
+end $$;
+-- 탈퇴와 담기를 같은 회원에 동시에
+create procedure public.load_plan_race() language plpgsql as $$
+declare u uuid; begin
+  select id into u from auth.users where id::text like 'dddddddd-%' order by random() limit 1;
+  if random() < 0.3 and u is not null then
+    delete from auth.users where id = u;
+  elsif u is null or random() < 0.2 then
+    insert into auth.users (id) values (('dddddddd' || substr(gen_random_uuid()::text, 9))::uuid);
+  else
+    perform set_config('request.jwt.claim.sub', u::text, true);
+    if random() < 0.3 then perform public.lp_plan(u);
+    else perform public.save_received_course((select token from public.polls where user_id <> u and decided_position is not null order by random() limit 1), true); end if;
+  end if;
+exception when sqlstate '22023' or sqlstate 'P0002' or foreign_key_violation or insufficient_privilege then null;
+end $$;
+-- 친구에게 보내기: 보내기, 취소, 닫기, 본 것, 알림 가져가기, 끊기와 다시 잇기, 투표·연결 정리, 보낸 사람과 받는 사람의 탈퇴
+create function public.ls_join(a uuid, b uuid) returns uuid language plpgsql as $$ declare v uuid; begin
+  insert into public.friend_profiles (user_id, nickname) values (a, '가'), (b, '나') on conflict do nothing;
+  insert into public.friend_pairs (user_a, user_b, requested_at, accepted_at) values (least(a, b), greatest(a, b), now(), now())
+    on conflict (user_a, user_b) do update set active = true, ended_at = null, connected_at = now() returning id into v;
+  return v;
+end $$;
+select public.ls_join(('00000000-0000-0000-0000-0000000000a' || a)::uuid, ('00000000-0000-0000-0000-0000000000a' || b)::uuid) from (values (1, 2), (1, 3), (2, 3)) t (a, b);
+insert into public.friend_push_tokens (token, user_id, device_hash) select 'ExponentPushToken[load' || n || 'xxxxxxxxxx]', ('00000000-0000-0000-0000-0000000000a' || n)::uuid, sha256(n::text::bytea) from generate_series(1, 3) n;
+create procedure public.load_share_send() language plpgsql as $$ declare u uuid := public.lp_login2(); v uuid; f uuid[]; begin
+  delete from public.analyze_rate_limits where key like 'plan-send%' and random() < 0.5;
+  commit;
+  perform set_config('request.jwt.claim.sub', u::text, true);
+  select id into v from public.polls where user_id = u and decided_position is not null order by random() limit 1;
+  select array_agg(id order by random()) into f from public.friend_pairs where u in (user_a, user_b);
+  begin
+    if random() < 0.3 then perform public.plan_unsend(v, f[1:10]); else perform public.plan_send(v, f[1:10]); end if;
+  exception when sqlstate '22023' or sqlstate 'P0002' then null;
+  end;
+  commit;
+  perform public.plan_push_claim(u, v, f);
+end $$;
+create procedure public.load_share_inbox() language plpgsql as $$ declare u uuid := public.lp_login2(); begin
+  perform public.plan_inbox(random() < 0.7);
+  perform public.my_polls();
+  if random() < 0.3 then perform public.plan_dismiss(id) from (select id from public.plan_shares where recipient_id = u order by random() limit 1) x; end if;
+exception when sqlstate 'P0002' then null;
+end $$;
+create procedure public.load_share_pair() language plpgsql as $$ declare u uuid := public.lp_login2(); begin
+  begin
+    if random() < 0.5 then
+      perform public.friend_disconnect(id) from (select id from public.friend_pairs where u in (user_a, user_b) order by random() limit 1) x;
+    else
+      update public.friend_pairs set active = true, ended_at = null, connected_at = now() where id = (select id from public.friend_pairs where u in (user_a, user_b) order by random() limit 1);
+    end if;
+  exception when sqlstate 'P0002' then null;
+  end;
+  commit;
+  -- 끊은 지 오래된 연결의 정리
+  update public.friend_pairs set ended_at = now() - interval '181 days' where not active and random() < 0.1;
+  commit;
+  perform public.friend_purge(100);
+  commit;
+  if random() < 0.2 then perform public.ls_join('00000000-0000-0000-0000-0000000000a1', '00000000-0000-0000-0000-0000000000a2'); end if;
+end $$;
+create procedure public.load_share_purge() language plpgsql as $$ begin
+  update public.polls set purge_at = now() where id in (select id from public.polls where user_id::text like '00000000-%' and decided_position is not null and random() < 0.02 order by id limit 2 for update skip locked);
+  commit;
+  perform public.purge_expired_polls();
+  perform public.plan_share_sweep();
+end $$;
+-- 서로 보낸 두 회원과 고정 회원. 보내는 중에 어느 쪽이든 탈퇴한다
+create procedure public.load_share_withdraw() language plpgsql as $$
+declare a uuid := gen_random_uuid(); b uuid := gen_random_uuid(); v uuid; w uuid; f uuid; begin
+  insert into auth.users (id) values (a), (b);
+  f := public.ls_join(a, b);
+  perform public.ls_join(a, '00000000-0000-0000-0000-0000000000a1');
+  perform set_config('request.jwt.claim.sub', a::text, true); v := public.lp_plan(a);
+  perform set_config('request.jwt.claim.sub', b::text, true); w := public.lp_plan(b);
+  commit;
+  perform set_config('request.jwt.claim.sub', a::text, true);
+  perform public.plan_send(v, array(select id from public.friend_pairs where a in (user_a, user_b)));
+  commit;
+  perform set_config('request.jwt.claim.sub', b::text, true);
+  perform public.plan_send(w, array[f]);
+  commit;
+  perform set_config('request.jwt.claim.sub', '', true);
+  if random() < 0.5 then delete from auth.users where id in (a, b);
+  else delete from auth.users where id = case when random() < 0.5 then a else b end; commit; delete from auth.users where id in (a, b); end if;
+end $$;
+create procedure public.load_share_race() language plpgsql as $$
+declare u uuid; o uuid; begin
+  select id into u from auth.users where id::text like 'eeeeeeee-%' order by random() limit 1;
+  select id into o from auth.users where id::text like 'eeeeeeee-%' and id <> u order by random() limit 1;
+  if u is null or o is null or random() < 0.2 then
+    insert into auth.users (id) values (('eeeeeeee' || substr(gen_random_uuid()::text, 9))::uuid);
+  elsif random() < 0.2 then
+    delete from auth.users where id = u;
+  else
+    perform set_config('request.jwt.claim.sub', u::text, true);
+    if random() < 0.2 then perform public.ls_join(u, o); perform public.lp_plan(u);
+    elsif random() < 0.5 then perform public.plan_send((select id from public.polls where user_id = u and decided_position is not null order by random() limit 1), array(select id from public.friend_pairs where u in (user_a, user_b) limit 10));
+    else perform public.plan_inbox(true); perform public.plan_dismiss((select id from public.plan_shares where recipient_id = u limit 1)); end if;
+  end if;
+exception when sqlstate '22023' or sqlstate 'P0002' or foreign_key_violation or insufficient_privilege then null;
+end $$;

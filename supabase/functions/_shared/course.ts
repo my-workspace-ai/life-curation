@@ -166,12 +166,14 @@ function better(a: Score, b: Score): boolean {
  * ① 구간 상한을 넘는 구간 수 적은 순 ② 채운 칸 많은 순 ③ 취향에 맞는 장소(preferred) 많은 순
  * ④ 채운 칸 사이 총 거리에 되돌아가는 거리를 더한 비용이 적은 순 ⑤ id 순으로 고른다.
  * 결과는 slots와 같은 길이 (빈 칸 = null). 한 장소는 한 칸에만 놓는다.
+ * fixed는 자리를 미리 정한 장소(약속 장소)로, 그 칸은 다른 조합을 따지지 않는다.
  */
 export function arrangeSaved(
   candidates: readonly CourseCandidate[],
   slots: readonly CourseSlot[],
   legMaxM: number,
   preferred: ReadonlySet<string> = new Set(),
+  fixed: { index: number; stop: CourseCandidate } | null = null,
 ): Array<CourseCandidate | null> {
   const pool = [...candidates].slice(0, COURSE_CANDIDATES_MAX).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const byKind: Record<StopKind, CourseCandidate[]> = { meal: [], cafe: [], sight: [] };
@@ -208,6 +210,12 @@ export function arrangeSaved(
 
   const walk = (i: number) => {
     if (i === slots.length) return evaluate();
+    if (fixed?.index === i) {
+      pick.push(fixed.stop);
+      walk(i + 1);
+      pick.pop();
+      return;
+    }
     pick.push(null);
     walk(i + 1);
     pick.pop();

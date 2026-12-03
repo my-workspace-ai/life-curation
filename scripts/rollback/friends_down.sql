@@ -1,5 +1,5 @@
--- 친구 연결과 저녁 알림(20261202220000, 20261202230000)을 되돌린다. 절차: docs/setup.md 6-5
--- 주의: 친구 연결, 초대, 차단, 숨기기, 겹친 곳, 알림 등록이 모두 지워지며 복구할 수 없다. 회원의 저장한 곳(posts, places)은 남는다.
+-- 친구 연결과 저녁 알림(20261202220000, 20261202230000, 20261203000000), 바로 연결(20261203120000), 초대 장소(20261203140000)를 되돌린다. 뒤의 두 개는 적용하지 않았어도 된다. 절차: docs/setup.md 6-5
+-- 주의: 친구 연결, 초대, 차단, 숨기기, 겹친 곳, 알림 등록이 모두 지워지며 복구할 수 없다. 회원의 저장한 곳(posts, places)은 친구의 초대에서 저장한 것까지 남으므로 posts의 'friend' 플랫폼 허용은 되돌리지 않는다.
 -- 확인 값을 같은 세션에서 먼저 설정해야 실행된다: set lc.rollback = 'friends';
 begin;
 do $$ begin
@@ -15,7 +15,7 @@ drop trigger friend_place_edited on public.places;
 -- auth.users는 Supabase 역할의 소유라 트리거를 직접 지울 수 없다. 함수와 함께 지운다
 drop function public.friend_withdraw_lock() cascade;
 
--- 두 마이그레이션이 만든 것만 이름으로 지운다. 나중에 만든 것이 의존하면 cascade 없이 실패한다
+-- 위 마이그레이션이 만든 것만 이름으로 지운다. 나중에 만든 것이 의존하면 cascade 없이 실패한다
 do $$
 declare r record;
 begin
@@ -32,10 +32,13 @@ begin
     'friend_instant_allowed', 'friend_day_seen', 'friend_day_used', 'friend_compare_saves', 'friend_saved_overlaps', 'friend_ack_notices',
     'friend_set_alert', 'friend_alert_ready', 'friend_register_push', 'friend_push_registered', 'friend_unregister_push', 'friend_alert_day',
     'friend_alert_items', 'friend_alert_ran', 'friend_alert_prepare', 'friend_alert_compare', 'friend_alert_finish', 'friend_alert_claim',
-    'friend_alert_result', 'friend_alert_tickets']) loop
+    'friend_alert_result', 'friend_alert_tickets', 'friend_create_direct_invite', 'friend_join_invite', 'friend_ack_friends',
+    'friend_area', 'friend_url_encode', 'friend_map_links', 'friend_invite_category', 'friend_invite_place_ok', 'friend_invite_rows',
+    'friend_invite_places_json', 'friend_invite_candidates', 'friend_public_invite', 'friend_my_same_place', 'friend_save_invite_places']) loop
     execute format('drop function %s', r.sig);
   end loop;
 end $$;
+drop table if exists public.friend_invite_places;
 drop table
   public.friend_profiles, public.friend_invites, public.friend_pairs, public.friend_blocks, public.friend_hidden_places, public.friend_compared,
   public.friend_judged, public.friend_matches, public.friend_reveals, public.friend_place_evidence, public.friend_save_usage,

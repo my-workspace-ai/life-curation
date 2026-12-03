@@ -29,36 +29,43 @@
 <path class="left" d="M12 0h84a12 12 0 0 1 12 12v140l-54-38-54 38V12A12 12 0 0 1 12 0z"/>
 <path class="right" d="M84 0h84a12 12 0 0 1 12 12v140l-54-38-54 38V12A12 12 0 0 1 84 0z"/>
 </svg>
-<h1>시들기 전에, 같이 가요</h1>
-<p class="muted">친구의 초대가 도착했어요. 연결하면 서로의 찜에서 겹치는 곳만 보여요.</p>
+<p class="muted" id="loading" role="status" hidden>초대장을 열고 있어요</p>
+<div id="page">
+<h1 id="title">시들기 전에, 같이 가요</h1>
+<p class="muted" id="lead">친구의 초대가 도착했어요. 앱에서 수락하면 서로의 찜에서 겹치는 곳만 보여요.</p>
+<ul id="places" hidden></ul>
 
 <div id="valid" hidden>
-<p class="small">초대 코드</p>
-<p class="code" id="code"></p>
 <a class="primary" id="open">앱에서 열기</a>
+<a class="secondary" id="install" target="_blank" rel="noopener noreferrer" hidden>앱 설치하기</a>
+<p class="small plain">초대장이 열리면 수락을 눌러 주세요. 코드를 입력하지 않아도 돼요.</p>
+<p class="small">48시간 안에 한 사람만 쓸 수 있어요.</p>
 <button class="secondary" id="copy" type="button">초대 글 복사</button>
 <p class="small" id="status" role="status"></p>
 <textarea id="text" aria-label="초대 글" rows="9" readonly hidden></textarea>
-<p class="small">48시간 안에 한 사람만 쓸 수 있어요.</p>
+<p class="small plain">초대 코드</p>
+<p class="code plain" id="code"></p>
 </div>
 
 <div id="invalid" role="alert" hidden>
 <p class="error">초대 코드를 읽지 못했어요</p>
-<p class="muted">링크가 잘렸을 수 있어요. 받은 글에 적힌 초대 코드를 앱에 입력하거나 친구에게 새 초대를 부탁해 주세요.</p>
+<p class="muted">링크가 잘렸을 수 있어요. 받은 글을 앱에 붙여 넣거나 친구에게 새 초대를 부탁해 주세요.</p>
 </div>
 
-<noscript><p class="muted">브라우저에서 JavaScript가 꺼져 있어요. 받은 글에 적힌 초대 코드를 앱에 입력해 주세요.</p></noscript>
+<noscript><p class="muted">브라우저에서 JavaScript가 꺼져 있어요. 받은 글을 앱의 초대 코드 입력에 붙여 넣어 주세요.</p></noscript>
 
 <h2>앱이 열리지 않나요?</h2>
 <p class="muted">카카오톡 안에서는 앱이 열리지 않을 수 있어요. 초대 글을 복사하고 Life Curation을 직접 열어 주세요.</p>
 <p class="muted">앱에서 <strong>설정 &gt; 둘 다 찜한 곳 &gt; 초대 코드 입력</strong>에 붙여 넣으면 돼요.</p>
 <h2>앱이 아직 없나요?</h2>
-<p class="muted">초대한 친구에게 설치 방법을 물어봐 주세요. 설치하고 카카오로 로그인한 뒤 초대 글을 붙여 넣으면 돼요.</p>
+<p class="muted" id="ask">초대한 친구에게 설치 방법을 물어봐 주세요. 설치하고 카카오로 로그인한 뒤 초대 글을 붙여 넣으면 돼요.</p>
 <footer>
-<p class="small">이 페이지는 초대 코드를 서버로 보내거나 저장하지 않아요. 앱에서 확인하기 전에는 연결되지 않아요.</p>
+<p class="small">초대한 친구가 공개한 이름과 장소를 보여 주려고 초대 코드를 서버로 보내요. 이 페이지는 코드를 저장하지 않고, 과도한 요청을 막으려고 IP 주소의 해시만 잠시 남겨요. 앱에서 수락하기 전에는 연결되지 않아요.</p>
 <a class="small" href="https://github.com/my-workspace-ai/life-curation/blob/redesign/expo-supabase/docs/privacy.md" target="_blank" rel="noopener noreferrer">개인정보 처리방침</a>
 </footer>
+</div>
 </main>
+<script src="/config.js"></script>
 <script type="module" src="/invite.js"></script>
 </body>
 </html>

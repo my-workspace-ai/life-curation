@@ -42,7 +42,12 @@
   - **관리자 화면 고도화** (2026-12-02, 운영 반영 완료): 탭 지표(첫 탭) / 한도 / 실패 추가, 상단 80% 한도 경고. 지표는 `admin_core_metrics()`(저장 → 가 봤어요, 방문까지 일수, 주간 활성, 리마인드 → 방문, 코스 퍼널, 최고 관리자 데이터 제외). 리마인드 노출·코스 도착 알림 열람은 `reminder_events`(본인 것만 `log_reminder_shown`·`log_course_arrival_opened` RPC, 180일). 한도 9개는 `app_settings`(service_role만 읽기, `admin_set_setting`으로 범위 검증·이력)로 옮기고 `_shared/settings.ts`가 60초 캐시로 읽음(실패 시 코드 기본값). HikerAPI 잔액은 새 함수 `admin`이 `/sys/balance`로 조회(실패 시 요청 기록 추정). 실패 탭은 `admin_failure_insights()`(회원 식별자 없이, AI 장소만). 새 탭 코드는 `app/src/components/admin/`. 마이그레이션 `20261202180000_admin_insights.sql`, 설계 `docs/product/admin.md`.
   - **VIP 역할** (2026-12-02): `user` < `vip` < `super_admin`. 최고 관리자가 앱 "회원" 탭에서 일반 ↔ VIP 지정·해제(`admin_set_user_role`, 본인·최고 관리자 대상 불가, `role_updated_at/by` 기록). VIP = 가격 정책 도입 뒤 최고 등급 플랜 무료. 연결점 `my_plan()`(VIP·최고 관리자 `premium`, 나머지 `free`). 회원 목록 이메일은 `auth.users.email`이 비면 카카오 identity 이메일을 가려서 표시. 마이그레이션 `20261202100000_admin_vip_role.sql`.
 
-  - **빌드 8 통합** (2026-12-03, 투표와 서랍은 운영 반영, 친구 기능은 운영 미반영, 앱은 빌드 전·실기기 미검증): 컨셉 "시들기 전에, 같이 가요."(`docs/product/direction.md` 0절).
+  - **빌드 9 통합** (2026-12-03, 브랜치 `claude/build9`, 운영 미반영, 실기기 미검증): 연결에서 다녀옴까지 화면을 이어서 안내(`docs/product/connected-flow.md`, 여정 점검 `docs/product/journey.md`).
+    - 약속: 투표에 코스 붙이기, 약속 날짜와 링크 기간, 담기, 친구에게 보내기(`docs/product/prompt-poll.md` 11~14절), 약속 장소 주변 코스(`docs/product/course-and-review.md` 4-4절).
+    - 친구: 수락하면 바로 연결, 초대에 붙이는 장소, 초대 페이지 함수 `friend-invite`(`docs/product/friends-overlap.md` 2-1·2-2절). 최대 5곳, 자동 채우기, 로그인 없는 공개는 가안.
+    - 의견 보내기: 앱 `/feedback`, 관리자 "의견" 탭(`docs/product/admin.md`).
+    - 적용 순서 `20261203010000` → `020000` → `030000` → `120000` → `140000` → `150000` → `160000`, 이어서 함수 → 앱 → 투표 웹. 절차와 되돌리기는 `docs/setup.md` 6-6.
+  - **빌드 8 통합** (2026-12-03, 투표와 서랍, 친구 기능의 서버는 운영 반영, 앱은 실기기 미검증): 컨셉 "시들기 전에, 같이 가요."(`docs/product/direction.md` 0절).
     - 문장 추천과 투표: 앱 `/poll`, 함수 `polls`, 웹 `web/poll`(주소 `https://life-curation-poll.lifecuration.workers.dev`, secret `POLL_WEB_BASE_URL`). 설계·반영 순서 `docs/product/prompt-poll.md`, 사용자 절차 `docs/setup.md` 6-3.
     - 책갈피 서랍: 앱 `/drawer`, 저장하고 38일 동안 안 간 곳을 내 장소 기본 목록에서 빼고 주간 로컬 알림을 보낸다. 배포할 함수 없음. 설계 `docs/product/bookmark-drawer.md`.
     - 친구 연결과 둘 다 찜한 곳(브랜치 `claude/build8-friends`): 앱 `/friends`(홈과 설정에서 진입), 저장할 때 겹침 안내, 저녁 알림 함수 `friend-alerts`. 저녁 19시(목요일 20시), 하루 3곳·주 5곳 상한은 확정(2026-12-03 사용자 위임, 오케스트레이터 결정). "같이 가자고 하기"는 겹친 곳의 id만 메모리로 넘겨 `/poll/new`에 투표 초안을 연다(준비 전이면 공유 창). 설계 `docs/product/friends-overlap.md`, 사용자 절차 `docs/setup.md` 6-4. 추천 화면의 후보는 앱이 켜져 있는 동안 30분 기억한다(`keepPollDraft`).
@@ -135,7 +140,7 @@ places (
 ```
 ├── CLAUDE.md
 ├── .claude/agents/               ← app-maker, backend-maker, qa-maker
-├── .github/workflows/ci.yml      ← 테스트·앱 타입 체크(main·redesign/expo-supabase push, PR) + redesign/expo-supabase 병합 시 analyze 자동 배포 (Secrets 필요, 수동 실행 가능)
+├── .github/workflows/ci.yml      ← 테스트·앱 타입 체크(main·redesign/expo-supabase push, PR) + redesign/expo-supabase 병합 시 analyze·places·admin·polls·friend-invite 자동 배포 (Secrets 필요, 수동 실행 가능)
 ├── docs/
 │   ├── api-contract.md           ← 앱↔백엔드 유일한 계약
 │   └── setup.md                  ← 사용자가 직접 할 계정·키·결제 단계
@@ -153,10 +158,12 @@ places (
 │       └── theme/                ← tokens.ts (라이트·다크), useTheme.ts
 ├── supabase/
 │   ├── config.toml               ← [functions.analyze] verify_jwt = false
-│   ├── migrations/               ← 캐시·호출 제한(090000), posts·places·thumbnails(100000), posts·places 권한(110000), 관리자(20261202090000: user_profiles·analyze_events·admin_* RPC), VIP 역할(20261202100000), 관리자 고도화(20261202180000: app_settings·reminder_events·지표·실패 RPC), 투표(20261202200000), 서랍(20261202210000). 새 테이블은 GRANT를 직접 적는다 (기본 권한 없음)
+│   ├── migrations/               ← 캐시·호출 제한(090000), posts·places·thumbnails(100000), posts·places 권한(110000), 관리자(20261202090000: user_profiles·analyze_events·admin_* RPC), VIP 역할(20261202100000), 관리자 고도화(20261202180000: app_settings·reminder_events·지표·실패 RPC), 투표(20261202200000), 서랍(20261202210000), 친구(20261202220000~20261203000000), 빌드 9(20261203010000~20261203160000). 새 테이블은 GRANT를 직접 적는다 (기본 권한 없음)
 │   └── functions/
 │       ├── analyze/              ← index.ts(진입점), handler.ts, README.md
-│       ├── polls/                ← 문장 추천·투표 (회원 액션 + 웹 공개 액션)
+│       ├── polls/                ← 문장 추천·투표·약속 (회원 액션 + 웹 공개 액션)
+│       ├── friend-invite/        ← 초대 페이지 조회 (로그인 없음, 초대 코드)
+│       ├── friend-alerts/        ← 저녁 겹침 알림 (pg_cron, 전용 시크릿)
 │       ├── admin/                ← 관리자 전용(HikerAPI 잔액). 사용자 토큰으로 is_super_admin() 확인
 │       └── _shared/              ← platform, claude, places, maps, save·auth·posts·thumbnail·supabase·deadline(저장), guard·store(캐시·호출 제한), events(요청 기록), types, collectors/{youtube,tiktok,instagram} (+ __tests__)
 ├── web/poll/                     ← 투표 웹 페이지 (Cloudflare Workers Static Assets)
