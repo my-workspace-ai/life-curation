@@ -43,7 +43,12 @@ export default function Home() {
 
   return (
     <View style={styles.flex}>
-      <KeyboardFormScroll avoid="resize" contentContainerStyle={styles.container}>
+      <KeyboardFormScroll
+        avoid="resize"
+        // 배경만 그리는 바깥 View 가 네이티브에서 앞 형제가 되어 react-native-screens 가 이 ScrollView 를 찾지 못한다. 탭 바 여백을 직접 켠다
+        contentInsetAdjustmentBehavior="automatic"
+        contentContainerStyle={styles.container}
+      >
         <ClipboardSuggestion />
         <View style={styles.hero}>
           <Text style={styles.title} accessibilityRole="header">
