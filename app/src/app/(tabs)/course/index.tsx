@@ -67,7 +67,13 @@ function CourseLogin() {
     }
   };
   return (
-    <View style={[styles.flex, styles.padded]}>
+    <ScrollView
+      style={styles.flex}
+      contentContainerStyle={styles.padded}
+      // 탭 바 여백은 아래 목록과 같은 이유로 직접 켠다
+      contentInsetAdjustmentBehavior="automatic"
+      alwaysBounceVertical={false}
+    >
       <View style={styles.card}>
         <Text style={styles.title} accessibilityRole="header">
           저장한 곳으로{'\n'}하루 코스를 짜 드려요
@@ -76,7 +82,7 @@ function CourseLogin() {
         <KakaoLoginButton onPress={onLogin} loading={busy} />
       </View>
       {error ? <Message tone="error" title="로그인하지 못했어요" body={error} /> : null}
-    </View>
+    </ScrollView>
   );
 }
 
@@ -123,6 +129,8 @@ function CourseList() {
   return (
     <ScrollView
       style={styles.flex}
+      // react-native-screens 는 화면을 처음 붙일 때 있던 ScrollView 에만 탭 바 여백을 켠다. 로그인 확인 뒤에 나타나는 본문은 직접 켠다
+      contentInsetAdjustmentBehavior="automatic"
       contentContainerStyle={styles.padded}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.accent} colors={[colors.accent]} />}
     >
