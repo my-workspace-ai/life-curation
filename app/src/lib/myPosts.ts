@@ -2,7 +2,7 @@
  * My Page: Supabase `posts`(+ `places`) 행 → 화면 모델 — 순수 함수 (Node 테스트용)
  * 스키마: supabase/migrations/20261201100000_posts_places.sql
  */
-import { isPlatform, safeHttpsUrl, toPlace, type Place, type Platform } from './analyzeClient.ts';
+import { isSavedPlatform, PLATFORM_LABEL, safeHttpsUrl, toPlace, type Place, type SavedPlatform } from './analyzeClient.ts';
 import { readPlaceDeadline, type EndsReason } from './placeDeadline.ts';
 
 export const THUMBNAIL_BUCKET = 'thumbnails';
@@ -129,7 +129,7 @@ export function toSavedPlace(raw: unknown): SavedPlace | null {
 
 export interface SavedPost {
   id: string;
-  platform: Platform;
+  platform: SavedPlatform;
   /** 원본 영상 링크 (https 일 때만) */
   sourceUrl: string | null;
   caption: string;
@@ -167,7 +167,7 @@ function positionOf(v: unknown): number {
 export function toSavedPost(row: unknown, supabaseUrl: string | null | undefined): SavedPost | null {
   if (!isObject(row)) return null;
   if (typeof row.id !== 'string' || row.id === '') return null;
-  if (!isPlatform(row.source_platform)) return null;
+  if (!isSavedPlatform(row.source_platform)) return null;
   const thumbnailPath = typeof row.thumbnail_path === 'string' && row.thumbnail_path !== '' ? row.thumbnail_path : null;
   const rawPlaces = Array.isArray(row.places) ? [...row.places] : [];
   // 같은 position 이면 원래 순서 유지 (Array.prototype.sort 는 안정 정렬)
@@ -194,6 +194,11 @@ export function toSavedPosts(rows: unknown, supabaseUrl: string | null | undefin
 function timeOf(iso: string | null): number {
   const t = iso ? Date.parse(iso) : NaN;
   return Number.isFinite(t) ? t : 0;
+}
+
+/** 캡션이 없는 게시물의 제목 */
+export function postHeading(platform: SavedPlatform): string {
+  return platform === 'friend' ? '친구 초대에서 저장한 곳' : `${PLATFORM_LABEL[platform]} 게시물`;
 }
 
 /** 저장 날짜 표시 `2026.12.01` (기기 시간대). 읽을 수 없으면 null */

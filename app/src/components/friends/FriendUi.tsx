@@ -1,5 +1,5 @@
-import type { ReactNode } from 'react';
-import { ActivityIndicator, StyleSheet, Text, TextInput, View, type TextInputProps } from 'react-native';
+import { createContext, use, useCallback, useRef, type ReactNode } from 'react';
+import { ActivityIndicator, StyleSheet, Text, TextInput, View, type ScrollViewInstance, type TextInputProps } from 'react-native';
 import { Stack } from 'expo-router';
 
 import { Button } from '@/components/Button';
@@ -13,21 +13,32 @@ import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
 import { FriendLogin } from './FriendLogin';
 
+const ScrollTopContext = createContext<() => void>(() => {});
+
+/** 화면 맨 위로 옮긴다 (내용이 바뀐 뒤 처음부터 보이게) */
+export const useFriendScrollTop = (): (() => void) => use(ScrollTopContext);
+
 /** 친구 화면 공통 틀: 제목, 로그인 확인, 스크롤. 로그인하면 같은 화면이 이어진다 */
-export function FriendScreen({ title, children }: { title: string; children: ReactNode }) {
+export function FriendScreen({ title, signedOut, children }: { title: string; /** 로그인하지 않았을 때 보여 줄 내용 (없으면 로그인 안내) */ signedOut?: ReactNode; children: ReactNode }) {
   const session = useSession();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
+  const scroll = useRef<ScrollViewInstance>(null);
+  const toTop = useCallback(() => scroll.current?.scrollTo({ y: 0, animated: false }), []);
   return (
-    <>
+    <ScrollTopContext value={toTop}>
       <Stack.Screen options={{ title }} />
-      <KeyboardFormScroll style={styles.flex} contentContainerStyle={styles.container}>
+      <KeyboardFormScroll ref={scroll} style={styles.flex} contentContainerStyle={styles.container}>
         {session === undefined ? (
           <ActivityIndicator color={colors.accent} accessibilityLabel="로그인 상태 확인 중" />
         ) : session === null ? (
-          <Message title="로그인이 필요해요" body="카카오로 로그인하면 친구와 둘 다 찜한 곳을 볼 수 있어요.">
-            <FriendLogin />
-          </Message>
+          signedOut !== undefined ? (
+            <View style={styles.body}>{signedOut}</View>
+          ) : (
+            <Message title="로그인이 필요해요" body="카카오로 로그인하면 친구와 둘 다 찜한 곳을 볼 수 있어요.">
+              <FriendLogin />
+            </Message>
+          )
         ) : (
           // 계정을 바꾸면 앞 계정의 상태가 남지 않게 새로 그린다
           <View key={session.user.id} style={styles.body}>
@@ -35,7 +46,7 @@ export function FriendScreen({ title, children }: { title: string; children: Rea
           </View>
         )}
       </KeyboardFormScroll>
-    </>
+    </ScrollTopContext>
   );
 }
 
@@ -107,6 +118,12 @@ export function Field(props: TextInputProps) {
 export function Muted({ children }: { children: ReactNode }) {
   const styles = useThemedStyles(makeStyles);
   return <Text style={styles.muted} lineBreakStrategyIOS="hangul-word">{children}</Text>;
+}
+
+/** 동의 전에 읽을 작은 글 */
+export function Fine({ children }: { children: ReactNode }) {
+  const styles = useThemedStyles(makeStyles);
+  return <Text style={styles.meta} lineBreakStrategyIOS="hangul-word">{children}</Text>;
 }
 
 export function Name({ children }: { children: ReactNode }) {

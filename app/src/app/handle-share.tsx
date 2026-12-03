@@ -9,6 +9,7 @@ import { BackgroundShareCard } from '@/components/BackgroundShareCard';
 import { SaveBookmark, staggeredEntering } from '@/components/Bookmark';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
+import { FriendLogin } from '@/components/friends/FriendLogin';
 import { SavedOverlapCard } from '@/components/friends/FriendNotice';
 import { ForgottenReminderCard } from '@/components/ForgottenReminderCard';
 import { Caption } from '@/components/Caption';
@@ -19,12 +20,13 @@ import { PressableScale } from '@/components/PressableScale';
 import { Thumbnail } from '@/components/Thumbnail';
 import { devLog } from '@/lib/devLog';
 import { analyze, describeFailure, PLATFORM_LABEL, TIMEOUT_MS, type AnalyzeOutcome, type AnalyzeSuccess } from '@/lib/analyzeClient';
-import { authDeps } from '@/lib/auth';
+import { authDeps, signInWithKakao } from '@/lib/auth';
 import { rememberAnalyzedLink } from '@/lib/clipboardLink';
 import { analyzeWithAuth } from '@/lib/analyzeWithAuth';
 import { LINK_SOURCE, shortLinkLabel } from '@/lib/analyzeDeepLink';
-import { haptic } from '@/lib/haptics';
+import { alertFailure, haptic } from '@/lib/haptics';
 import { OPEN_ALL_MAX } from '@/lib/placeList';
+import { putWizardStep, wizardActive } from '@/lib/onboardingFlow';
 import { takeOutPost } from '@/lib/drawerClient';
 import { refreshDrawerNudges } from '@/lib/drawerNudgeSync';
 import { extractUrlFromPayloads } from '@/lib/extractUrl';
@@ -54,7 +56,7 @@ import { useTheme, useThemedStyles } from '@/theme/useTheme';
 export default function HandleShare() {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const params = useLocalSearchParams<{ url?: string; shareAt?: string; source?: string }>();
+  const params = useLocalSearchParams<{ url?: string; shareAt?: string; source?: string; linkAt?: string }>();
   const { sharedPayloads, clearSharedPayloads, refreshSharePayloads } = useIncomingShare();
 
   const [targetUrl, setTargetUrl] = useState<string | null>(null);
@@ -68,10 +70,27 @@ export default function HandleShare() {
   const [reminder, setReminder] = useState<ForgottenReminder | null>(null);
   const lastPayloadKey = useRef<string | null>(null);
   const currentUrl = useRef<string | null>(null);
+  const canRetry = useRef(false);
+  canRetry.current = !loading && ((outcome !== null && !outcome.ok) || notice?.kind === 'failed');
+  /** 첫 실행 마법사 위에서 열렸는지. 저장하고 나면 마법사의 다음 단계로 이어 간다 */
+  const [wizard] = useState(wizardActive);
+  const saved = notice?.kind === 'saved' || notice?.kind === 'existing';
+
+  const nextStep = () => {
+    putWizardStep(2);
+    router.dismissTo('/onboarding');
+  };
 
   /** 새 URL 이면 분석 대상으로, 지금 분석 중이거나 방금 분석한 URL 이면 무시 */
   const acceptUrl = (url: string, source: string) => {
     if (url === currentUrl.current) {
+      // 분석이나 저장에 실패한 링크를 다시 공유했으면 다시 시도한다
+      if (canRetry.current) {
+        console.log(`[handle-share] retry (${source})`);
+        setConfirmUrl(null);
+        setAttempt((n) => n + 1);
+        return;
+      }
       console.log(`[handle-share] skip duplicate (${source})`);
       return;
     }
@@ -88,18 +107,22 @@ export default function HandleShare() {
   useEffect(() => {
     if (typeof params.url !== 'string' || !params.url) return;
     if (params.source === LINK_SOURCE) {
-      if (params.url === currentUrl.current) return; // 이미 이 링크 결과를 보고 있다
+      if (params.url === currentUrl.current && !canRetry.current) return; // 이미 이 링크 결과를 보고 있다
       devLog(`[handle-share] confirm url=${params.url} (link)`);
       setConfirmUrl(params.url);
       return;
     }
     acceptUrl(params.url, 'manual');
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [params.url, params.source]);
+  }, [params.url, params.source, params.linkAt]);
 
   // 다른 앱에서 공유된 payload
   useEffect(() => {
-    if (!sharedPayloads || sharedPayloads.length === 0) return;
+    if (!sharedPayloads || sharedPayloads.length === 0) {
+      // 비운 뒤에 온 같은 내용은 새로 공유한 것이다
+      lastPayloadKey.current = null;
+      return;
+    }
     const key = JSON.stringify(sharedPayloads);
     if (key === lastPayloadKey.current) return; // 같은 payload 를 두 번 처리하지 않음
     lastPayloadKey.current = key;
@@ -219,7 +242,7 @@ export default function HandleShare() {
         <AnalyzingView />
       ) : outcome?.ok ? (
         <>
-          <ResultList data={outcome} notice={notice} />
+          <ResultList data={outcome} notice={notice} wizard={wizard} onSignedIn={() => setAttempt((n) => n + 1)} />
           {/* 저장 응답을 받은 뒤 따로 확인한다. 실패하거나 겹치지 않으면 아무것도 그리지 않는다 */}
           {notice?.kind === 'saved' && outcome.saved ? <SavedOverlapCard key={outcome.saved.postId} postId={outcome.saved.postId} /> : null}
           {reminder ? (
@@ -227,12 +250,13 @@ export default function HandleShare() {
               <ForgottenReminderCard
                 reminder={reminder}
                 recordShown={false}
-                onOpenPlace={() => router.push({ pathname: '/post/[id]', params: { id: reminder.pick.candidate.postId } })}
+                onOpenPlace={() => router.push({ pathname: '/post/[id]', params: { id: reminder.pick.candidate.postId, place: reminder.pick.candidate.placeId } })}
               />
             </Animated.View>
           ) : null}
           {/* 공유로 앱이 열려 저장까지 됐다면, 다음부터 앱을 열지 않도록 알림 권한을 이 순간에 묻는다 */}
-          {notice?.kind === 'saved' || notice?.kind === 'existing' ? (
+          {/* 마법사에서는 묻지 않고 다음 저장 때 묻는다 */}
+          {saved && !wizard ? (
             <BackgroundShareCard show={['needs-permission', 'denied']} framed />
           ) : null}
         </>
@@ -251,8 +275,16 @@ export default function HandleShare() {
 
       {loading || confirmUrl ? null : (
         <View style={styles.actions}>
+          {notice?.kind === 'failed' ? <Button label="다시 저장하기" onPress={() => setAttempt((n) => n + 1)} /> : null}
           {failure?.retryable && targetUrl ? <Button label="다시 시도" onPress={() => setAttempt((n) => n + 1)} /> : null}
-          <Button label="다른 영상 분석하기" variant="secondary" onPress={() => router.dismissTo('/')} />
+          {wizard ? (
+            <>
+              {outcome?.ok ? <Button label="다음: 친구에게 보내기" variant={saved ? 'primary' : 'secondary'} onPress={nextStep} /> : null}
+              {saved ? null : <Button label="다른 링크로 해 보기" variant="secondary" onPress={() => router.dismissTo('/onboarding')} />}
+            </>
+          ) : (
+            <Button label="다른 영상 분석하기" variant="secondary" onPress={() => router.dismissTo('/')} />
+          )}
         </View>
       )}
     </ScrollView>
@@ -347,9 +379,22 @@ function SkeletonCard() {
   );
 }
 
-/** 저장 상태 한 줄. 비로그인이면 My Page(로그인) 이동 버튼 */
-function SaveNoticeRow({ notice }: { notice: SaveNotice }) {
+/** 저장 상태 한 줄. 비로그인이면 이 화면에서 로그인하고 같은 링크를 다시 분석해 저장한다 (결과는 캐시에서 읽는다) */
+function SaveNoticeRow({ notice, postId, wizard, onSignedIn }: { notice: SaveNotice; postId: string | null; wizard: boolean; onSignedIn: () => void }) {
   const styles = useThemedStyles(makeStyles);
+  const [busy, setBusy] = useState(false);
+  const login = async () => {
+    setBusy(true);
+    try {
+      const r = await signInWithKakao();
+      if (r.ok) onSignedIn();
+      else if (!r.cancelled) alertFailure('로그인하지 못했어요', r.message);
+    } catch {
+      alertFailure('로그인하지 못했어요');
+    } finally {
+      setBusy(false);
+    }
+  };
   const ok = notice.kind === 'saved' || notice.kind === 'existing';
   const icon = ok ? '✓' : notice.kind === 'failed' ? '!' : 'i';
   const iconTone = ok ? styles.noticeTextSuccess : notice.kind === 'failed' ? styles.noticeTextError : styles.noticeTextNeutral;
@@ -360,14 +405,14 @@ function SaveNoticeRow({ notice }: { notice: SaveNotice }) {
           <Text style={[styles.noticeIconText, iconTone]}>{icon}</Text>
         </View>
         <Text style={styles.noticeText}>{notice.text}</Text>
-        {ok ? (
-          <PressableScale feedback="link" accessibilityRole="link" onPress={() => router.dismissTo('/my')} style={styles.noticeLink}>
-            <Text style={styles.link}>내 장소 보기</Text>
+        {ok && !wizard ? (
+          <PressableScale feedback="link" accessibilityRole="link" onPress={() => (postId ? router.push({ pathname: '/post/[id]', params: { id: postId } }) : router.dismissTo('/my'))} style={styles.noticeLink}>
+            <Text style={styles.link}>{postId ? '게시물 보기' : '내 장소 보기'}</Text>
           </PressableScale>
         ) : null}
       </View>
       {notice.kind === 'login' ? (
-        <Button label="카카오로 로그인하고 저장하기" variant="secondary" onPress={() => router.dismissTo('/my')} />
+        <Button label="카카오로 로그인하고 저장하기" variant="secondary" disabled={busy} onPress={() => void login()} />
       ) : null}
     </View>
   );
@@ -377,13 +422,13 @@ function SaveNoticeRow({ notice }: { notice: SaveNotice }) {
  * 요약 카드(장소 수·썸네일·플랫폼·저장 상태·캡션) + 찾은 장소 카드.
  * 장소는 내 장소와 같은 장소 행(PlaceGroup)으로 한 줄씩 보이고, 눌러서 주소·메뉴·지도를 펼친다. 2곳 이하면 처음부터 펼쳐 둔다.
  */
-function ResultList({ data, notice }: { data: AnalyzeSuccess; notice: SaveNotice | null }) {
+function ResultList({ data, notice, wizard, onSignedIn }: { data: AnalyzeSuccess; notice: SaveNotice | null; wizard: boolean; onSignedIn: () => void }) {
   const styles = useThemedStyles(makeStyles);
   const { places } = data;
 
   return (
     <View style={styles.list}>
-      <SummaryCard data={data} notice={notice} />
+      <SummaryCard data={data} notice={notice} wizard={wizard} onSignedIn={onSignedIn} />
       {places.length === 0 ? (
         <Message title="캡션에서 장소를 찾지 못했어요" body="가게 이름이 캡션이 아닌 영상·사진 속에만 있으면 찾지 못할 수 있어요." />
       ) : (
@@ -394,13 +439,13 @@ function ResultList({ data, notice }: { data: AnalyzeSuccess; notice: SaveNotice
           <PlaceGroup places={places} initiallyOpen={places.length <= OPEN_ALL_MAX} itemEntering={staggeredEntering} />
         </Card>
       )}
-      <AddPlaceAction postId={data.saved?.postId ?? null} empty={places.length === 0} canLogin={notice?.kind === 'login'} />
+      {wizard ? null : <AddPlaceAction postId={data.saved?.postId ?? null} empty={places.length === 0} canLogin={notice?.kind === 'login'} onSignedIn={onSignedIn} />}
     </View>
   );
 }
 
 /** 장소를 못 찾았거나 빠진 장소가 있을 때 직접 추가. 저장된 게시물이면 상세에서 추가 시트를 바로 연다 */
-function AddPlaceAction({ postId, empty, canLogin }: { postId: string | null; empty: boolean; canLogin: boolean }) {
+function AddPlaceAction({ postId, empty, canLogin, onSignedIn }: { postId: string | null; empty: boolean; canLogin: boolean; onSignedIn: () => void }) {
   const styles = useThemedStyles(makeStyles);
   if (postId) {
     const open = () => router.push({ pathname: '/post/[id]', params: { id: postId, add: '1' } });
@@ -413,12 +458,12 @@ function AddPlaceAction({ postId, empty, canLogin }: { postId: string | null; em
     );
   }
   if (empty && canLogin) {
-    return <Button label="로그인하고 장소 추가하기" variant="secondary" onPress={() => router.dismissTo('/my')} />;
+    return <FriendLogin label="로그인하고 장소 추가하기" onSignedIn={onSignedIn} />;
   }
   return null;
 }
 
-function SummaryCard({ data, notice }: { data: AnalyzeSuccess; notice: SaveNotice | null }) {
+function SummaryCard({ data, notice, wizard, onSignedIn }: { data: AnalyzeSuccess; notice: SaveNotice | null; wizard: boolean; onSignedIn: () => void }) {
   const styles = useThemedStyles(makeStyles);
   const { platform, places, caption, thumbnailUrl, sourceUrl } = data;
   const platformLabel = PLATFORM_LABEL[platform] ?? platform;
@@ -471,7 +516,7 @@ function SummaryCard({ data, notice }: { data: AnalyzeSuccess; notice: SaveNotic
           ) : null}
         </View>
       </View>
-      {notice ? <SaveNoticeRow notice={notice} /> : null}
+      {notice ? <SaveNoticeRow notice={notice} postId={data.saved?.postId ?? null} wizard={wizard} onSignedIn={onSignedIn} /> : null}
       <Caption text={caption} />
     </Card>
   );

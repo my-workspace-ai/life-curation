@@ -1,10 +1,10 @@
 import { StyleSheet, Text, View } from 'react-native';
 
-import { PLATFORM_LABEL, type Platform } from '@/lib/analyzeClient';
+import { PLATFORM_LABEL, type SavedPlatform } from '@/lib/analyzeClient';
 import { fontSize, fontWeight, radius, spacing, type Colors } from '@/theme/tokens';
 import { useThemedStyles } from '@/theme/useTheme';
 
-export function PlatformBadge({ platform }: { platform: Platform }) {
+export function PlatformBadge({ platform }: { platform: SavedPlatform }) {
   const styles = useThemedStyles(makeStyles);
   const label = PLATFORM_LABEL[platform] ?? platform;
   return (

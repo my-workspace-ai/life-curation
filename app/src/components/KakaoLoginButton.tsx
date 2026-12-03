@@ -5,20 +5,20 @@ import { fontSize, fontWeight, radius, size, spacing, type Colors } from '@/them
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
 /** 카카오 로그인 버튼 (카카오 브랜드 색: kakao / textOnKakao 토큰, 라이트·다크 동일) */
-export function KakaoLoginButton({ onPress, loading }: { onPress: () => void; loading?: boolean }) {
+export function KakaoLoginButton({ onPress, loading, label = '카카오로 로그인' }: { onPress: () => void; loading?: boolean; label?: string }) {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   return (
     <PressableScale
       feedback="button"
       accessibilityRole="button"
-      accessibilityLabel="카카오로 로그인"
+      accessibilityLabel={label}
       accessibilityState={{ disabled: !!loading, busy: !!loading }}
       onPress={onPress}
       disabled={loading}
       style={[styles.base, loading && styles.dimmed]}
     >
-      {loading ? <ActivityIndicator color={colors.textOnKakao} /> : <Text style={styles.label}>카카오로 로그인</Text>}
+      {loading ? <ActivityIndicator color={colors.textOnKakao} /> : <Text style={styles.label}>{label}</Text>}
     </PressableScale>
   );
 }
@@ -35,5 +35,5 @@ const makeStyles = (c: Colors) =>
       backgroundColor: c.kakao,
     },
     dimmed: { opacity: 0.6 },
-    label: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.textOnKakao },
+    label: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.textOnKakao, textAlign: 'center' },
   });

@@ -1,7 +1,7 @@
 /**
  * 친구 연결과 둘 다 찜한 곳: 순수 함수 (Node 테스트용). RPC 호출은 friendsApi.ts.
  * 설계·위협 모델 docs/product/friends-overlap.md, 명세 docs/api-contract.md "친구".
- * 친구에게서 오는 값은 이름뿐이다. 겹친 곳은 서버가 내 장소 행으로 돌려준다.
+ * 친구에게서 오는 값은 정한 이름과 친구가 초대에 직접 붙인 장소뿐이다. 겹친 곳은 서버가 내 장소 행으로 돌려준다.
  */
 import { OPTIONS_MAX, regionChoices } from './polls.ts';
 
@@ -9,12 +9,14 @@ export interface FriendState {
   /** 친구 이름을 아직 정하지 않았으면 null */
   profile: { nickname: string; paused: boolean; hiddenUntil: string | null } | null;
   nextBatchAt: string | null;
-  friends: Array<{ id: string; nickname: string; overlapCount: number }>;
-  /** 내 초대를 수락한 사람. 친구에게 확인 숫자를 들어야 연결한다 */
+  /** isNew: 내 초대를 수락해 바로 연결됐고 아직 확인하지 않은 친구 (나에게만 보인다) */
+  friends: Array<{ id: string; nickname: string; overlapCount: number; isNew: boolean }>;
+  /** 빌드 8로 내 초대를 수락한 사람. 친구에게 확인 숫자를 들어야 연결한다 */
   requests: Array<{ id: string; nickname: string }>;
-  /** 내가 수락하고 상대의 확정을 기다리는 것 */
+  /** 빌드 8이 만든 초대를 내가 수락하고 상대의 확정을 기다리는 것 */
   waiting: Array<{ id: string; nickname: string; checkCode: string }>;
-  invites: Array<{ id: string; expiresAt: string | null }>;
+  /** direct: 친구가 수락하면 바로 연결된다. 아니면 확인 숫자가 필요하다 */
+  invites: Array<{ id: string; expiresAt: string | null; direct: boolean }>;
   blocks: Array<{ id: string; nickname: string }>;
   /** 지금 보이지 않는 연결. 이유는 알 수 없고 완전히 끊거나 차단할 수 있다 */
   past: Array<{ id: string; nickname: string }>;
@@ -50,6 +52,32 @@ export interface Candidate {
   /** 다시 넣어 기다리는 중이면 돌아오는 시각 */
   returnsAt: string | null;
 }
+
+/** 초대에 붙은 장소. 친구가 공개한 값이며 시·구·동까지만 있다 */
+export interface InvitePlace {
+  position: number;
+  placeName: string;
+  detail: string | null;
+}
+
+/** 초대에 붙일 수 있는 최근 내 장소 */
+export interface InviteCandidate {
+  placeId: string;
+  placeName: string;
+  detail: string | null;
+}
+
+export interface InvitePeek {
+  nickname: string;
+  direct: boolean;
+  places: InvitePlace[];
+}
+
+export type JoinResult = { kind: 'connected'; pairId: string; nickname: string; saved: number } | { kind: 'check'; id: string; nickname: string; checkCode: string };
+export type FriendResultLike<T> = { ok: true; value: T } | { ok: false; error: FriendError };
+
+/** 초대 하나에 붙일 수 있는 장소 */
+export const INVITE_PLACES_MAX = 5;
 
 export type FriendError = 'not_found' | 'self_invite' | 'already_friends' | 'limit' | 'hide_limit' | 'nickname' | 'bad_request' | 'auth' | 'not_ready' | 'network';
 export type ConfirmResult = { kind: 'connected'; pairId: string } | { kind: 'mismatch'; attemptsLeft: number };
@@ -102,7 +130,7 @@ export function parseFriendState(raw: unknown): FriendState | null {
   };
   const friends = list(raw.friends, (v) => {
     const n = named(v);
-    return n ? { ...n, overlapCount: num(v.overlap_count) } : null;
+    return n ? { ...n, overlapCount: num(v.overlap_count), isNew: v.is_new === true } : null;
   });
   const requests = list(raw.requests, named);
   const waiting = list(raw.waiting, (v) => {
@@ -112,7 +140,7 @@ export function parseFriendState(raw: unknown): FriendState | null {
   });
   const invites = list(raw.invites, (v) => {
     const id = str(v.id);
-    return id ? { id, expiresAt: str(v.expires_at) } : null;
+    return id ? { id, expiresAt: str(v.expires_at), direct: v.direct === true } : null;
   });
   const blocks = list(raw.blocks, named);
   const past = list(raw.past, named);
@@ -157,6 +185,60 @@ export function parseInvite(raw: unknown): { id: string; code: string; expiresAt
   const id = str(raw.id);
   const code = parseInviteCode(str(raw.code) ?? '');
   return id && code ? { id, code, expiresAt: str(raw.expires_at) } : null;
+}
+
+const placeDetail = (v: Record<string, unknown>): string | null => [str(v.area), str(v.category)].filter(Boolean).join(' · ') || null;
+
+function invitePlace(v: Record<string, unknown>, position: unknown): InvitePlace | null {
+  const placeName = str(v.place_name);
+  if (!placeName || typeof position !== 'number' || !Number.isInteger(position) || position < 0 || position >= INVITE_PLACES_MAX) return null;
+  return { position, placeName, detail: placeDetail(v) };
+}
+
+/** 초대 미리보기. 장소와 direct가 없는 서버면 확인 숫자를 사용하는 초대로 본다 */
+export function parsePeek(raw: unknown): InvitePeek | null {
+  const nickname = isObject(raw) ? str(raw.nickname) : null;
+  if (!isObject(raw) || !nickname) return null;
+  return { nickname, direct: raw.direct === true, places: list(raw.places, (v) => invitePlace(v, v.position)) ?? [] };
+}
+
+/** 로그인하지 않고 읽은 초대 (함수 friend-invite). 수락은 로그인한 뒤 parsePeek 의 값으로 한다 */
+export function parsePublicInvite(raw: unknown): { nickname: string; places: InvitePlace[] } | null {
+  const nickname = isObject(raw) && raw.ok === true ? str(raw.nickname) : null;
+  const places = isObject(raw) && Array.isArray(raw.places) ? raw.places.map((v, i) => (isObject(v) ? invitePlace(v, i) : null)).filter((v) => v !== null) : [];
+  return nickname && places.length > 0 ? { nickname, places } : null;
+}
+
+export function parseInviteCandidates(raw: unknown): InviteCandidate[] | null {
+  const rows = list(raw, (v): InviteCandidate | null => {
+    const placeId = str(v.place_id);
+    const placeName = str(v.place_name);
+    return placeId && placeName ? { placeId, placeName, detail: placeDetail(v) } : null;
+  });
+  return rows?.slice(0, INVITE_PLACES_MAX) ?? null;
+}
+
+/** 붙일 곳이 없으면 인자를 보내지 않는다 */
+export function inviteArgs(placeIds: readonly string[]): Record<string, unknown> {
+  return placeIds.length > 0 ? { p_place_ids: placeIds.slice(0, INVITE_PLACES_MAX) } : {};
+}
+
+export function parseJoin(raw: unknown): JoinResult | null {
+  if (!isObject(raw)) return null;
+  if (raw.result === 'check') {
+    const v = parseAccepted(raw);
+    return v && { kind: 'check', ...v };
+  }
+  const pairId = str(raw.pair_id);
+  if (raw.result !== 'connected' || !pairId) return null;
+  const saved = (list(raw.places, (v) => v) ?? []).filter((v) => v.already !== true).length;
+  return { kind: 'connected', pairId, nickname: str(raw.nickname) ?? '친구', saved };
+}
+
+/** 수락 응답을 잃었으면 한 번 더 부른다. 서버는 같은 회원의 같은 초대에 같은 결과를 준다 */
+export async function joinOnce(run: () => Promise<FriendResultLike<JoinResult>>): Promise<FriendResultLike<JoinResult>> {
+  const r = await run();
+  return !r.ok && r.error === 'network' ? run() : r;
 }
 
 export function parseAccepted(raw: unknown): { id: string; nickname: string; checkCode: string } | null {
@@ -245,6 +327,11 @@ export function checkNickname(input: string): string | null {
   return /^[가-힣a-zA-Z0-9](?:[가-힣a-zA-Z0-9 ]{0,10}[가-힣a-zA-Z0-9])?$/.test(name) ? name : null;
 }
 
+/** 이름을 처음 정할 때 채워 둘 값. 카카오 닉네임이 규칙에 맞지 않으면 비운다 */
+export function suggestNickname(kakaoName: string): string {
+  return checkNickname(kakaoName) ?? '';
+}
+
 export function classifyFriendError(e: { code?: string | null; message?: string | null }): FriendError {
   if (e.message === 'SELF_INVITE') return 'self_invite';
   if (e.message === 'ALREADY_FRIENDS') return 'already_friends';
@@ -315,22 +402,48 @@ export function mutualLabel(count: number): string {
   return count > 0 ? `둘 다 찜한 곳 ${count}곳` : '아직 둘 다 찜한 곳이 없어요';
 }
 
+/** 내가 숨긴 상태. 숨기기를 꺼도 hiddenUntil 까지는 숨겨진다. until 은 다시 보이는 날, 숨기는 중이면 null */
+export function hiddenState(profile: FriendState['profile'], now: Date = new Date()): { until: string | null } | null {
+  if (profile?.paused) return { until: null };
+  const until = mondayLabel(profile?.hiddenUntil ?? null);
+  return until !== null && Date.parse(profile?.hiddenUntil ?? '') > now.getTime() ? { until } : null;
+}
+
 /** 친구 목록의 한 줄. 아직 열지 않은 연결의 0곳은 겹치지 않았다는 뜻이 아니다 */
-export function friendRowLabel(count: number, paused: boolean): string {
-  if (paused) return '잠시 숨기는 중이에요';
+export function friendRowLabel(count: number, profile: FriendState['profile'], now: Date = new Date()): string {
+  const hidden = hiddenState(profile, now);
+  if (hidden) return hidden.until ? `${hidden.until}부터 다시 보여요` : '잠시 숨기는 중이에요';
   return count > 0 ? mutualLabel(count) : '눌러서 둘 다 찜한 곳을 확인해요';
 }
 
 /** 홈의 친구 줄. 친구 이름과 수는 넣지 않는다 */
-export function homeFriendLine(state: FriendState | null): string {
+export function homeFriendLine(state: FriendState | null, now: Date = new Date()): string {
+  if (state?.friends.some((f) => f.isNew)) return '초대한 친구와 연결됐어요. 둘 다 찜한 곳을 확인해 보세요.';
   if (state && state.requests.length > 0) return '초대를 수락한 친구가 있어요. 숫자를 입력하면 연결돼요.';
   if (state && state.waiting.length > 0) return '친구에게 숫자를 알려 주면 연결돼요.';
   if (state && state.friends.length > 0) {
-    if (state.profile?.paused) return '둘 다 찜한 곳을 잠시 숨기는 중이에요.';
+    const hidden = hiddenState(state.profile, now);
+    if (hidden) return hidden.until ? `${hidden.until}부터 다시 보여요.` : '둘 다 찜한 곳을 잠시 숨기는 중이에요.';
     return '연결한 친구와 같이 갈 곳을 골라 보세요.';
   }
   if (state && state.invites.length > 0) return '보낸 초대를 친구가 수락하면 여기서 알려 드려요.';
   return '서로 동의한 친구와 겹친 곳만 보여요. 시들기 전에, 같이 가요.';
+}
+
+/** 보낸 초대가 기다리는 동안 할 일과 기한 */
+export function waitingInviteNote(invite: FriendState['invites'][number]): string {
+  const until = mondayLabel(invite.expiresAt);
+  const next = invite.direct
+    ? '친구가 수락하면 바로 연결되고 이 화면과 홈에서 알 수 있어요.'
+    : '친구가 초대를 수락하면 이 화면과 홈에 나타나요. 그때 친구 화면의 숫자 네 자리를 물어보고 입력하면 연결돼요.';
+  return until ? `${next} ${until}까지 쓸 수 있어요.` : next;
+}
+
+/** 화면을 보는 동안 내 초대로 새로 연결된 친구. 처음 읽은 것은 알리지 않는다 */
+export function freshFriends(before: FriendState | null, after: FriendState): FriendState['friends'] {
+  if (!before) return [];
+  const known = new Set(before.friends.map((f) => f.id));
+  return after.friends.filter((f) => f.isNew && !known.has(f.id));
 }
 
 // ---------------------------------------------------------------- 연결을 기다리는 동안
@@ -360,6 +473,16 @@ export function newlyConnected(before: FriendState, after: FriendState): { id: s
   // 이름이 다르면 다른 초대로 연결됐을 수 있어 알리지 않는다. 친구 목록에는 나타난다
   const found = added.find((f) => gone.some((w) => w.nickname === f.nickname));
   return found ? { id: found.id, nickname: found.nickname } : null;
+}
+
+/** 숫자를 확인했지만 응답을 받지 못했을 때, 그 초대로 연결된 친구. 누구인지 확실하지 않으면 null */
+export function confirmedFriend(before: FriendState, after: FriendState, inviteId: string): { id: string; nickname: string } | null {
+  const request = before.requests.find((r) => r.id === inviteId);
+  if (!request || after.requests.some((r) => r.id === inviteId)) return null;
+  if ([...before.waiting, ...before.requests].some((v) => v.id !== inviteId && v.nickname === request.nickname)) return null;
+  const known = new Set(before.friends.map((f) => f.id));
+  const added = after.friends.filter((f) => !known.has(f.id) && f.nickname === request.nickname);
+  return added.length === 1 ? { id: added[0].id, nickname: added[0].nickname } : null;
 }
 
 /** 기다리는 동안 다시 물은 결과를 화면에 반영할지. 늘어난 것만 반영해 거절·취소한 순간이 드러나지 않게 한다 */
@@ -410,4 +533,14 @@ export function planPlaceIds(places: readonly OverlapPlace[], chosen: OverlapPla
 export function planMessage(place: Pick<OverlapPlace, 'placeName' | 'kakaoMapUrl' | 'naverMapUrl'>): string {
   const link = place.kakaoMapUrl ?? place.naverMapUrl;
   return `${place.placeName}, 시들기 전에 같이 가요.${link ? `\n${link}` : ''}`;
+}
+
+/** 겹친 곳이 있는 친구를 많은 순으로 */
+export function friendsWithOverlap(state: FriendState | null): FriendState['friends'] {
+  return (state?.friends ?? []).filter((f) => f.overlapCount > 0).sort((a, b) => b.overlapCount - a.overlapCount);
+}
+
+/** 겹침 안내에서 온 장소를 맨 위로. 나머지 순서는 그대로 */
+export function newFirst(places: readonly OverlapPlace[], ids: readonly string[]): OverlapPlace[] {
+  return [...places.filter((p) => ids.includes(p.placeId)), ...places.filter((p) => !ids.includes(p.placeId))];
 }

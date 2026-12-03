@@ -3,32 +3,54 @@ import { router } from 'expo-router';
 import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { Button } from '@/components/Button';
+import { FriendRow, FriendSection } from '@/components/friends/FriendUi';
+import { LoginPrompt } from '@/components/LoginPrompt';
 import { Message } from '@/components/Message';
 import { PressableScale } from '@/components/PressableScale';
-import { authDeps } from '@/lib/auth';
-import { describePollsFailure, pollsClient, pollStatus, withPollsAuth, type OwnerPoll } from '@/lib/polls';
+import { authDeps, useSession } from '@/lib/auth';
+import { describePollsFailure, linkPeriod, pollsClient, pollStatus, pollTitle, withPollsAuth, type OwnerPoll, type PollsFailure } from '@/lib/polls';
+import { peekInbox } from '@/lib/receivedApi';
+import { receivedLine, type Inbox } from '@/lib/receivedPlans';
 import { useForegroundFocus } from '@/lib/useForegroundFocus';
 import { fontSize, fontWeight, lineHeight, radius, spacing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
 const leaveScreen = () => undefined;
 
-/** 보낸 투표 목록 (/poll). 만든 지 14일이 지난 투표는 보여 주지 않고 순차 삭제한다 */
+/** 보낸 투표와 받은 약속 (/poll). 열 수 없게 된 투표는 서버가 보여 주지 않는다. 받은 약속은 쓸 수 있는 서버에서만 보인다 */
 export default function PollListScreen() {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
+  const session = useSession();
+  if (session) return <PollList key={session.user.id} />;
+  return (
+    <View style={[styles.flex, styles.padded]}>
+      {session === undefined ? <ActivityIndicator color={colors.accent} accessibilityLabel="로그인 상태 확인 중" /> : <LoginPrompt path="/poll" body={LOGIN_BODY} />}
+    </View>
+  );
+}
+
+const LOGIN_BODY = '카카오로 로그인하면 보낸 투표와 받은 약속을 볼 수 있어요.';
+
+function PollList() {
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
   const [polls, setPolls] = useState<OwnerPoll[] | null>(null);
-  const [error, setError] = useState<{ title: string; message: string } | null>(null);
+  const [inbox, setInbox] = useState<Inbox | null>(null);
+  const [error, setError] = useState<PollsFailure | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
   const load = useCallback(async () => {
+    void peekInbox().then(setInbox).catch(() => undefined);
     const r = await withPollsAuth((t) => pollsClient.mine(t), authDeps);
     if (r.ok) {
       setPolls(r.polls);
       setError(null);
-    } else setError(describePollsFailure(r));
+    } else setError(r);
   }, []);
   useForegroundFocus(load, leaveScreen);
+  const needLogin = error?.error.code === 'AUTH_REQUIRED';
+  const d = error && !needLogin ? describePollsFailure(error) : null;
 
   return (
     <ScrollView
@@ -39,10 +61,16 @@ export default function PollListScreen() {
         void load().finally(() => setRefreshing(false));
       }} />}
     >
-      {error ? (
-        <Message tone="error" title={error.title} body={error.message}>
+      {needLogin ? <LoginPrompt path="/poll" body={LOGIN_BODY} onSignedIn={() => void load()} /> : null}
+      {d ? (
+        <Message tone="error" title={d.title} body={d.message}>
           <Button label="다시 시도" variant="secondary" onPress={() => void load()} />
         </Message>
+      ) : null}
+      {inbox ? (
+        <FriendSection title="받은 약속">
+          <FriendRow label="받은 약속" value={receivedLine(inbox)} hint="친구가 보낸 약속과 담은 약속을 봐요" onPress={() => router.push('/poll/received')} />
+        </FriendSection>
       ) : null}
       {polls === null && !error ? <ActivityIndicator color={colors.accent} accessibilityLabel="보낸 투표 불러오는 중" /> : null}
       {polls?.length === 0 ? (
@@ -51,11 +79,12 @@ export default function PollListScreen() {
         </Message>
       ) : null}
       {polls?.map((p) => (
-        <PressableScale key={p.id} feedback="card" accessibilityRole="button" accessibilityLabel={`${p.title}, ${pollStatus(p)}`} onPress={() => router.push(`/poll/${p.id}`)} style={styles.card}>
-          <Text style={styles.title} lineBreakStrategyIOS="hangul-word">{p.title}</Text>
+        <PressableScale key={p.id} feedback="card" accessibilityRole="button" accessibilityLabel={`${pollTitle(p)}, ${pollStatus(p)}`} onPress={() => router.push(`/poll/${p.id}`)} style={styles.card}>
+          <Text style={styles.title} lineBreakStrategyIOS="hangul-word">{pollTitle(p)}</Text>
           <Text style={styles.status}>{pollStatus(p)}</Text>
         </PressableScale>
       ))}
+      {polls && polls.length > 0 ? <Text style={styles.status} lineBreakStrategyIOS="hangul-word">{linkPeriod(polls[0])}</Text> : null}
     </ScrollView>
   );
 }

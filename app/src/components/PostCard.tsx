@@ -8,7 +8,7 @@ import { PressableScale } from '@/components/PressableScale';
 import { Thumbnail } from '@/components/Thumbnail';
 import { PLATFORM_LABEL } from '@/lib/analyzeClient';
 import { placeFadeStage, postFadeStage } from '@/lib/fading';
-import { formatSavedDate, type SavedPlace, type SavedPost } from '@/lib/myPosts';
+import { formatSavedDate, postHeading, type SavedPlace, type SavedPost } from '@/lib/myPosts';
 import { readPlaceDeadlineOf } from '@/lib/placeDeadline';
 import { captionTitle, postSummaryParts } from '@/lib/placeList';
 import { fontSize, fontWeight, lineHeight, postCard, radius, size, spacing, type Colors } from '@/theme/tokens';
@@ -44,7 +44,7 @@ export function PostCard({
   const styles = useThemedStyles(makeStyles);
   const platformLabel = PLATFORM_LABEL[post.platform] ?? post.platform;
   const date = formatSavedDate(post.createdAt);
-  const title = captionTitle(post.caption) ?? `${platformLabel} 게시물`;
+  const title = captionTitle(post.caption) ?? postHeading(post.platform);
   const summary = [...postSummaryParts(post), drawerCount > 0 ? `서랍에 ${drawerCount}곳` : null].filter(Boolean).join(' · ');
   const meta = date ? `${platformLabel} · ${date} 저장` : platformLabel;
   const now = new Date();

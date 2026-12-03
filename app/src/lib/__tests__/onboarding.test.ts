@@ -3,14 +3,18 @@ import assert from 'node:assert/strict';
 import {
   ONBOARDING_DONE_KEY,
   ONBOARDING_SAMPLE_URL,
+  ONBOARDING_STEP_KEY,
+  ONBOARDING_V1_KEY,
   isLaunchDeepLink,
   isTaskLaunchLink,
   loadOnboardingState,
-  pageIndexFromOffset,
+  loadOnboardingStep,
   parseOnboardingFlag,
+  parseOnboardingStep,
   sampleAnalyzePath,
   shouldShowOnboarding,
 } from '../onboarding.ts';
+import { clearLoginReturn, loginReturnPath, putLoginReturn, putWizardStep, setWizardActive, takeWizardStep } from '../onboardingFlow.ts';
 
 test('플래그: 값이 있으면 완료, 없거나 빈 값이면 아직', () => {
   assert.equal(parseOnboardingFlag('1'), 'done');
@@ -20,31 +24,56 @@ test('플래그: 값이 있으면 완료, 없거나 빈 값이면 아직', () =>
   }
 });
 
-test('플래그 읽기: 저장소 키로 읽는다', async () => {
-  const keys: string[] = [];
-  const state = await loadOnboardingState({
-    getItem: async (k) => {
-      keys.push(k);
-      return null;
-    },
-  });
-  assert.equal(state, 'pending');
-  assert.deepEqual(keys, [ONBOARDING_DONE_KEY]);
-  assert.equal(ONBOARDING_DONE_KEY, 'onboarding.v1.done');
+const store = (v: Record<string, string>) => ({ getItem: async (k: string) => v[k] ?? null });
+const no = async () => false;
+const yes = async () => true;
+
+test('처음 쓰는 사람에게만 띄운다: v1을 마쳤거나 로그인한 회원에게는 다시 띄우지 않는다', async () => {
+  assert.equal(await loadOnboardingState(store({}), no), 'pending');
+  assert.equal(await loadOnboardingState(store({ [ONBOARDING_V1_KEY]: '1' }), no), 'done');
+  assert.equal(await loadOnboardingState(store({}), yes), 'done');
+  assert.equal(await loadOnboardingState(store({ [ONBOARDING_DONE_KEY]: '1' }), no), 'done');
+  assert.equal(ONBOARDING_V1_KEY, 'onboarding.v1.done');
+  assert.equal(ONBOARDING_DONE_KEY, 'onboarding.v2.done');
 });
 
-test('플래그 읽기: 완료값이면 done', async () => {
-  assert.equal(await loadOnboardingState({ getItem: async () => '1' }), 'done');
+test('중간에 닫았으면 로그인했어도 그 단계부터 잇고, 마친 뒤 다시 보기는 처음부터다', async () => {
+  const mid = store({ [ONBOARDING_STEP_KEY]: '1' });
+  assert.equal(await loadOnboardingState(mid, yes), 'pending');
+  assert.equal(await loadOnboardingStep(mid), 1);
+  const done = store({ [ONBOARDING_STEP_KEY]: '2', [ONBOARDING_DONE_KEY]: '1' });
+  assert.equal(await loadOnboardingState(done, no), 'done');
+  assert.equal(await loadOnboardingStep(done), 0);
+  for (const raw of [null, '', '3', '-1', 'x', '01', 1]) assert.equal(parseOnboardingStep(raw), null, String(raw));
 });
 
-test('플래그 읽기: 실패하면 unknown (안내를 건너뛴다)', async () => {
-  const state = await loadOnboardingState({
-    getItem: async () => {
-      throw new Error('storage broken');
-    },
-  });
+test('읽지 못하면 건너뛴다', async () => {
+  const broken = { getItem: async () => { throw new Error('storage broken'); } };
+  const state = await loadOnboardingState(broken, no);
   assert.equal(state, 'unknown');
+  assert.equal(await loadOnboardingState(store({}), async () => { throw new Error('session'); }), 'unknown');
+  assert.equal(await loadOnboardingStep(broken), 0);
   assert.equal(shouldShowOnboarding({ state, initialUrl: null, pathname: '/' }), false);
+});
+
+test('초대 링크로 처음 열면 마법사가 가리지 않는다', () => {
+  assert.equal(shouldShowOnboarding({ state: 'pending', initialUrl: 'lifecuration://friends/join?code=0A1B2C3D4E5F6G7H', pathname: '/' }), false);
+});
+
+test('로그인 뒤에는 하던 화면으로 돌아간다', () => {
+  assert.equal(loginReturnPath(), '/my');
+  setWizardActive(true);
+  assert.equal(loginReturnPath(), '/onboarding');
+  putLoginReturn('/friends/join?code=A');
+  assert.equal(loginReturnPath(), '/friends/join?code=A');
+  clearLoginReturn('/friends/join?code=B');
+  assert.equal(loginReturnPath(), '/friends/join?code=A');
+  clearLoginReturn('/friends/join?code=A');
+  putWizardStep(2);
+  assert.equal(takeWizardStep(), 2);
+  assert.equal(takeWizardStep(), null);
+  setWizardActive(false);
+  assert.equal(loginReturnPath(), '/my');
 });
 
 test('하던 일을 잇는 링크: 공유·단축어·로그인 콜백·분석 화면', () => {
@@ -126,15 +155,4 @@ test('예시 링크 경로: 분석 화면에 인코딩해 넘긴다', () => {
   const path = sampleAnalyzePath();
   assert.equal(path, `/handle-share?url=${encodeURIComponent(ONBOARDING_SAMPLE_URL)}`);
   assert.equal(new URLSearchParams(path.split('?')[1]).get('url'), ONBOARDING_SAMPLE_URL);
-});
-
-test('스크롤 위치 → 장 번호', () => {
-  assert.equal(pageIndexFromOffset(0, 390), 0);
-  assert.equal(pageIndexFromOffset(390, 390), 1);
-  assert.equal(pageIndexFromOffset(780, 390), 2);
-  assert.equal(pageIndexFromOffset(600, 390), 2);
-  assert.equal(pageIndexFromOffset(-50, 390), 0);
-  assert.equal(pageIndexFromOffset(5000, 390), 2);
-  assert.equal(pageIndexFromOffset(100, 0), 0);
-  assert.equal(pageIndexFromOffset(Number.NaN, 390), 0);
 });

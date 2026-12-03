@@ -8,7 +8,8 @@ import * as WebBrowser from 'expo-web-browser';
 import type { Session } from '@supabase/supabase-js';
 
 import { AUTH_REDIRECT_URL, parseAuthCallback } from './authCallback';
-import { supabase } from './supabase';
+import { sessionFollower } from './sessionState';
+import { readStoredSession, supabase } from './supabase';
 
 /** 로그아웃 전에 할 일 (푸시 토큰 해제 등). 세션이 아직 유효할 때 부르고 늦거나 실패해도 로그아웃은 막지 않는다 */
 const beforeSignOut: Array<() => Promise<unknown>> = [];
@@ -74,10 +75,14 @@ export function useSession(): Session | null | undefined {
   useEffect(() => {
     if (!supabase) return;
     let alive = true;
-    supabase.auth.getSession().then(({ data }) => {
-      if (alive) setSession(data.session);
+    // 오프라인이라 비어 있는 세션은 로그아웃이 아니다 (sessionState.ts)
+    const follow = sessionFollower(readStoredSession, (_event, s) => {
+      if (alive) setSession(s);
     });
-    const { data } = supabase.auth.onAuthStateChange((_event, s) => setSession(s));
+    const { data } = supabase.auth.onAuthStateChange(follow);
+    supabase.auth.getSession().then(({ data }) => {
+      if (alive) follow(null, data.session);
+    });
     return () => {
       alive = false;
       data.subscription.unsubscribe();
@@ -108,5 +113,7 @@ export const authDeps = {
     if (error) console.log(`[auth] refresh error=${error.message}`);
     return data.session?.access_token ?? null;
   },
+  /** 서버가 세션을 거부하지 않았는지 (거부하면 저장한 세션을 지운다). 연결 문제로 갱신하지 못했을 때 로그아웃하지 않는다 */
+  keepsSession: async (): Promise<boolean> => (await readStoredSession()) !== null,
   signOut,
 };

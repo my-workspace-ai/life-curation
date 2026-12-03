@@ -10,10 +10,11 @@
  */
 import { AppState, Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { createClient, processLock, type SupabaseClient } from '@supabase/supabase-js';
+import { createClient, processLock, type Session, type SupabaseClient } from '@supabase/supabase-js';
 
 import { publishShareConfig, sharedKeychain } from './sharedKeychain';
-import { createSharedSessionStorage, shareConfigOf } from './sharedSession';
+import { createSharedSessionStorage, shareConfigOf, supabaseSessionKeyOf } from './sharedSession';
+import { parseStoredSession } from './sessionState';
 
 // EXPO_PUBLIC_* 는 빌드 시 인라인되므로 process.env.X 형태로 직접 접근해야 한다.
 export const SUPABASE_URL = process.env.EXPO_PUBLIC_SUPABASE_URL ?? null;
@@ -37,6 +38,12 @@ export const supabase: SupabaseClient | null =
         },
       })
     : null;
+
+/** 기기에 저장한 세션. 토큰을 갱신하지 못해 빈 세션이 와도 로그아웃하지 않았으면 남아 있다 */
+export async function readStoredSession(): Promise<Session | null> {
+  if (!SUPABASE_URL) return null;
+  return parseStoredSession(await sessionStorage.getItem(supabaseSessionKeyOf(SUPABASE_URL)));
+}
 
 export const authAvailable = supabase !== null;
 

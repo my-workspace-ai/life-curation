@@ -6,23 +6,26 @@ import { useReducedMotion } from 'react-native-reanimated';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
 import { ChoiceChips } from '@/components/ChoiceChips';
+import { DateChips } from '@/components/DateChips';
 import { KeyboardBlock, KeyboardFormScroll } from '@/components/KeyboardForm';
+import { LoginPrompt } from '@/components/LoginPrompt';
 import { Message } from '@/components/Message';
 import { PollPlaceCard, TextLink } from '@/components/PollPlaceCard';
 import { PromptInput } from '@/components/PromptInput';
 import { authDeps, useSession } from '@/lib/auth';
 import { haptic } from '@/lib/haptics';
 import {
-  addPick, areaNotice, clearPollDraft, dateChoices, describePollsFailure, EMPTY_CONDITIONS, keepPollDraft, KEYWORD_MAX, manualNames, mergeConditions, newRequestId, OPTIONS_MAX, OPTIONS_MIN, parseNotice, PINNED_COLUMNS, pinnedCandidates, POLL_KIND_LABEL, POLL_KINDS,
-  pollsClient, readPollDraft, REGION_MAX, regionChoices, removePick, savedIds, swapPick, syncSaved, takeHandoffPlaces, takeHandoffPrompt, withPinned, withPollsAuth, type Candidate, type Conditions, type KakaoState, type Picks, type PollKind,
+  addPick, areaNotice, clearPollDraft, describePollsFailure, EMPTY_CONDITIONS, keepPollDraft, KEYWORD_MAX, manualNames, mergeConditions, newRequestId, OPTIONS_MAX, OPTIONS_MIN, parseNotice, PINNED_COLUMNS, pinnedCandidates, POLL_KIND_LABEL, POLL_KINDS,
+  pollsClient, readPollDraft, REGION_MAX, regionChoices, removePick, savedIds, swapPick, syncSaved, takeHandoff, takeHandoffPrompt, withPinned, withPollsAuth, handoffLabel, type Candidate, type Conditions, type HandoffKind, type KakaoState, type Picks, type PollKind,
   type SignedRegion,
 } from '@/lib/polls';
+import { planSaved } from '@/lib/planReminderSync';
 import { sharePoll } from '@/lib/pollShare';
 import { supabase } from '@/lib/supabase';
 import { fontSize, fontWeight, lineHeight, radius, size, spacing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
-const pinnedHint = (count: number): string => `둘 다 찜한 곳 ${count}곳을 후보에 넣어요.`;
+const pinnedHint = (kind: HandoffKind, count: number): string => `${handoffLabel(kind)} ${count}곳을 후보에 넣어요.`;
 
 /** at: 안내를 표시할 묶음. 키보드가 올라와도 보이도록 누른 버튼과 같은 묶음에 표시 */
 type Notice = { title: string; message: string; at: 'parse' | 'recommend' | 'send' };
@@ -45,9 +48,7 @@ export default function NewPollScreen() {
   if (!session) {
     return (
       <View style={[styles.flex, styles.padded]}>
-        <Message title="로그인이 필요해요" body="카카오로 로그인하면 저장한 곳에서 추천을 받고 투표를 보낼 수 있어요.">
-          <Button label="로그인하러 가기" onPress={() => router.navigate('/my')} />
-        </Message>
+        <LoginPrompt path="/poll/new" body="카카오로 로그인하면 저장한 곳에서 추천을 받고 투표를 보낼 수 있어요." />
       </View>
     );
   }
@@ -58,10 +59,10 @@ function NewPoll({ userId }: { userId: string }) {
   // 홈에서 넘긴 문장과 둘 다 찜한 곳에서 넘긴 장소만 자동으로 실행한다 (외부 링크로 열면 빈 입력칸이나 고르던 후보)
   const [start] = useState(() => {
     const text = takeHandoffPrompt() ?? '';
-    const places = takeHandoffPlaces();
+    const { ids: places, kind } = takeHandoff();
     const kept = places.length === 0 ? readPollDraft(userId) : null;
     // 같은 문장을 다시 눌렀으면 Claude를 호출하지 않고 고르던 후보를 다시 보여 준다
-    return { text, places, draft: kept && (text === '' || (kept.picks && text === kept.text)) ? kept : null };
+    return { text, places, kind, draft: kept && (text === '' || (kept.picks && text === kept.text)) ? kept : null };
   });
   const { draft } = start;
   const { scheme, colors } = useTheme();
@@ -182,14 +183,14 @@ function NewPoll({ userId }: { userId: string }) {
     if (mine !== turn.current) return;
     setBusy(null);
     if (!list || list.length === 0) {
-      setError({ title: '둘 다 찜한 곳을 불러오지 못했어요', message: '뒤로 가서 다시 눌러 주세요.', at: 'parse' });
+      setError({ title: `${handoffLabel(start.kind)}을 불러오지 못했어요`, message: '뒤로 가서 다시 눌러 주세요.', at: 'parse' });
       return;
     }
     const c = { ...EMPTY_CONDITIONS, region: regionChoices([list[0].address], 1)[0] ?? null };
-    setHint(`${pinnedHint(list.length)}${c.region === null ? ' 지역을 적고 추천 받기를 눌러 주세요.' : ''}`);
+    setHint(`${pinnedHint(start.kind, list.length)}${c.region === null ? ' 지역을 적고 추천 받기를 눌러 주세요.' : ''}`);
     setCond(c);
     if (c.region !== null) void recommend(c, 'parse');
-  }, [loadPinned, recommend]);
+  }, [loadPinned, recommend, start]);
 
   const started = useRef(false);
   useEffect(() => {
@@ -227,7 +228,6 @@ function NewPoll({ userId }: { userId: string }) {
     setCond((c) => ({ ...c, ...patch }));
   };
   const ready = { ...cond, region: cond.region?.trim() || null, keyword: cond.keyword?.trim() || null };
-  const dates = useMemo(() => dateChoices(cond.date), [cond.date]);
   const regionOptions = useMemo(() => regions.map((r) => ({ value: r, label: r, accessibilityLabel: `지역 ${r}` })), [regions]);
 
   // 응답을 받지 못해 다시 보내도 투표가 두 개 생기지 않도록 같은 후보에는 같은 요청 id를 사용한다
@@ -254,6 +254,7 @@ function NewPoll({ userId }: { userId: string }) {
     if (focused.current) {
       await sharePoll(r.poll);
       router.replace(`/poll/${r.poll.id}`);
+      void planSaved(r.poll.date);
     }
     sending.current = false;
     setBusy(null);
@@ -285,14 +286,14 @@ function NewPoll({ userId }: { userId: string }) {
     }
     Alert.alert(
       '이 장소를 공개해도 될까요?',
-      `${manual.join(', ')}은(는) 직접 추가하거나 고친 곳이에요. 링크를 받은 사람은 이름과 주소를 볼 수 있으니 집이나 회사 주소라면 빼 주세요.`,
+      `직접 추가하거나 고친 곳: ${manual.join(', ')}\n\n링크를 받은 사람은 이름과 주소를 볼 수 있으니 집이나 회사 주소라면 빼 주세요.`,
       [{ text: '돌아가기', style: 'cancel' }, { text: '공개하고 보내기', onPress: () => void send(manualIds) }],
     );
   };
 
   /** 남은 둘 다 찜한 곳만 다음 추천에 넣고, 줄었으면 안내의 수도 맞춘다 */
   const keepPinned = (list: Candidate[]) => {
-    if (list.length !== pinned.length) setHint(list.length > 0 ? pinnedHint(list.length) : null);
+    if (list.length !== pinned.length) setHint(list.length > 0 ? pinnedHint(start.kind, list.length) : null);
     setPinned(list);
   };
 
@@ -352,7 +353,7 @@ function NewPoll({ userId }: { userId: string }) {
           selected={new Set([cond.kind ?? ''])}
           onToggle={(v) => change({ kind: v === '' ? null : (v as PollKind) })}
         />
-        <ChoiceChips title="날짜" choices={dates} selected={new Set([cond.date ?? ''])} onToggle={(v) => change({ date: v === '' ? null : v })} />
+        <DateChips title="날짜" date={cond.date} onPick={(v) => change({ date: v })} />
         <KeyboardBlock style={styles.block}>
           <View style={styles.field}>
             <Text style={styles.label}>더 자세히 (선택)</Text>
@@ -391,14 +392,14 @@ function NewPoll({ userId }: { userId: string }) {
           {areaNotice(area) ? <Text style={styles.hint}>{areaNotice(area)}</Text> : null}
           {kakao !== 'ok' ? <Text style={styles.hint}>카카오 검색 결과를 모두 가져오지 못해 찾은 곳만 보여 드려요.</Text> : null}
           {picks.picked.map((c, i) => (
-            <PollPlaceCard key={`${c.source}-${c.place_id ?? c.place_name}-${c.address ?? ''}`} place={c} line={c.reason} badge={pinned.some((p) => p.place_id === c.place_id) ? '둘 다 찜한 곳' : c.source === 'saved' ? '저장한 곳' : undefined}>
+            <PollPlaceCard key={`${c.source}-${c.place_id ?? c.place_name}-${c.address ?? ''}`} place={c} line={c.reason} badge={pinned.some((p) => p.place_id === c.place_id) ? handoffLabel(start.kind) : c.source === 'saved' ? '저장한 곳' : undefined}>
               <TextLink label="바꾸기" a11y={`${c.place_name} 다른 곳으로 바꾸기`} disabled={busy !== null || picks.spares.length === 0} onPress={() => drop(c, swapPick(picks, i))} />
               <TextLink label="빼기" a11y={`${c.place_name} 후보에서 빼기`} disabled={busy !== null} onPress={() => drop(c, removePick(picks, i))} />
             </PollPlaceCard>
           ))}
           {count < OPTIONS_MAX && picks.spares.length > 0 ? <Button label="후보 하나 더 넣기" variant="secondary" disabled={busy !== null} onPress={() => setPicks(addPick(picks))} /> : null}
           {count < OPTIONS_MIN ? <Text style={styles.hint}>투표로 보내려면 후보가 {OPTIONS_MIN}곳 이상 있어야 해요.</Text> : null}
-          <Text style={styles.hint}>링크를 받은 사람은 장소의 이름, 주소, 종류, 지도 링크를 볼 수 있어요. 내 이름과 메모, 저장한 영상은 보이지 않아요. 약속 날짜가 끝나거나 7일이 지나면 마감해요. 14일이 지나면 링크가 열리지 않고 투표는 순서대로 지워요.</Text>
+          <Text style={styles.hint}>링크를 받은 사람은 장소의 이름, 주소, 종류, 지도 링크를 볼 수 있어요. 내 이름과 메모, 저장한 영상은 보이지 않아요. 약속 날짜가 끝나거나 7일이 지나면 마감해요. 만든 지 14일이 지나면 링크가 열리지 않고, 장소와 날짜를 정한 약속은 날짜 3일 뒤까지 열려요. 그 뒤에는 투표를 순서대로 지워요.</Text>
           <Button label={busy === 'send' ? '링크 만드는 중…' : '투표로 보내기'} onPress={onSend} disabled={busy !== null || count < OPTIONS_MIN} accessibilityHint="투표 링크를 만들고 카카오톡 같은 앱으로 공유해요" />
         </View>
       ) : null}

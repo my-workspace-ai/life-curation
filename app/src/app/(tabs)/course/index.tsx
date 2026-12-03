@@ -1,5 +1,5 @@
-import { useCallback, useState } from 'react';
-import { router, useFocusEffect } from 'expo-router';
+import { useCallback, useRef, useState } from 'react';
+import { router } from 'expo-router';
 import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { Button } from '@/components/Button';
@@ -21,7 +21,10 @@ import {
   type SavedCourse,
 } from '@/lib/course';
 import { formatDistance } from '@/lib/nearby';
+import { peekInbox } from '@/lib/receivedApi';
+import { changedPlans, receivedRoute } from '@/lib/receivedPlans';
 import { supabase } from '@/lib/supabase';
+import { useForegroundFocus } from '@/lib/useForegroundFocus';
 import { fontSize, fontWeight, lineHeight, radius, spacing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
@@ -90,11 +93,15 @@ function CourseList() {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const [courses, setCourses] = useState<SavedCourse[] | null>(null);
+  /** 다시 담아야 하는 바뀐 약속의 코스 */
+  const [changed, setChanged] = useState<ReadonlySet<string>>(new Set());
   const [error, setError] = useState<{ title: string; message: string } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
+  const turn = useRef(0);
   const load = useCallback(async () => {
     if (!supabase) return;
+    const mine = ++turn.current;
     const client = supabase;
     const { data, error: e } = await selectCoursesWithFallback((select) =>
       client
@@ -103,20 +110,20 @@ function CourseList() {
         .order('created_at', { ascending: false })
         .order('position', { referencedTable: 'course_stops', ascending: true }),
     );
+    if (mine !== turn.current) return;
     if (e) {
       console.log(`[course] list error=${e.message}`);
       setError(describeCourseError(classifyCourseError(e)));
       return;
     }
     setError(null);
-    setCourses(toSavedCourses(data));
+    const list = toSavedCourses(data);
+    setCourses(list);
+    const box = list.some((c) => c.receivedToken && c.status === 'planned') ? await peekInbox().catch(() => null) : null;
+    if (mine === turn.current && box) setChanged(new Set(changedPlans(box).map((p) => p.courseId)));
   }, []);
 
-  useFocusEffect(
-    useCallback(() => {
-      void load();
-    }, [load]),
-  );
+  useForegroundFocus(load, NOOP);
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -155,13 +162,15 @@ function CourseList() {
         <Text style={styles.muted}>아직 만든 코스가 없어요.</Text>
       ) : null}
 
-      {upcoming.length > 0 ? <Section title="다가오는 코스" courses={upcoming} /> : null}
-      {past.length > 0 ? <Section title="지난 코스" courses={past} past /> : null}
+      {upcoming.length > 0 ? <Section title="다가오는 코스" courses={upcoming} changed={changed} /> : null}
+      {past.length > 0 ? <Section title="지난 코스" courses={past} changed={changed} past /> : null}
     </ScrollView>
   );
 }
 
-function Section({ title, courses, past = false }: { title: string; courses: SavedCourse[]; past?: boolean }) {
+const NOOP = () => {};
+
+function Section({ title, courses, changed, past = false }: { title: string; courses: SavedCourse[]; changed: ReadonlySet<string>; past?: boolean }) {
   const styles = useThemedStyles(makeStyles);
   return (
     <Appear style={styles.section}>
@@ -169,13 +178,13 @@ function Section({ title, courses, past = false }: { title: string; courses: Sav
         {title}
       </Text>
       {courses.map((c) => (
-        <CourseRow key={c.id} course={c} past={past} />
+        <CourseRow key={c.id} course={c} changedToken={changed.has(c.id) ? c.receivedToken ?? null : null} past={past} />
       ))}
     </Appear>
   );
 }
 
-function CourseRow({ course, past }: { course: SavedCourse; past: boolean }) {
+function CourseRow({ course, changedToken, past }: { course: SavedCourse; /** 바뀐 약속의 링크 token */ changedToken: string | null; past: boolean }) {
   const styles = useThemedStyles(makeStyles);
   const date = formatCourseDate(course.date);
   const distance = formatDistance(course.totalDistanceM);
@@ -188,13 +197,14 @@ function CourseRow({ course, past }: { course: SavedCourse; past: boolean }) {
     <PressableScale
       feedback="card"
       accessibilityRole="button"
-      accessibilityLabel={`${course.title}, ${meta}${past ? `, 후기 ${progress.done}/${progress.total}` : ''}`}
-      accessibilityHint="코스를 열어 장소와 후기를 봐요"
-      onPress={() => router.push(`/course/${course.id}`)}
+      accessibilityLabel={`${changedToken ? '바뀐 약속, ' : ''}${course.title}, ${meta}${past ? `, 후기 ${progress.done}/${progress.total}` : ''}`}
+      accessibilityHint={changedToken ? '바뀐 약속을 보고 다시 담아요' : '코스를 열어 장소와 후기를 봐요'}
+      onPress={() => router.push((changedToken ? receivedRoute(changedToken) : `/course/${course.id}`) as never)}
       style={styles.card}
     >
       <View style={styles.rowHeader}>
         <Text style={styles.rowTitle}>{course.title}</Text>
+        {changedToken ? <Text style={styles.doneBadge}>바뀐 약속</Text> : null}
         {course.isPublic ? <Text style={styles.doneBadge}>공개</Text> : null}
         {course.status === 'done' ? <Text style={styles.doneBadge}>다녀옴</Text> : null}
       </View>

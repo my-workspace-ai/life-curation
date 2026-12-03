@@ -47,7 +47,7 @@ test('본 안내: 연결과 장소를 짝지어 100개까지', () => {
 test('동의 문구는 수락 화면과 초대 확인에 들어간다', () => {
   assert.match(OVERLAP_CONSENT, /서로 알게 돼요/);
   assert.match(OVERLAP_CONSENT, /그날 저녁에 알림/);
-  for (const f of ['../../app/friends/join.tsx', '../../app/friends/index.tsx']) {
+  for (const f of ['../../app/friends/join.tsx', '../../components/friends/InviteComposer.tsx']) {
     assert.match(readFileSync(new URL(f, import.meta.url), 'utf8'), /OVERLAP_CONSENT/);
   }
 });

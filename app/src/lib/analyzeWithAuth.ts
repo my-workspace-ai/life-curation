@@ -12,6 +12,8 @@ export interface AnalyzeAuthDeps {
   getAccessToken: () => Promise<string | null>;
   /** refreshSession() 후 새 access token (실패하면 null) */
   refreshAccessToken: () => Promise<string | null>;
+  /** 갱신에 실패한 뒤에도 기기에 세션이 남아 있는지 (연결 문제). 없으면 거부된 것으로 본다 */
+  keepsSession?: () => Promise<boolean>;
   signOut: () => Promise<void>;
 }
 
@@ -41,6 +43,9 @@ export async function analyzeWithAuth(url: string, deps: AnalyzeAuthDeps): Promi
     const second = await deps.analyze(url, { accessToken: refreshed });
     if (!isAuthInvalid(second)) return { outcome: second, authed: true, signedOut: false };
   }
+
+  // 연결 문제로 갱신하지 못했으면 로그아웃하지 않는다. 화면은 오류와 다시 시도를 보여 준다
+  if (!refreshed && deps.keepsSession && (await safe(deps.keepsSession, false))) return { outcome: first, authed: true, signedOut: false };
 
   await safe(deps.signOut, undefined);
   return { outcome: await deps.analyze(url), authed: false, signedOut: true };

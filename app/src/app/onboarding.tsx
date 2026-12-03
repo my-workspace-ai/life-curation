@@ -1,16 +1,6 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { router } from 'expo-router';
-import {
-  ScrollView,
-  StyleSheet,
-  Text,
-  useWindowDimensions,
-  View,
-  type NativeScrollEvent,
-  type NativeSyntheticEvent,
-  type ScrollViewInstance,
-  type ViewStyle,
-} from 'react-native';
+import { ActivityIndicator, Keyboard, StyleSheet, Text, TextInput, useWindowDimensions, View, type ScrollViewInstance, type ViewStyle } from 'react-native';
 import Animated, {
   Easing,
   useAnimatedStyle,
@@ -22,148 +12,273 @@ import Animated, {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Button } from '@/components/Button';
+import { Card } from '@/components/Card';
+import { FriendLogin } from '@/components/friends/FriendLogin';
+import { FriendErrorMessage } from '@/components/friends/FriendUi';
+import { InviteComposer } from '@/components/friends/InviteComposer';
+import { KeyboardBlock, KeyboardFormScroll } from '@/components/KeyboardForm';
 import { PressableScale } from '@/components/PressableScale';
-import { ONBOARDING_PAGE_COUNT, pageIndexFromOffset, sampleAnalyzePath } from '@/lib/onboarding';
-import { markOnboardingDone } from '@/lib/onboardingStorage';
+import { useSession } from '@/lib/auth';
+import { extractFirstUrl } from '@/lib/extractUrl';
+import type { FriendError, FriendState } from '@/lib/friends';
+import { friendsApi } from '@/lib/friendsApi';
+import { haptic } from '@/lib/haptics';
+import { ONBOARDING_STEPS, sampleAnalyzePath } from '@/lib/onboarding';
+import { setWizardActive, takeWizardStep } from '@/lib/onboardingFlow';
+import { markOnboardingDone, readOnboardingState, readOnboardingStep, saveOnboardingStep } from '@/lib/onboardingStorage';
+import { authAvailable, supabase } from '@/lib/supabase';
+import { useForegroundFocus } from '@/lib/useForegroundFocus';
 import { fontSize, fontWeight, lineHeight, onboarding, radius, size, spacing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
 /**
- * 첫 실행 안내 (/onboarding, 루트 Stack 의 fullScreenModal).
- * 1장 약속(책갈피) → 2장 저장 방법(공유·복사 링크·단축어) → 3장 예시 영상으로 바로 해 보기.
- * 가로로 넘기거나 "다음"으로 넘긴다. "건너뛰기"·"나중에"·"해 보기" 모두 완료 플래그를 저장한다.
- * 설정 탭의 "처음 안내 다시 보기"로도 연다.
+ * 첫 실행 마법사 (/onboarding, 루트 Stack). 1 소개와 로그인 → 2 첫 저장 → 3 친구에게 보내기.
+ * 단계는 기기에 남겨 중간에 닫아도 이어지고, 어느 단계든 건너뛸 수 있다. 알림 권한은 묻지 않는다.
+ * 분석 결과와 초대 화면은 이 화면 위에 쌓이고 돌아오면 이어진다. 설정 탭의 "처음 안내 다시 보기"로도 연다.
  */
 export default function OnboardingScreen() {
   const styles = useThemedStyles(makeStyles);
   const insets = useSafeAreaInsets();
-  const { width } = useWindowDimensions();
-  const scrollRef = useRef<ScrollViewInstance>(null);
-  const [index, setIndex] = useState(0);
-  // 한 번이라도 펼친 장은 등장 모션을 다시 하지 않는다
-  const [seen, setSeen] = useState<number>(0);
-  const last = ONBOARDING_PAGE_COUNT - 1;
+  const session = useSession();
+  const [step, setStep] = useState<number | null>(null);
+  /** 마친 뒤 다시 보는 중인지. 단계를 남기지 않는다 */
+  const review = useRef(false);
   const leaving = useRef(false);
+  const scroll = useRef<ScrollViewInstance>(null);
 
   useEffect(() => {
-    setSeen((s) => Math.max(s, index));
-  }, [index]);
+    setWizardActive(true);
+    let alive = true;
+    void (async () => {
+      const [state, saved] = await Promise.all([readOnboardingState(), readOnboardingStep()]);
+      if (!alive) return;
+      review.current = state === 'done';
+      setStep(saved);
+    })();
+    return () => {
+      alive = false;
+      setWizardActive(false);
+    };
+  }, []);
 
-  const onScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
-    const next = pageIndexFromOffset(e.nativeEvent.contentOffset.x, width);
-    if (next !== index) setIndex(next);
-  };
+  const goTo = useCallback((next: number) => {
+    Keyboard.dismiss();
+    setStep(next);
+    scroll.current?.scrollTo({ y: 0, animated: false });
+    if (!review.current) void saveOnboardingStep(next);
+  }, []);
 
-  const goTo = (i: number) => {
-    scrollRef.current?.scrollTo({ x: i * width, animated: true });
-    setIndex(i);
-  };
+  // 로그인하면 이어서 첫 저장으로 간다
+  const userId = session === undefined ? undefined : (session?.user.id ?? null);
+  const before = useRef(userId);
+  useEffect(() => {
+    if (before.current === null && userId && step === 0) goTo(1);
+    if (userId !== undefined) before.current = userId;
+  }, [userId, step, goTo]);
 
-  /** 안내를 닫는다. next 가 있으면 닫은 뒤 그 화면을 연다 */
-  const finish = (next?: string) => {
+  // 분석 결과에서 돌아왔거나 다른 앱에서 공유해 저장했으면 다음 단계로 간다
+  const baseline = useRef<number | null>(null);
+  const check = useCallback(() => {
+    const put = takeWizardStep();
+    if (put !== null) return goTo(put);
+    if (step !== 1 || !userId || !supabase) return;
+    void supabase
+      .from('posts')
+      .select('id', { count: 'exact', head: true })
+      .eq('user_id', userId)
+      .then(({ count, error }) => {
+        if (error || count === null || leaving.current) return;
+        baseline.current ??= review.current ? count : 0;
+        if (count > baseline.current) {
+          haptic('success');
+          goTo(2);
+        }
+      });
+  }, [step, userId, goTo]);
+  useForegroundFocus(check, noop);
+
+  /** 마법사를 마치고 닫는다 */
+  const finish = () => {
     if (leaving.current) return;
     leaving.current = true;
     void markOnboardingDone();
     if (router.canGoBack()) router.back();
     else router.replace('/');
-    if (next) router.push(next);
   };
 
+  if (step === null) return <View style={styles.container} />;
+
   return (
-    <View style={[styles.container, { paddingTop: insets.top, paddingBottom: insets.bottom + spacing.lg }]}>
+    <View style={[styles.container, { paddingTop: insets.top, paddingBottom: insets.bottom + spacing.md }]}>
       <View style={styles.topBar}>
+        <Dots index={step} />
         <PressableScale
           feedback="link"
           accessibilityRole="button"
           accessibilityLabel="안내 건너뛰기"
           accessibilityHint="안내를 닫고 홈으로 가요"
           hitSlop={spacing.sm}
-          onPress={() => finish()}
+          onPress={finish}
           style={styles.skip}
         >
           <Text style={styles.skipText}>건너뛰기</Text>
         </PressableScale>
       </View>
 
-      <ScrollView
-        ref={scrollRef}
-        horizontal
-        pagingEnabled
-        showsHorizontalScrollIndicator={false}
-        onScroll={onScroll}
-        scrollEventThrottle={16}
-        style={styles.flex}
-      >
-        <Page width={width}>
-          <Illustration>
-            <FeedIllustration active={seen >= 0} />
-          </Illustration>
-          <Copy
-            active={seen >= 0}
-            title="피드에서 스친 장소를 책갈피처럼 꽂아 둬요"
-            body="영상 속 가게 이름과 주소를 정리해 내 장소에 모아 둘게요. 마음 놓고 다음 영상으로 넘기세요."
-          />
-        </Page>
-
-        <Page width={width}>
-          <Illustration>
-            <ShareIllustration active={seen >= 1} />
-          </Illustration>
-          <Copy active={seen >= 1} title="공유 한 번이면 돼요">
-            <Step n={1} text="영상 앱에서 공유를 누르고 Life Curation을 고르세요." />
-            <Step n={2} text="링크를 복사한 뒤 앱을 열어도 돼요. 홈에 복사한 링크 카드가 떠요." />
-            <Text style={styles.note}>단축어로 더 빠르게 저장하는 방법은 설정의 '더 빠르게 저장하기'에 있어요.</Text>
-          </Copy>
-        </Page>
-
-        <Page width={width}>
-          <Illustration>
-            <PlaceIllustration active={seen >= 2} />
-          </Illustration>
-          <Copy
-            active={seen >= 2}
-            title="지금 한 번 해 볼까요"
-            body="부산 가게를 소개한 릴스로 장소를 찾아볼게요. 몇 초면 끝나요."
-          />
-        </Page>
-      </ScrollView>
-
-      <View style={styles.footer}>
-        <Dots index={index} />
-        {index < last ? (
-          <Button
-            label="다음"
-            variant="secondary"
-            onPress={() => goTo(index + 1)}
-            accessibilityHint={`${index + 2}번째 안내로 넘어가요`}
-          />
+      {/* 큰 글씨 설정에서도 잘리지 않게 버튼까지 함께 스크롤된다 */}
+      <KeyboardFormScroll ref={scroll} style={styles.flex} contentContainerStyle={styles.page} showsVerticalScrollIndicator={false}>
+        {step === 0 ? (
+          <>
+            <Illustration>
+              <FeedIllustration active />
+            </Illustration>
+            <Copy title="영상에서 본 곳을 저장하고, 친구와 둘 다 찜한 곳에 같이 가요" body="시들기 전에, 같이 가요." />
+            <View style={styles.actions}>
+              {userId || !authAvailable ? (
+                <Button label="다음" onPress={() => goTo(1)} />
+              ) : (
+                <>
+                  <FriendLogin label="카카오로 시작" onSignedIn={() => goTo(1)} />
+                  <Button label="나중에 하기" variant="secondary" onPress={() => goTo(1)} accessibilityHint="로그인하지 않고 둘러봐요" />
+                </>
+              )}
+              {authAvailable ? <Link label="친구에게 초대를 받았어요" onPress={() => router.push('/friends/join')} /> : null}
+            </View>
+          </>
+        ) : step === 1 ? (
+          <>
+            <Illustration>
+              <ShareIllustration active />
+            </Illustration>
+            <Copy title="첫 저장을 해 볼까요" body="YouTube, Instagram, TikTok에서 공유를 누르고 Life Curation을 고르면 저장돼요.">
+              {userId === null && authAvailable ? <Text style={styles.note}>로그인하지 않으면 장소를 찾기만 하고 저장하지 않아요.</Text> : null}
+            </Copy>
+            <FirstSave />
+            <Link label="다음에 하기" onPress={() => goTo(2)} />
+          </>
         ) : (
-          <View style={styles.actions}>
-            <Button
-              label="예시 영상으로 해 보기"
-              onPress={() => finish(sampleAnalyzePath())}
-              accessibilityHint="부산 가게를 소개한 릴스에서 장소를 찾아요"
-            />
-            <Button label="나중에" variant="secondary" onPress={() => finish()} accessibilityHint="안내를 닫아요" />
-          </View>
+          <>
+            <Copy title="이제 친구에게 보내 볼까요" body="친구가 링크를 열고 수락하면 바로 연결되고, 둘 다 찜한 곳이 보여요." />
+            {userId ? <InviteFriend key={userId} onDone={finish} /> : authAvailable ? <FriendLogin label="카카오로 로그인하고 보내기" /> : null}
+            <Link label="건너뛰고 시작하기" onPress={finish} />
+          </>
         )}
-      </View>
+      </KeyboardFormScroll>
     </View>
   );
 }
 
-function Page({ width, children }: { width: number; children: ReactNode }) {
+const noop = () => {};
+
+/** 예시 영상이나 붙여 넣은 링크로 첫 저장. 복사한 링크를 스스로 읽지 않는다 */
+function FirstSave() {
+  const { scheme, colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
-  // 큰 글씨 설정에서도 잘리지 않게 장마다 세로로 스크롤된다
+  const [pasting, setPasting] = useState(false);
+  const [input, setInput] = useState('');
+  const [wrong, setWrong] = useState(false);
+
+  const open = () => {
+    const url = extractFirstUrl(input);
+    setWrong(!url);
+    if (!url) return;
+    Keyboard.dismiss();
+    router.push({ pathname: '/handle-share', params: { url } });
+  };
+
   return (
-    <ScrollView style={{ width }} contentContainerStyle={styles.page} showsVerticalScrollIndicator={false}>
-      {children}
-    </ScrollView>
+    <View style={styles.actions}>
+      <Button label="예시 영상으로 해 보기" onPress={() => router.push(sampleAnalyzePath())} accessibilityHint="부산 가게를 소개한 릴스에서 장소를 찾아요" />
+      {pasting ? (
+        <KeyboardBlock style={styles.actions}>
+          <TextInput
+            value={input}
+            onChangeText={(t) => {
+              setInput(t);
+              setWrong(false);
+            }}
+            placeholder="영상 링크를 붙여 넣으세요"
+            placeholderTextColor={colors.textTertiary}
+            selectionColor={colors.accent}
+            keyboardAppearance={scheme}
+            autoCapitalize="none"
+            autoCorrect={false}
+            autoFocus
+            keyboardType="url"
+            returnKeyType="go"
+            onSubmitEditing={open}
+            accessibilityLabel="영상 링크"
+            style={styles.input}
+          />
+          {wrong ? (
+            <Text style={styles.error} accessibilityRole="alert">
+              링크를 찾지 못했어요. https:// 로 시작하는 영상 링크를 붙여 넣어 주세요.
+            </Text>
+          ) : null}
+          <Button label="장소 찾기" variant="secondary" disabled={input.trim() === ''} onPress={open} />
+        </KeyboardBlock>
+      ) : (
+        <Button label="링크 붙여 넣기" variant="secondary" onPress={() => setPasting(true)} />
+      )}
+    </View>
   );
 }
 
+/** 저장한 곳을 담은 초대. 보내고 나면 시작한다 */
+function InviteFriend({ onDone }: { onDone: () => void }) {
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
+  const [state, setState] = useState<FriendState | null>(null);
+  const [error, setError] = useState<FriendError | null>(null);
+  const [sent, setSent] = useState(false);
+  const alive = useRef(true);
+
+  const load = useCallback(async () => {
+    setError(null);
+    const r = await friendsApi.state();
+    if (!alive.current) return;
+    if (r.ok) setState(r.value);
+    else setError(r.error);
+  }, []);
+  useEffect(() => {
+    alive.current = true;
+    void load();
+    return () => {
+      alive.current = false;
+    };
+  }, [load]);
+
+  if (error) return <FriendErrorMessage error={error} onRetry={() => void load()} />;
+  if (!state) return <ActivityIndicator color={colors.accent} accessibilityLabel="불러오는 중" />;
+  if (sent) {
+    return (
+      <View style={styles.actions}>
+        <Text style={styles.body}>친구가 수락하면 홈에서 알려 드려요. 초대를 다시 보내려면 새로 만들어 주세요.</Text>
+        <Button label="시작하기" onPress={onDone} />
+      </View>
+    );
+  }
+  return (
+    <Card>
+      <InviteComposer profile={state.profile} onSent={() => setSent(true)} />
+    </Card>
+  );
+}
+
+function Link({ label, onPress }: { label: string; onPress: () => void }) {
+  const styles = useThemedStyles(makeStyles);
+  return (
+    <PressableScale feedback="link" accessibilityRole="button" accessibilityLabel={label} onPress={onPress} style={styles.link}>
+      <Text style={styles.skipText}>{label}</Text>
+    </PressableScale>
+  );
+}
+
+/** 큰 글자에서는 버튼이 먼저 보이게 그림을 빼둔다 */
 function Illustration({ children }: { children: ReactNode }) {
   const styles = useThemedStyles(makeStyles);
+  const { fontScale } = useWindowDimensions();
+  if (fontScale > onboarding.illustrationMaxFontScale) return null;
   return (
     <View style={styles.illustration} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
       {children}
@@ -171,28 +286,20 @@ function Illustration({ children }: { children: ReactNode }) {
   );
 }
 
-function Copy({ active, title, body, children }: { active: boolean; title: string; body?: string; children?: ReactNode }) {
+function Copy({ title, body, children }: { title: string; body?: string; children?: ReactNode }) {
   const styles = useThemedStyles(makeStyles);
   return (
-    <Reveal active={active} order={1} style={styles.copy}>
-      <Text style={styles.title} accessibilityRole="header">
+    <Reveal active order={1} style={styles.copy}>
+      <Text style={styles.title} accessibilityRole="header" lineBreakStrategyIOS="hangul-word">
         {title}
       </Text>
-      {body ? <Text style={styles.body}>{body}</Text> : null}
+      {body ? (
+        <Text style={styles.body} lineBreakStrategyIOS="hangul-word">
+          {body}
+        </Text>
+      ) : null}
       {children}
     </Reveal>
-  );
-}
-
-function Step({ n, text }: { n: number; text: string }) {
-  const styles = useThemedStyles(makeStyles);
-  return (
-    <View style={styles.step} accessible accessibilityLabel={`${n}. ${text}`}>
-      <View style={styles.stepBadge}>
-        <Text style={styles.stepBadgeText}>{n}</Text>
-      </View>
-      <Text style={styles.stepText}>{text}</Text>
-    </View>
   );
 }
 
@@ -203,9 +310,9 @@ function Dots({ index }: { index: number }) {
       style={styles.dots}
       accessible
       accessibilityRole="text"
-      accessibilityLabel={`안내 ${ONBOARDING_PAGE_COUNT}장 중 ${index + 1}장`}
+      accessibilityLabel={`${ONBOARDING_STEPS}단계 중 ${index + 1}단계`}
     >
-      {Array.from({ length: ONBOARDING_PAGE_COUNT }, (_, i) => (
+      {Array.from({ length: ONBOARDING_STEPS }, (_, i) => (
         <View key={i} style={[styles.dot, i === index && styles.dotActive]} />
       ))}
     </View>
@@ -213,7 +320,7 @@ function Dots({ index }: { index: number }) {
 }
 
 /**
- * 장이 처음 펼쳐질 때 아래에서 살짝 떠오른다. order 만큼 늦게 시작한다.
+ * 단계가 처음 보일 때 아래에서 살짝 떠오른다. order 만큼 늦게 시작한다.
  * 동작 줄이기를 켜면 처음부터 끝 상태로 그린다.
  */
 function Reveal({
@@ -296,7 +403,7 @@ function DroppingRibbon({ active, order, notchColor }: { active: boolean; order:
   );
 }
 
-/** 1장: 흘러가는 세로 영상 사이에서 한 장에만 책갈피가 꽂힌다 */
+/** 1단계: 흘러가는 세로 영상 사이에서 한 장에만 책갈피가 꽂힌다 */
 function FeedIllustration({ active }: { active: boolean }) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -315,7 +422,7 @@ function FeedIllustration({ active }: { active: boolean }) {
   );
 }
 
-/** 2장: 공유 시트에서 Life Curation(책갈피 아이콘)을 고른다 */
+/** 2단계: 공유 시트에서 Life Curation(책갈피 아이콘)을 고른다 */
 function ShareIllustration({ active }: { active: boolean }) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -342,26 +449,6 @@ function ShareIllustration({ active }: { active: boolean }) {
   );
 }
 
-/** 3장: 정리된 장소 카드 (썸네일 + 번호 + 이름·주소 줄) */
-function PlaceIllustration({ active }: { active: boolean }) {
-  const { colors } = useTheme();
-  const styles = useThemedStyles(makeStyles);
-  return (
-    <Reveal active={active} style={styles.placeCard}>
-      <View style={styles.placeThumb} />
-      <View style={styles.placeBody}>
-        <View style={styles.indexBadge}>
-          <Text style={styles.indexBadgeText}>1</Text>
-        </View>
-        <View style={[styles.line, styles.lineLong]} />
-        <View style={[styles.line, styles.lineMedium]} />
-        <View style={[styles.line, styles.lineShort]} />
-      </View>
-      <DroppingRibbon active={active} order={2} notchColor={colors.surface} />
-    </Reveal>
-  );
-}
-
 const notchBase: ViewStyle = {
   position: 'absolute',
   left: 0,
@@ -378,10 +465,10 @@ const makeStyles = (c: Colors) =>
   StyleSheet.create({
     flex: { flex: 1 },
     container: { flex: 1, backgroundColor: c.background },
-    topBar: { flexDirection: 'row', justifyContent: 'flex-end', paddingHorizontal: spacing.lg },
+    topBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingLeft: spacing.xl, paddingRight: spacing.lg },
     skip: { minHeight: size.minTouch, justifyContent: 'center', paddingHorizontal: spacing.sm },
     skipText: { fontSize: fontSize.body, fontWeight: fontWeight.medium, color: c.textSecondary },
-    page: { flexGrow: 1, justifyContent: 'center', padding: spacing.xl, gap: spacing.xxl },
+    page: { flexGrow: 1, justifyContent: 'center', padding: spacing.xl, gap: spacing.xl },
     illustration: {
       minHeight: onboarding.illustrationHeight,
       alignItems: 'center',
@@ -396,18 +483,17 @@ const makeStyles = (c: Colors) =>
     },
     body: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textSecondary },
     note: { fontSize: fontSize.caption, lineHeight: lineHeight.body, color: c.textTertiary },
-    step: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.md },
-    stepBadge: {
-      width: size.indexBadge,
-      height: size.indexBadge,
-      borderRadius: radius.pill,
+    link: { minHeight: size.minTouch, justifyContent: 'center', alignSelf: 'center', paddingHorizontal: spacing.lg },
+    input: {
+      minHeight: size.minTouch,
+      borderRadius: radius.md,
       backgroundColor: c.surfaceMuted,
-      alignItems: 'center',
-      justifyContent: 'center',
+      paddingHorizontal: spacing.lg,
+      paddingVertical: spacing.md,
+      fontSize: fontSize.body,
+      color: c.textPrimary,
     },
-    stepBadgeText: { fontSize: fontSize.caption, fontWeight: fontWeight.semibold, color: c.textSecondary },
-    stepText: { flex: 1, fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textPrimary },
-    footer: { paddingHorizontal: spacing.xl, paddingTop: spacing.md, gap: spacing.lg },
+    error: { fontSize: fontSize.caption, lineHeight: lineHeight.body, color: c.danger },
     actions: { gap: spacing.sm },
     dots: { flexDirection: 'row', justifyContent: 'center', gap: spacing.sm },
     dot: { width: onboarding.dot, height: onboarding.dot, borderRadius: radius.pill, backgroundColor: c.border },
@@ -416,7 +502,6 @@ const makeStyles = (c: Colors) =>
     // 그림: 면은 회색, 책갈피만 코랄
     line: { height: size.skeletonLine, borderRadius: radius.sm, backgroundColor: c.surfaceMuted },
     lineLong: { width: '80%' },
-    lineMedium: { width: '55%' },
     lineShort: { width: '35%' },
     feedRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
     feedCard: { borderRadius: radius.md },
@@ -436,7 +521,7 @@ const makeStyles = (c: Colors) =>
     },
     feedLines: { gap: spacing.xs },
     sheet: {
-      width: onboarding.placeCardWidth,
+      width: onboarding.sheetWidth,
       backgroundColor: c.surfaceMuted,
       borderRadius: radius.lg,
       padding: spacing.lg,
@@ -470,30 +555,4 @@ const makeStyles = (c: Colors) =>
       fontWeight: fontWeight.semibold,
       color: c.textSecondary,
     },
-    placeCard: {
-      width: onboarding.placeCardWidth,
-      flexDirection: 'row',
-      gap: spacing.md,
-      padding: spacing.md,
-      backgroundColor: c.surface,
-      borderRadius: radius.lg,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: c.border,
-    },
-    placeThumb: {
-      width: onboarding.placeThumb.width,
-      height: onboarding.placeThumb.height,
-      borderRadius: radius.sm,
-      backgroundColor: c.surfaceMuted,
-    },
-    placeBody: { flex: 1, gap: spacing.sm, justifyContent: 'center' },
-    indexBadge: {
-      width: size.indexBadge,
-      height: size.indexBadge,
-      borderRadius: radius.pill,
-      backgroundColor: c.accentMuted,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    indexBadgeText: { fontSize: fontSize.caption, fontWeight: fontWeight.bold, color: c.accentOnMuted },
   });

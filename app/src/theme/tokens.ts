@@ -47,6 +47,9 @@ const light = {
   // 카카오 로그인 버튼 (카카오 브랜드 가이드: 배경 #FEE500, 글자 #191919 85%). 라이트·다크 동일
   kakao: '#FEE500',
   textOnKakao: '#191919',
+
+  // 시트 뒤를 가리는 막
+  scrim: 'rgba(0, 0, 0, 0.4)',
 } as const;
 
 const dark = {
@@ -76,6 +79,8 @@ const dark = {
 
   kakao: '#FEE500',
   textOnKakao: '#191919',
+
+  scrim: 'rgba(0, 0, 0, 0.6)',
 } as const;
 
 export type Colors = { [K in keyof typeof light]: string };
@@ -281,6 +286,8 @@ export const visitNoteInput = {
 export const onboarding = {
   /** 그림 영역 높이 */
   illustrationHeight: 200,
+  /** 글자 배율이 이보다 크면 그림을 빼고 글과 버튼을 먼저 보인다 */
+  illustrationMaxFontScale: 1.4,
   /** 피드 카드(세로 영상) 크기. 가운데 카드만 크게 */
   feedCard: { width: 64, height: 112 },
   feedCardFocus: { width: 88, height: 152 },
@@ -288,10 +295,8 @@ export const onboarding = {
   sheetHandle: { width: 40, height: 4 },
   /** 공유 시트 그림의 앱 아이콘 지름 */
   shareIcon: 44,
-  /** 장소 카드 그림 너비 */
-  placeCardWidth: 240,
-  /** 장소 카드 그림의 썸네일 크기 (9:16에 가까운 세로형) */
-  placeThumb: { width: 54, height: 72 },
+  /** 공유 시트 그림 너비 */
+  sheetWidth: 240,
   /** 그림 속 책갈피 */
   ribbon: { width: 16, height: 26, notch: 6 },
   /** 진행 점 지름 / 현재 장 점 너비 */

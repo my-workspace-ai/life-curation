@@ -1,18 +1,19 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { router, useFocusEffect } from 'expo-router';
 import { ActivityIndicator, Keyboard, Platform, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { Button } from '@/components/Button';
 import { ChoiceChips, type Choice } from '@/components/ChoiceChips';
+import { DateChips } from '@/components/DateChips';
 import { CourseMapPreview } from '@/components/CourseMap';
 import { CourseStopRow } from '@/components/CourseStopRow';
 import { KeyboardBlock, KeyboardFormScroll } from '@/components/KeyboardForm';
+import { LoginPrompt } from '@/components/LoginPrompt';
 import { Message } from '@/components/Message';
 import { authDeps, useSession } from '@/lib/auth';
 import {
   classifyCourseError,
   COURSE_TITLE_MAX,
-  courseDateOptions,
   courseRegions,
   defaultCourseTitle,
   describeCourseError,
@@ -27,12 +28,16 @@ import {
   uncategorizedNotice,
   type CoursePlan,
   type CourseSlot,
+  localDateString,
   type Transport,
 } from '@/lib/course';
 import { courseMapVisible, courseTotalLabel, previewNotice } from '@/lib/courseMap';
+import { newCourseDraft, usableDraft } from '@/lib/courseDraft';
 import { haptic } from '@/lib/haptics';
 import { selectPostsWithFallback, toSavedPosts, type SavedPost } from '@/lib/myPosts';
 import { describePlacesFailure, placesClient, withPlacesAuth } from '@/lib/placesClient';
+import { sampleAnalyzePath } from '@/lib/onboarding';
+import { planSaved } from '@/lib/planReminderSync';
 import { SUPABASE_URL, supabase } from '@/lib/supabase';
 import { fontSize, fontWeight, lineHeight, radius, size, spacing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
@@ -83,7 +88,7 @@ export default function NewCourseScreen() {
         {session === undefined ? (
           <ActivityIndicator color={colors.accent} accessibilityLabel="로그인 상태 확인 중" />
         ) : (
-          <Message title="로그인이 필요해요" body="내 장소 탭에서 카카오로 로그인한 뒤 코스를 만들 수 있어요." />
+          <LoginPrompt path="/course/new" body="카카오로 로그인하면 저장한 곳으로 코스를 만들 수 있어요." />
         )}
       </View>
     );
@@ -104,26 +109,27 @@ export default function NewCourseScreen() {
       </View>
     );
   }
-  return <CourseForm posts={posts} />;
+  return <CourseForm key={session.user.id} userId={session.user.id} posts={posts} />;
 }
 
-function CourseForm({ posts }: { posts: SavedPost[] }) {
+function CourseForm({ userId, posts }: { userId: string; posts: SavedPost[] }) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const regions = useMemo(() => courseRegions(posts), [posts]);
-  const dateOptions = useMemo(() => courseDateOptions(), []);
 
-  const [region, setRegion] = useState<string | null>(regions[0]?.region ?? null);
-  const [excluded, setExcluded] = useState<ReadonlySet<string>>(() => new Set());
-  const [slots, setSlots] = useState<ReadonlySet<CourseSlot>>(() => new Set(SLOT_ORDER));
-  const [transport, setTransport] = useState<Transport>('walk');
-  const [date, setDate] = useState<string | null>(null);
-  const [party, setParty] = useState<string>('');
-  const [taste, setTaste] = useState('');
-  const [plan, setPlan] = useState<CoursePlan | null>(null);
+  // 뒤로 밀어 떠났다 와도 고르던 값과 짠 코스를 이어서 보여 준다
+  const [draft] = useState(() => usableDraft(newCourseDraft.read(userId), regions, localDateString(new Date())));
+  const [region, setRegion] = useState<string | null>(draft?.region ?? regions[0]?.region ?? null);
+  const [excluded, setExcluded] = useState<ReadonlySet<string>>(() => new Set(draft?.excluded ?? []));
+  const [slots, setSlots] = useState<ReadonlySet<CourseSlot>>(() => new Set(draft?.slots ?? SLOT_ORDER));
+  const [transport, setTransport] = useState<Transport>(draft?.transport ?? 'walk');
+  const [date, setDate] = useState<string | null>(draft?.date ?? null);
+  const [party, setParty] = useState<string>(draft?.party ?? '');
+  const [taste, setTaste] = useState(draft?.taste ?? '');
+  const [plan, setPlan] = useState<CoursePlan | null>(draft?.plan ?? null);
   const [planning, setPlanning] = useState(false);
   const [planError, setPlanError] = useState<{ title: string; message: string } | null>(null);
-  const [title, setTitle] = useState('');
+  const [title, setTitle] = useState(draft?.title ?? '');
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<{ title: string; message: string } | null>(null);
 
@@ -131,11 +137,32 @@ function CourseForm({ posts }: { posts: SavedPost[] }) {
   const placeIds = (current?.places ?? []).map((p) => p.id).filter((id) => !excluded.has(id));
 
   // 입력이 바뀌면 미리보기를 지운다
+  const opened = useRef(false);
   useEffect(() => {
+    // 처음 그릴 때는 이어서 보여 주는 코스를 지우지 않는다
+    if (!opened.current) {
+      opened.current = true;
+      return;
+    }
     setPlan(null);
     setPlanError(null);
     setSaveError(null);
   }, [region, excluded, slots, transport, taste]);
+
+  // 고르던 값을 기억한다. 저장한 뒤에는 지운다
+  const saved = useRef(false);
+  const touched = useRef(draft !== null);
+  const latest = useRef<Parameters<typeof newCourseDraft.keep>[1] | null>(null);
+  latest.current = { region, excluded: [...excluded], slots: [...slots], transport, date, party, taste, plan, title };
+  const initial = useRef(JSON.stringify(latest.current));
+  touched.current = touched.current || JSON.stringify(latest.current) !== initial.current;
+  useEffect(
+    () => () => {
+      if (latest.current && touched.current && !saved.current) newCourseDraft.keep(userId, latest.current);
+      else newCourseDraft.clear();
+    },
+    [userId],
+  );
 
   if (regions.length === 0) {
     return (
@@ -144,6 +171,7 @@ function CourseForm({ posts }: { posts: SavedPost[] }) {
           title="코스를 짤 장소가 없어요"
           body="지도 위치가 있는 저장 장소가 필요해요. 영상을 공유해 장소를 저장하거나, 내 장소에서 장소를 검색해 추가해 주세요."
         >
+          <Button label="예시 영상으로 해 보기" onPress={() => router.replace(sampleAnalyzePath() as never)} />
           <Button label="내 장소로 가기" variant="secondary" onPress={() => router.replace('/my')} />
         </Message>
       </View>
@@ -196,7 +224,9 @@ function CourseForm({ posts }: { posts: SavedPost[] }) {
       return;
     }
     haptic('success');
+    saved.current = true;
     router.replace(`/course/${data}`);
+    void planSaved(date);
   };
 
   const total = plan ? courseTotalLabel(plan.stops.map((s) => s.leg_distance_m), plan.transport) : null;
@@ -239,12 +269,7 @@ function CourseForm({ posts }: { posts: SavedPost[] }) {
           selected={new Set([transport])}
           onToggle={(v) => setTransport(v as Transport)}
         />
-        <ChoiceChips
-          title="날짜"
-          choices={dateOptions.map((o) => ({ value: o.value ?? '', label: o.label, accessibilityLabel: `날짜 ${o.label}` }))}
-          selected={new Set([date ?? ''])}
-          onToggle={(v) => setDate(v === '' ? null : v)}
-        />
+        <DateChips title="날짜" date={date} onPick={setDate} />
         <ChoiceChips title="인원" choices={PARTY_CHOICES} selected={new Set([party])} onToggle={setParty} />
         <KeyboardBlock style={styles.field}>
           <Text style={styles.label}>취향 (선택)</Text>

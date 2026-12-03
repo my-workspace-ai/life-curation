@@ -28,6 +28,8 @@ export function CourseTimelineRow({
   routes,
   selected,
   hasMap,
+  visited = false,
+  onOpenPost,
   onPress,
   onLayout,
   children,
@@ -40,6 +42,10 @@ export function CourseTimelineRow({
   selected: boolean;
   /** 화면에 지도가 있는지. 없으면 지도 이야기를 하지 않는다 */
   hasMap: boolean;
+  /** 저장 장소에 가 봤는지 */
+  visited?: boolean;
+  /** 저장 장소의 게시물을 연다. 지운 장소면 없다 */
+  onOpenPost?: () => void;
   onPress: () => void;
   onLayout?: (e: LayoutChangeEvent) => void;
   children?: ReactNode;
@@ -78,7 +84,7 @@ export function CourseTimelineRow({
         feedback="row"
         accessibilityRole="button"
         accessibilityState={{ selected, expanded: selected }}
-        accessibilityLabel={`${index + 1}번 ${slot}, ${stop.place_name}, ${source}`}
+        accessibilityLabel={`${index + 1}번 ${slot}, ${stop.place_name}, ${source}${visited ? ', 다녀온 장소' : ''}`}
         accessibilityHint={hasMap ? (selected ? '다시 누르면 코스 전체를 보여 줘요' : '지도에서 이곳을 보여 줘요') : selected ? '다시 누르면 접어요' : '지도 버튼과 후기를 펼쳐요'}
         onPress={onPress}
         style={[styles.row, selected && styles.rowSelected]}
@@ -87,7 +93,7 @@ export function CourseTimelineRow({
           <Text maxFontSizeMultiplier={courseMap.badgeMaxFontScale} style={[styles.badgeText, saved ? styles.badgeTextSaved : styles.badgeTextSuggested]}>{index + 1}</Text>
         </View>
         <View style={styles.info}>
-          <Text style={styles.slot}>{`${slot} · ${source}`}</Text>
+          <Text style={styles.slot}>{`${slot} · ${source}${visited ? ' · 다녀옴' : ''}`}</Text>
           <Text style={styles.name}>{stop.place_name}</Text>
           {stop.category || stop.address ? (
             <Text style={styles.meta} numberOfLines={selected ? undefined : 1}>
@@ -112,6 +118,11 @@ export function CourseTimelineRow({
               <Button label="카카오맵" variant="secondary" onPress={() => openMap(stop.kakao_map_url)} accessibilityLabel={`${stop.place_name} 카카오맵에서 보기`} />
             </View>
           </View>
+          {onOpenPost ? (
+            <PressableScale feedback="link" accessibilityRole="button" accessibilityLabel={`${stop.place_name} 게시물 보기`} onPress={onOpenPost} style={styles.postLink}>
+              <Text style={styles.link}>게시물 보기</Text>
+            </PressableScale>
+          ) : null}
           {children}
         </Animated.View>
       ) : null}
@@ -126,6 +137,7 @@ const makeStyles = (c: Colors) =>
     rail: { width: size.indexBadge, alignSelf: 'stretch', alignItems: 'center' },
     railLine: { flex: 1, width: courseMap.railWidth, backgroundColor: c.accent },
     leg: { flex: 1, fontSize: fontSize.caption, color: c.textSecondary },
+    postLink: { minHeight: size.minTouch, justifyContent: 'center', alignSelf: 'flex-start' },
     link: { fontSize: fontSize.caption, fontWeight: fontWeight.semibold, color: c.accentText },
     row: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, padding: spacing.sm, borderRadius: radius.md },
     rowSelected: { backgroundColor: c.accentMuted },

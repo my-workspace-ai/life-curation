@@ -2,7 +2,7 @@
  * 서랍 주간 알림 계획 — 순수 함수 (Node 테스트용). 규칙: docs/product/bookmark-drawer.md 7절.
  * 매주 목요일 19시(한국)에 그 뒤 7일 안에 내려갈 곳을 한 통으로 묶는다. 구간이 7일이라 장소는 한 통에만 들어간다.
  */
-import { MY_LINK, POST_LINK_PREFIX, type NotificationPermission } from './backgroundShare.ts';
+import { MY_LINK, postLinkOf, type NotificationPermission } from './backgroundShare.ts';
 import { drawerDayOf } from './fading.ts';
 import type { ReminderLog } from './forgotten.ts';
 import { DAY_MS, daysSince, localDayNumber, parseIso } from './localDay.ts';
@@ -60,7 +60,7 @@ export function buildNudgePlan(posts: readonly SavedPost[], log: ReminderLog, no
         placeIds: hits.map((h) => h.place.id as string),
         title: NUDGE_TITLE,
         body: bodyOf(first.place.place_name ?? '저장한 곳', hits.length, first.day - slotDay),
-        url: hits.length === 1 ? `${POST_LINK_PREFIX}${first.post.id}` : MY_LINK,
+        url: hits.length === 1 ? postLinkOf(first.post.id, first.place.id) : `${MY_LINK}?timing=soonForgotten`,
       },
     ];
   });

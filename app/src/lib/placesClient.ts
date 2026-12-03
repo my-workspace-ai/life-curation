@@ -92,6 +92,16 @@ export type NearbyOutcome = ({ ok: true } & NearbyResult) | PlacesFailure;
 /** course action 결과 (계약 "코스 만들기 — course action") */
 export type CourseOutcome = { ok: true; plan: CoursePlan } | PlacesFailure;
 
+/** 코스에 반드시 넣고 남은 칸을 그 주변에서 채울 곳 (계약 "약속 장소 주변") */
+export interface CourseAnchor {
+  place_id: string | null;
+  place_name: string;
+  address: string | null;
+  category: string | null;
+  lat: number;
+  lng: number;
+}
+
 /** 입력 상한 (계약: 저장과 같음) */
 export const LIMITS = {
   query: 100,
@@ -255,22 +265,22 @@ export function createPlacesClient(config: PlacesConfig) {
       if (res.status === 401 || res.status === 403) {
         return {
           kind: 'fail',
-          failure: failure('UNAUTHORIZED', `서버가 요청을 거부했어요 (HTTP ${res.status}). 앱 설정(Supabase 키)을 확인하세요.`, res.status),
+          failure: failure('UNAUTHORIZED', '앱을 업데이트한 뒤 다시 시도해 주세요.', res.status),
         };
       }
       return {
         kind: 'fail',
         failure: failure(
           'INVALID_RESPONSE',
-          json === undefined ? `서버 응답을 읽을 수 없어요 (HTTP ${res.status}).` : `예상하지 못한 응답 형식이에요 (HTTP ${res.status}).`,
+          '잠시 후 다시 시도해 주세요.',
           res.status,
         ),
       };
-    } catch (e) {
+    } catch {
       if (controller.signal.aborted) {
         return { kind: 'fail', failure: failure('TIMEOUT', `${callTimeoutMs / 1000}초 안에 응답이 없었어요.`) };
       }
-      return { kind: 'fail', failure: failure('NETWORK_ERROR', `네트워크 오류: ${e instanceof Error ? e.message : String(e)}`) };
+      return { kind: 'fail', failure: failure('NETWORK_ERROR', '인터넷 연결을 확인해 주세요.') };
     } finally {
       clearTimeout(timer);
     }
@@ -293,7 +303,7 @@ export function createPlacesClient(config: PlacesConfig) {
   function placeOutcome(r: Parsed): PlaceOutcome {
     if (r.kind === 'fail') return r.failure;
     const place = toSavedPlace(r.body.place);
-    if (place === null || place.id === null) return failure('INVALID_RESPONSE', '예상하지 못한 응답 형식이에요 (place).');
+    if (place === null || place.id === null) return failure('INVALID_RESPONSE', '잠시 후 다시 시도해 주세요.');
     return { ok: true, place };
   }
 
@@ -301,7 +311,7 @@ export function createPlacesClient(config: PlacesConfig) {
     async search(query: string, accessToken: string | null): Promise<SearchOutcome> {
       const r = await call({ action: 'search', query }, accessToken, true);
       if (r.kind === 'fail') return r.failure;
-      if (!Array.isArray(r.body.results)) return failure('INVALID_RESPONSE', '예상하지 못한 응답 형식이에요 (results).');
+      if (!Array.isArray(r.body.results)) return failure('INVALID_RESPONSE', '잠시 후 다시 시도해 주세요.');
       return { ok: true, results: r.body.results.map(toSearchResult).filter((x): x is SearchResult => x !== null) };
     },
     async add(postId: string, place: PlaceInput, accessToken: string | null): Promise<PlaceOutcome> {
@@ -315,7 +325,7 @@ export function createPlacesClient(config: PlacesConfig) {
       const r = await call({ action: 'nearby', placeId }, accessToken, true);
       if (r.kind === 'fail') return r.failure;
       const parsed = parseNearbyBody(r.body);
-      if (parsed === null) return failure('INVALID_RESPONSE', '예상하지 못한 응답 형식이에요 (saved·suggestions).');
+      if (parsed === null) return failure('INVALID_RESPONSE', '잠시 후 다시 시도해 주세요.');
       return { ok: true, ...parsed };
     },
     /** 코스 미리보기 (읽기만 하므로 네트워크 오류는 짧게 다시 보낸다. 카카오 호출이 여러 번이라 응답이 늦을 수 있다) */
@@ -325,14 +335,16 @@ export function createPlacesClient(config: PlacesConfig) {
       transport: Transport,
       accessToken: string | null,
       taste: string | null = null,
+      anchor: CourseAnchor | null = null,
     ): Promise<CourseOutcome> {
       const body: Record<string, unknown> = { action: 'course', placeIds, slots, transport };
+      if (anchor) body.anchor = anchor;
       if (taste) body.taste = taste;
       // 취향 문장(Claude 8초) + 카카오(칸마다 최대 6초)까지 기다린다
       const r = await call(body, accessToken, true, taste ? COURSE_TASTE_TIMEOUT_MS : timeoutMs);
       if (r.kind === 'fail') return r.failure;
       const plan = parseCourseBody(r.body);
-      if (plan === null) return failure('INVALID_RESPONSE', '예상하지 못한 응답 형식이에요 (course).');
+      if (plan === null) return failure('INVALID_RESPONSE', '잠시 후 다시 시도해 주세요.');
       return { ok: true, plan };
     },
   };
@@ -388,7 +400,7 @@ const ERROR_TITLE: Record<PlacesFailureCode, string> = {
   CONFIG_MISSING: '서버 설정이 비어 있어요',
   SERVICE_UNAVAILABLE: '잠시 후 다시 시도해 주세요',
   NOT_DEPLOYED: '장소 편집을 아직 쓸 수 없어요',
-  UNAUTHORIZED: '앱 설정(Supabase 키)을 확인하세요',
+  UNAUTHORIZED: '서버가 요청을 거부했어요',
   TIMEOUT: '응답이 너무 늦어요',
   NETWORK_ERROR: '서버에 연결하지 못했어요',
   INVALID_RESPONSE: '서버 응답을 이해하지 못했어요',

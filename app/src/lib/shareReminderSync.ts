@@ -11,7 +11,7 @@ import { markReminderShown } from './reminderLogStorage';
 import { enqueueReminderShown, flushReminderOutbox } from './reminderOutboxStorage';
 import { sharedKeychain } from './sharedKeychain';
 import { buildShareReminderStore, consumedReminders, parseShareReminderStore, serializeShareReminderStore, SHARE_REMINDER_MAX } from './shareReminder';
-import { supabase } from './supabase';
+import { readStoredSession, supabase } from './supabase';
 
 const KEY = shareConstants.reminderKey;
 /** 내 장소 탭에 들어올 때마다 조회하지 않도록 (저장 직후에는 force 로 바로 쓴다) */
@@ -58,7 +58,8 @@ export function syncShareReminders({ force = false }: { force?: boolean } = {}):
     try {
       const userId = await currentUserId();
       if (!userId) {
-        await clearShareReminders();
+        // 오프라인이라 세션을 읽지 못했으면 지우지 않는다
+        if ((await readStoredSession()) === null) await clearShareReminders();
         return;
       }
       await absorbShareReminderUsage();

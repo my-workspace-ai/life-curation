@@ -58,7 +58,7 @@ export function PromptCard({ userId }: { userId: string | null }) {
             </PressableScale>
           ) : null}
           <PressableScale feedback="link" accessibilityRole="link" onPress={() => router.push('/poll')} style={styles.link}>
-            <Text style={styles.linkText}>보낸 투표 보기</Text>
+            <Text style={styles.linkText}>투표와 약속 보기</Text>
           </PressableScale>
         </View>
       ) : null}

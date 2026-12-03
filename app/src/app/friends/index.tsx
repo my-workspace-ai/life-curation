@@ -1,12 +1,12 @@
 import { useCallback, useRef, useState, type ReactNode } from 'react';
 import { router } from 'expo-router';
-import { AccessibilityInfo, ActivityIndicator, Alert, Share, Switch } from 'react-native';
+import { AccessibilityInfo, ActivityIndicator, Alert, Switch } from 'react-native';
 
 import { Button } from '@/components/Button';
 import { EveningAlertSetting } from '@/components/friends/EveningAlertSetting';
+import { InviteComposer, sendInvite } from '@/components/friends/InviteComposer';
 import { CheckCode, Divider, Field, FieldGroup, FriendErrorMessage, FriendRow, FriendScreen, FriendSection, LinkRow, Muted, Name, TextLink } from '@/components/friends/FriendUi';
-import { checkNickname, describeFriendError, friendRowLabel, inviteMessage, mondayLabel, newlyConnected, NICKNAME_MAX, nextRevealLabel, putJustConnected, refreshOrClear, watchGain, type FriendError, type FriendState } from '@/lib/friends';
-import { OVERLAP_CONSENT } from '@/lib/friendAlerts';
+import { checkNickname, confirmedFriend, describeFriendError, freshFriends, friendRowLabel, hiddenState, newlyConnected, NICKNAME_MAX, nextRevealLabel, putJustConnected, refreshOrClear, waitingInviteNote, watchGain, type FriendError, type FriendState } from '@/lib/friends';
 import { friendsApi, type FriendResult } from '@/lib/friendsApi';
 import { alertFailure, haptic } from '@/lib/haptics';
 import { useForegroundFocus } from '@/lib/useForegroundFocus';
@@ -14,7 +14,8 @@ import { useFriendWatch } from '@/lib/useFriendWatch';
 import { useTheme } from '@/theme/useTheme';
 
 /**
- * 친구 (/friends): 이름 정하기 → 초대 보내기·코드 입력 → 받은 수락 확정 → 친구 목록.
+ * 친구 (/friends): 새로 연결된 친구 확인 → 친구 목록 → 초대 보내기·코드 입력.
+ * 확인 숫자는 빌드 8과 섞인 초대가 있을 때만 보인다.
  * 연결을 기다리는 동안 화면을 보고 있으면 수락과 확정을 스스로 확인한다 (useFriendWatch).
  * 상대가 끊거나 막은 사실은 알리지 않는다. 목록에서 보이지 않을 뿐이다.
  */
@@ -34,6 +35,7 @@ function Friends() {
   const [renaming, setRenaming] = useState(false);
   const [checks, setChecks] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
+  const [composing, setComposing] = useState(false);
   /** 기다리던 초대가 확정돼 방금 연결된 친구 */
   const [connected, setConnected] = useState<{ id: string; nickname: string } | null>(null);
   /** 방금 만든 초대 코드 (id별). 서버는 코드를 돌려주지 않으므로 이 화면에 있는 동안만 다시 보낼 수 있다 */
@@ -43,11 +45,24 @@ function Friends() {
   const last = useRef<FriendState | null>(null);
   // busy 가 다시 그려지기 전의 두 번 누름까지 막는다
   const running = useRef(false);
+  const visible = useRef(true);
+  /** 연결돼 다른 화면으로 가는 중인 수락. 돌아올 때까지 다시 누르지 못하게 한다 */
+  const moving = useRef<string | null>(null);
+  /** 숫자를 보냈지만 응답을 받지 못한 수락과 그때의 상태 */
+  const unsure = useRef<{ id: string; before: FriendState } | null>(null);
 
   const apply = useCallback((next: FriendState) => {
-    const friend = last.current ? newlyConnected(last.current, next) : null;
+    const sent = unsure.current;
+    const confirmed = sent ? confirmedFriend(sent.before, next, sent.id) : null;
+    if (sent && !next.requests.some((r) => r.id === sent.id)) unsure.current = null;
+    const friend = confirmed ?? (last.current ? newlyConnected(last.current, next) : null);
+    const fresh = freshFriends(last.current, next);
     last.current = next;
     setState(next);
+    if (fresh.length > 0) {
+      haptic('success');
+      AccessibilityInfo.announceForAccessibility(`${fresh[0].nickname}님과 연결됐어요`);
+    }
     if (friend) {
       setConnected(friend);
       haptic('success');
@@ -78,8 +93,20 @@ function Friends() {
 
   const leaveScreen = useCallback(() => {
     turn.current += 1;
+    visible.current = false;
   }, []);
-  useForegroundFocus(load, leaveScreen);
+  const enterScreen = useCallback(() => {
+    visible.current = true;
+    const id = moving.current;
+    if (id !== null) {
+      moving.current = null;
+      running.current = false;
+      setBusy(false);
+      setState((s) => s && { ...s, requests: s.requests.filter((r) => r.id !== id) });
+    }
+    void load();
+  }, [load]);
+  useForegroundFocus(enterScreen, leaveScreen);
 
   useFriendWatch(state !== null && (state.waiting.length > 0 || state.invites.length > 0), turn, (next) => {
     // 다른 동작의 결과를 덮어쓰지 않는다. 늘어난 것이 없으면 그리지 않는다 (거절한 순간이 드러나지 않게)
@@ -88,7 +115,8 @@ function Friends() {
     apply(next);
   });
 
-  const run = async <T,>(action: () => Promise<FriendResult<T>>, onOk?: (value: T) => void) => {
+  /** onFail 이 true 를 돌려주면 실패를 알리지 않는다 */
+  const run = async <T,>(action: () => Promise<FriendResult<T>>, onOk?: (value: T) => void, onFail?: (error: FriendError) => Promise<boolean>) => {
     if (running.current) return;
     running.current = true;
     setBusy(true);
@@ -96,14 +124,16 @@ function Friends() {
       const r = await action();
       if (r.ok) {
         onOk?.(r.value);
-      } else {
+      } else if (!(await onFail?.(r.error))) {
         const d = describeFriendError(r.error);
         alertFailure(d.title, d.message);
       }
-      await load();
+      if (moving.current === null) await load();
     } finally {
-      running.current = false;
-      setBusy(false);
+      if (moving.current === null) {
+        running.current = false;
+        setBusy(false);
+      }
     }
   };
 
@@ -120,41 +150,73 @@ function Friends() {
     );
   };
 
-  const sendInvite = (code: string) => void Share.share({ message: inviteMessage(code) }).catch(() => undefined);
-
-  const invite = () => {
-    Alert.alert('친구를 초대할까요?', '연결하면 두 사람의 저장한 곳을 비교하고 둘 다 찜한 곳만 서로 보여 줘요. 한쪽만 저장한 곳은 보이지 않아요. ' + OVERLAP_CONSENT, [
-      { text: '취소', style: 'cancel' },
-      {
-        text: '초대 만들기',
-        onPress: () =>
-          void run(friendsApi.createInvite, (v) => {
-            setCodes((c) => ({ ...c, [v.id]: v.code }));
-            sendInvite(v.code);
-          }),
-      },
-    ]);
+  const goConnected = (inviteId: string, pairId: string) => {
+    haptic('success');
+    // 처리하는 동안 화면을 떠났으면 이동하지 않는다
+    if (!visible.current) return;
+    unsure.current = null;
+    moving.current = inviteId;
+    putJustConnected(pairId);
+    router.push(`/friends/${pairId}`);
   };
 
-  const confirm = (id: string) =>
+  const confirm = (id: string) => {
+    const before = last.current;
     void run(
       () => friendsApi.confirmInvite(id, (checks[id] ?? '').trim()),
       (r) => {
         if (r.kind === 'connected') {
-          haptic('success');
-          putJustConnected(r.pairId);
-          router.push(`/friends/${r.pairId}`);
+          goConnected(id, r.pairId);
         } else {
           alertFailure('숫자가 달라요', r.attemptsLeft > 0 ? `친구 화면의 숫자를 다시 확인해 주세요. ${r.attemptsLeft}번 더 입력할 수 있어요.` : '안전을 위해 이 초대를 끝냈어요. 새 초대를 보내 주세요.');
         }
       },
+      // 응답만 잃고 연결됐을 수 있다
+      async (error) => {
+        if (!before || (error !== 'network' && error !== 'not_found')) return false;
+        if (unsure.current?.id !== id) unsure.current = { id, before };
+        const sent = unsure.current;
+        const s = await friendsApi.state();
+        const friend = s.ok ? confirmedFriend(sent.before, s.value, id) : null;
+        if (friend) goConnected(id, friend.id);
+        return friend !== null;
+      },
     );
+  };
+
+  const cancelInvite = (id: string) =>
+    Alert.alert('초대를 취소할까요?', '보낸 초대 링크와 코드를 더는 쓸 수 없어요. 되돌릴 수 없어요.', [
+      { text: '닫기', style: 'cancel' },
+      {
+        text: '초대 취소',
+        style: 'destructive',
+        onPress: () => {
+          // 확인하는 사이에 수락됐으면 거절이 되므로 취소하지 않는다
+          if (last.current?.requests.some((r) => r.id === id)) return;
+          void run(() => friendsApi.cancelInvite(id));
+        },
+      },
+    ]);
 
   const block = (target: { pairId: string } | { inviteId: string }, nickname: string) =>
     Alert.alert(`${nickname}님을 차단할까요?`, '서로 초대를 쓸 수 없어요. 상대에게 알리지 않아요.', [
       { text: '취소', style: 'cancel' },
       { text: '차단', style: 'destructive', onPress: () => void run(() => friendsApi.block(target)) },
     ]);
+
+  const end = (pairId: string, nickname: string) =>
+    Alert.alert(`${nickname}님과 연결을 끊을까요?`, '겹친 곳이 양쪽에서 바로 사라져요. 상대에게 알리지 않아요.', [
+      { text: '취소', style: 'cancel' },
+      { text: '연결 끊기', style: 'destructive', onPress: () => void run(() => friendsApi.disconnect(pairId), () => haptic('destructive')) },
+    ]);
+
+  const openNew = (pairId: string) => {
+    // 확인 표시는 화면을 옮기는 동안 남긴다. 실패하면 다음에 다시 보인다
+    void friendsApi.ackFriends([pairId]);
+    setState((s) => s && { ...s, friends: s.friends.map((f) => (f.id === pairId ? { ...f, isNew: false } : f)) });
+    putJustConnected(pairId);
+    router.push(`/friends/${pairId}`);
+  };
 
   // 지금 보이지 않는 친구가 나중에 다시 보일 수 있다(계정 정지 해제). 이유를 구분하지 않고 완전히 끊을 수 있게 한다
   const endPast = (pairId: string, nickname: string) =>
@@ -168,10 +230,10 @@ function Friends() {
 
   const profile = state.profile;
   const nextLabel = nextRevealLabel(state.nextBatchAt);
-  const resume = mondayLabel(profile?.hiddenUntil ?? null);
+  const hidden = hiddenState(profile);
   const nameForm = (
     <>
-      <Muted>한글, 영문, 숫자로 12자까지 쓸 수 있어요. 카카오 이름은 보이지 않아요.</Muted>
+      <Muted>한글, 영문, 숫자로 12자까지 쓸 수 있어요. 친구에게 이 이름만 보여요.</Muted>
       <FieldGroup>
         <Field value={name} onChangeText={setName} placeholder="예: 성수 탐험가" maxLength={NICKNAME_MAX} accessibilityLabel="친구에게 보일 이름" />
         <Button label="이름 저장" disabled={busy || !checkNickname(name)} onPress={() => saveName(profile?.paused ?? false)} />
@@ -183,7 +245,20 @@ function Friends() {
     <>
       <Muted>서로 동의한 친구와 둘 다 찜한 곳만 보여요. 각자의 나머지 목록은 보이지 않아요.</Muted>
 
-      {profile === null ? <FriendSection title="친구에게 보일 이름">{nameForm}</FriendSection> : null}
+      {state.friends
+        .filter((f) => f.isNew)
+        .map((f) => (
+          <FriendSection key={f.id} title="새로 연결됐어요">
+            <Name>{`${f.nickname}님과 연결됐어요`}</Name>
+            <Muted>내가 보낸 초대를 수락했어요. 모르는 사람이면 바로 끊을 수 있어요.</Muted>
+            <Button label="둘 다 찜한 곳 보기" disabled={busy} accessibilityLabel={`${f.nickname}님과 둘 다 찜한 곳 보기`} onPress={() => openNew(f.id)} />
+            <LinkRow>
+              <TextLink disabled={busy} label="확인했어요" accessibilityLabel={`${f.nickname}님 연결 확인했어요`} onPress={() => void run(() => friendsApi.ackFriends([f.id]))} />
+              <TextLink disabled={busy} label="연결 끊기" danger accessibilityLabel={`${f.nickname} 연결 끊기`} onPress={() => end(f.id, f.nickname)} />
+              <TextLink disabled={busy} label="차단" danger accessibilityLabel={`${f.nickname} 차단`} onPress={() => block({ pairId: f.id }, f.nickname)} />
+            </LinkRow>
+          </FriendSection>
+        ))}
 
       {connected ? (
         <FriendSection title="연결됐어요">
@@ -238,7 +313,7 @@ function Friends() {
         <FriendSection title="둘 다 찜한 곳">
           {state.friends.map((f, i) => (
             <FriendList key={f.id} first={i === 0}>
-              <FriendRow label={f.nickname} value={friendRowLabel(f.overlapCount, profile?.paused ?? false)} onPress={() => router.push(`/friends/${f.id}`)} />
+              <FriendRow label={f.nickname} value={friendRowLabel(f.overlapCount, profile)} onPress={() => router.push(`/friends/${f.id}`)} />
             </FriendList>
           ))}
         </FriendSection>
@@ -246,32 +321,39 @@ function Friends() {
 
       <EveningAlertSetting hasFriends={state.friends.length > 0} />
 
-      {profile ? (
-        <FriendSection title="친구 연결">
-          <Button label="친구 초대하기" disabled={busy} onPress={invite} />
-          {state.invites.map((i, n) => {
-            const code = codes[i.id];
-            const until = mondayLabel(i.expiresAt);
-            const no = state.invites.length > 1 ? ` ${n + 1}` : '';
-            return (
-              <FriendList key={i.id} first={false}>
-                <Name>{`친구의 수락을 기다려요${no}`}</Name>
-                <Muted>{`친구가 초대를 수락하면 이 화면과 홈에 나타나요. 그때 친구 화면의 숫자 네 자리를 물어보고 입력하면 연결돼요.${until ? ` ${until}까지 쓸 수 있어요.` : ''}`}</Muted>
-                <LinkRow>
-                  {code ? <TextLink disabled={busy} label="초대 다시 보내기" accessibilityLabel={`초대${no} 다시 보내기`} onPress={() => sendInvite(code)} /> : null}
-                  <TextLink disabled={busy} label="초대 취소" accessibilityLabel={`초대${no} 취소`} onPress={() => void run(() => friendsApi.cancelInvite(i.id))} />
-                </LinkRow>
-              </FriendList>
-            );
-          })}
-          <Divider />
-          <FriendRow label="초대 코드 입력" value="친구에게 받은 초대를 붙여 넣어요" onPress={() => router.push('/friends/join')} />
-        </FriendSection>
-      ) : (
-        <FriendSection title="초대를 받았나요?">
-          <FriendRow label="초대 코드 입력" value="친구에게 받은 초대를 붙여 넣어요" onPress={() => router.push('/friends/join')} />
-        </FriendSection>
-      )}
+      <FriendSection title="친구 연결">
+        {composing ? (
+          <>
+            <InviteComposer
+              profile={profile}
+              onCreated={(v) => setCodes((c) => ({ ...c, [v.id]: v.code }))}
+              onSent={() => {
+                setComposing(false);
+                void load();
+              }}
+            />
+            <TextLink label="닫기" accessibilityLabel="초대 보내기 닫기" onPress={() => setComposing(false)} />
+          </>
+        ) : (
+          <Button label="친구 초대하기" disabled={busy} onPress={() => setComposing(true)} />
+        )}
+        {state.invites.map((i, n) => {
+          const code = codes[i.id];
+          const no = state.invites.length > 1 ? ` ${n + 1}` : '';
+          return (
+            <FriendList key={i.id} first={false}>
+              <Name>{`친구의 수락을 기다려요${no}`}</Name>
+              <Muted>{waitingInviteNote(i)}</Muted>
+              <LinkRow>
+                {code ? <TextLink disabled={busy} label="초대 다시 보내기" accessibilityLabel={`초대${no} 다시 보내기`} onPress={() => void sendInvite(code)} /> : null}
+                <TextLink disabled={busy} label="초대 취소" accessibilityLabel={`초대${no} 취소`} onPress={() => cancelInvite(i.id)} />
+              </LinkRow>
+            </FriendList>
+          );
+        })}
+        <Divider />
+        <FriendRow label="초대를 받았나요?" value="초대 글이나 코드를 붙여 넣어요" onPress={() => router.push('/friends/join')} />
+      </FriendSection>
 
       <FriendSection title="보이는 범위">
         <FriendRow label="비교할 내 장소" value="보이고 싶지 않은 곳을 뺄 수 있어요" onPress={() => router.push('/friends/places')} />
@@ -297,7 +379,7 @@ function Friends() {
             <Divider />
             <Name>둘 다 찜한 곳 잠시 숨기기</Name>
             <Muted>켜면 모든 친구와 서로 찜한 곳이 보이지 않아요. 친구 목록에는 그대로 있고 알리지 않아요. 꺼도 다음 월요일부터 다시 보여요.</Muted>
-            {resume ? <Muted>{`${resume}부터 다시 보여요.`}</Muted> : null}
+            {hidden?.until ? <Muted>{`${hidden.until}부터 다시 보여요.`}</Muted> : null}
             <Switch
               value={profile.paused}
               disabled={busy}

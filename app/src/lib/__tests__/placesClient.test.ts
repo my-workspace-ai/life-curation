@@ -185,8 +185,11 @@ test('계약 형식이 아닌 404 → NOT_DEPLOYED, 401 → UNAUTHORIZED, 그 �
   ]);
   assert.equal(((await c.search('A', 't')) as PlacesFailure).error.code, 'NOT_DEPLOYED');
   assert.equal(((await c.search('A', 't')) as PlacesFailure).error.code, 'UNAUTHORIZED');
-  assert.equal(((await c.search('A', 't')) as PlacesFailure).error.code, 'INVALID_RESPONSE');
-  assert.equal(((await c.search('A', 't')) as PlacesFailure).error.code, 'INVALID_RESPONSE');
+  for (let i = 0; i < 2; i++) {
+    const f = (await c.search('A', 't')) as PlacesFailure;
+    assert.equal(f.error.code, 'INVALID_RESPONSE');
+    assert.doesNotMatch(describePlacesFailure(f).message, /HTTP|\d/);
+  }
 });
 
 test('NETWORK_ERROR: search·update 는 짧게 다시 시도', async () => {

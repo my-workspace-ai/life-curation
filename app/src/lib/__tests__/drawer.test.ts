@@ -270,9 +270,9 @@ test('알림: 다음 7일 안에 내려갈 곳을 한 통으로, 장소마다 �
   const all = plan.flatMap((n) => n.placeIds);
   assert.equal(new Set(all).size, all.length);
   assert.equal(plan[0].body, 'a 외 1곳이 이번 주 서랍으로 내려가요. 가고 싶은 곳은 남겨 두세요.');
-  assert.equal(plan[0].url, 'lifecuration://my');
+  assert.equal(plan[0].url, 'lifecuration://my?timing=soonForgotten');
   assert.equal(plan[1].body, 'c, 내일 서랍으로 내려가요. 이번 주말에 가 볼까요?');
-  assert.equal(plan[1].url, 'lifecuration://post/p1');
+  assert.equal(plan[1].url, 'lifecuration://post/p1?place=c');
 });
 
 test('알림: 되살리기로 7일 안에 보여 준 곳은 뺀다', () => {

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { router, useFocusEffect } from 'expo-router';
 import { ActivityIndicator, Alert, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 
@@ -6,10 +7,12 @@ import { Button } from '@/components/Button';
 import { ChoiceChips } from '@/components/ChoiceChips';
 import { CourseMapPreview } from '@/components/CourseMap';
 import { CourseStopRow } from '@/components/CourseStopRow';
+import { LoginPrompt } from '@/components/LoginPrompt';
 import { Message } from '@/components/Message';
 import { PressableScale } from '@/components/PressableScale';
 import { useSession } from '@/lib/auth';
 import { classifyCourseError, describeCourseError, ratingStars, TRANSPORT_LABEL } from '@/lib/course';
+import { COPIED_COURSES_KEY, copiedCourses, withCopied } from '@/lib/copiedCourses';
 import { alertFailure, alertInfo, haptic } from '@/lib/haptics';
 import { courseMapVisible, previewNotice } from '@/lib/courseMap';
 import { formatDistance } from '@/lib/nearby';
@@ -48,6 +51,13 @@ export default function ExploreCoursesScreen() {
   const [page, setPage] = useState<PublicCoursePage | null>(null);
   const [loadingPage, setLoadingPage] = useState(false);
   const [error, setError] = useState<{ title: string; message: string } | null>(null);
+  const userId = session?.user.id ?? null;
+  // 이미 가져온 코스 (공개 코스 id → 내 코스 id)
+  const [copied, setCopied] = useState<ReadonlyMap<string, string>>(new Map());
+  const [copying, setCopying] = useState<string | null>(null);
+  const copyingRef = useRef(false);
+  const visible = useRef(true);
+  const pageTurn = useRef(0);
   const [open, setOpen] = useState<string | null>(null);
 
   const loadRegions = useCallback(async () => {
@@ -66,14 +76,24 @@ export default function ExploreCoursesScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      if (session) void loadRegions();
-    }, [loadRegions, session]),
+      visible.current = true;
+      if (userId) {
+        void loadRegions();
+        void readCopied(userId).then(setCopied);
+      }
+      return () => {
+        visible.current = false;
+      };
+    }, [loadRegions, userId]),
   );
 
   const loadPage = useCallback(async (target: string) => {
     if (!supabase) return;
+    const mine = ++pageTurn.current;
     setLoadingPage(true);
+    setError(null);
     const { data, error: e } = await supabase.rpc(PUBLIC_COURSES_RPC, { p_region: target });
+    if (mine !== pageTurn.current) return;
     setLoadingPage(false);
     if (e) {
       console.log(`[explore] page error=${e.message}`);
@@ -85,12 +105,24 @@ export default function ExploreCoursesScreen() {
   }, []);
 
   useEffect(() => {
+    // 다른 동네의 코스를 남겨 두지 않는다
+    setPage(null);
     if (region) void loadPage(region);
   }, [region, loadPage]);
 
   const copy = async (course: PublicCourse) => {
-    if (!supabase) return;
-    const { data, error: e } = await supabase.rpc(COPY_PUBLIC_COURSE_RPC, { p_course_id: course.id });
+    if (!supabase || !userId || copyingRef.current) return;
+    const mine = copied.get(course.id);
+    if (mine) {
+      router.push(`/course/${mine}`);
+      return;
+    }
+    copyingRef.current = true;
+    setCopying(course.id);
+    const { data, error: e } = await Promise.resolve(supabase.rpc(COPY_PUBLIC_COURSE_RPC, { p_course_id: course.id })).finally(() => {
+      copyingRef.current = false;
+      setCopying(null);
+    });
     if (e) {
       if (isPlanRequired(e)) {
         haptic('warning');
@@ -103,7 +135,9 @@ export default function ExploreCoursesScreen() {
     }
     if (typeof data === 'string') {
       haptic('success');
-      router.push(`/course/${data}`);
+      setCopied((m) => new Map(m).set(course.id, data));
+      await rememberCopied(userId, course.id, data);
+      if (visible.current) router.push(`/course/${data}`);
     }
   };
 
@@ -169,7 +203,7 @@ export default function ExploreCoursesScreen() {
         {session === undefined ? (
           <ActivityIndicator color={colors.accent} accessibilityLabel="로그인 상태 확인 중" />
         ) : (
-          <Message title="로그인이 필요해요" body="내 장소 탭에서 카카오로 로그인한 뒤 다른 사람 코스를 볼 수 있어요." />
+          <LoginPrompt path="/course/explore" body="카카오로 로그인하면 다른 사람 코스를 볼 수 있어요." />
         )}
       </View>
     );
@@ -182,7 +216,7 @@ export default function ExploreCoursesScreen() {
       <Text style={styles.muted}>다른 사람이 공개한 코스예요. 작성자는 익명 닉네임으로만 보여요.</Text>
       {error ? (
         <Message tone="error" title={error.title} body={error.message}>
-          <Button label="다시 시도" variant="secondary" onPress={() => void loadRegions()} />
+          <Button label="다시 시도" variant="secondary" onPress={() => void (regions !== null && region ? loadPage(region) : loadRegions())} />
         </Message>
       ) : null}
       {regions === null && !error ? <ActivityIndicator color={colors.accent} accessibilityLabel="동네 불러오는 중" /> : null}
@@ -243,7 +277,8 @@ export default function ExploreCoursesScreen() {
                   <View style={styles.actions}>
                     <View style={styles.flex1}>
                       <Button
-                        label={page.plan === 'premium' ? '내 코스로 가져오기' : '가져오기 (프리미엄)'}
+                        label={copied.has(c.id) ? '가져온 코스 보기' : copying === c.id ? '가져오는 중…' : page.plan === 'premium' ? '내 코스로 가져오기' : '가져오기 (프리미엄)'}
+                        disabled={copying !== null}
                         variant={page.plan === 'premium' ? 'primary' : 'secondary'}
                         onPress={() => void copy(c)}
                       />
@@ -280,6 +315,25 @@ export default function ExploreCoursesScreen() {
       ) : null}
     </ScrollView>
   );
+}
+
+async function readCopied(userId: string): Promise<ReadonlyMap<string, string>> {
+  const raw = await AsyncStorage.getItem(COPIED_COURSES_KEY).catch(() => null);
+  const list = copiedCourses(raw, userId);
+  if (!supabase || list.size === 0) return list;
+  // 가져온 뒤 지운 코스는 다시 가져올 수 있게 한다
+  const { data, error } = await supabase.from('courses').select('id').in('id', [...list.values()]);
+  if (error) return list;
+  const alive = new Set((data as Array<{ id: string }>).map((r) => r.id));
+  return new Map([...list].filter(([, mine]) => alive.has(mine)));
+}
+
+async function rememberCopied(userId: string, source: string, mine: string): Promise<void> {
+  try {
+    await AsyncStorage.setItem(COPIED_COURSES_KEY, withCopied(await AsyncStorage.getItem(COPIED_COURSES_KEY), userId, source, mine));
+  } catch {
+    console.log('[explore] remember failed');
+  }
 }
 
 const makeStyles = (c: Colors) =>

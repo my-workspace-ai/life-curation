@@ -4,7 +4,9 @@
  */
 import { parseRetryAfter } from './analyzeClient.ts';
 import type { CourseSlot, CourseStop } from './course.ts';
+import type { PollCourse } from './courseSaver.ts';
 import { courseDateOptions, formatCourseDate } from './course.ts';
+import { parseInbox, parsePublicPlan, type Inbox, type PublicPlan } from './receivedPlans.ts';
 
 export type PollKind = 'meal' | 'cafe' | 'sight' | 'bar';
 export const POLL_KINDS: readonly PollKind[] = ['meal', 'cafe', 'sight', 'bar'];
@@ -80,6 +82,16 @@ export interface OwnerPoll {
   removed: number;
   voters: number;
   options: PollOption[];
+  /** 지금 투표 링크에 보이는 코스. undefined = 코스를 붙일 수 없는 서버 */
+  courseId?: string | null;
+  /** 정한 투표의 제목 ("성수 약속") */
+  decidedTitle?: string | null;
+  /** 지금 약속 날짜. undefined = 날짜를 저장할 수 없는 서버 */
+  planDate?: string | null;
+  /** 고를 수 있는 마지막 날 */
+  planDateMax?: string | null;
+  /** 지금 보낸 상태인 친구 연결. undefined = 친구에게 보낼 수 없는 서버 */
+  sentPairIds?: string[];
 }
 
 export type ParseReason = null | 'unclear' | 'limit' | 'failed' | 'off';
@@ -94,19 +106,22 @@ export type KakaoState = 'ok' | 'partial' | 'fail' | 'off';
 
 export type PollsErrorCode =
   | 'BAD_REQUEST' | 'AUTH_REQUIRED' | 'FORBIDDEN' | 'NOT_FOUND' | 'CONFIRM_REQUIRED' | 'LIMIT_EXCEEDED' | 'CLOSED' | 'RATE_LIMITED'
+  | 'OWN_POLL' | 'NOT_DECIDED' | 'NOT_REPLACEABLE'
   | 'CONFIG_MISSING' | 'SEARCH_FAILED' | 'SERVICE_UNAVAILABLE'
   // 앱 쪽에서만 생기는 실패
   | 'NOT_DEPLOYED' | 'TIMEOUT' | 'NETWORK_ERROR' | 'INVALID_RESPONSE';
 
 export interface PollsFailure {
   ok: false;
-  error: { code: PollsErrorCode; message: string };
+  /** pollId = 담으려던 약속이 내 투표일 때 (OWN_POLL) */
+  error: { code: PollsErrorCode; message: string; pollId?: string };
   retryAfterSeconds?: number;
 }
 type Ok<T> = { ok: true } & T;
 
 const SERVER_CODES: ReadonlySet<string> = new Set([
   'BAD_REQUEST', 'AUTH_REQUIRED', 'FORBIDDEN', 'NOT_FOUND', 'CONFIRM_REQUIRED', 'LIMIT_EXCEEDED', 'CLOSED', 'RATE_LIMITED', 'CONFIG_MISSING', 'SEARCH_FAILED', 'SERVICE_UNAVAILABLE',
+  'OWN_POLL', 'NOT_DECIDED', 'NOT_REPLACEABLE',
 ]);
 
 type Obj = Record<string, unknown>;
@@ -170,6 +185,10 @@ export function toOwnerPoll(raw: unknown): OwnerPoll | null {
       const position = isObject(o) ? num(o.position) : null;
       return base && position !== null ? { ...base, position, votes: num((o as Obj).votes) ?? 0 } : null;
     }).sort((a, b) => a.position - b.position),
+    ...('course_id' in raw ? { courseId: str(raw.course_id) } : {}),
+    ...('decided_title' in raw ? { decidedTitle: str(raw.decided_title) } : {}),
+    ...('plan_date' in raw ? { planDate: str(raw.plan_date), planDateMax: str(raw.plan_date_max) } : {}),
+    ...(Array.isArray(raw.sent_pair_ids) ? { sentPairIds: list(raw.sent_pair_ids, str) } : {}),
   };
 }
 
@@ -207,6 +226,8 @@ export function createPollsClient(config: PollsConfig) {
       if (isObject(json) && json.ok === true) return { ok: true, body: json };
       if (isObject(json) && isObject(json.error) && typeof json.error.code === 'string' && SERVER_CODES.has(json.error.code)) {
         const f = fail(json.error.code as PollsErrorCode, typeof json.error.message === 'string' ? json.error.message : '');
+        const own = str(json.error.pollId);
+        if (own) f.error.pollId = own;
         const retry = parseRetryAfter(res.headers.get('retry-after'));
         return retry === undefined ? f : { ...f, retryAfterSeconds: retry };
       }
@@ -264,8 +285,50 @@ export function createPollsClient(config: PollsConfig) {
     reopen(pollId: string, token: string | null) {
       return onePoll({ action: 'reopen', pollId }, token);
     },
+    /** 투표 링크에 코스를 붙인다. null 이면 뗀다 */
+    course(pollId: string, courseId: string | null, confirmedPlaceIds: readonly string[], token: string | null) {
+      return onePoll({ action: 'course', pollId, courseId, confirmedPlaceIds }, token);
+    },
     reset(pollId: string, token: string | null) {
       return onePoll({ action: 'reset', pollId }, token);
+    },
+    /** 정한 약속의 날짜를 저장한다. null 이면 비운다 */
+    date(pollId: string, date: string | null, token: string | null) {
+      return onePoll({ action: 'date', pollId, date }, token);
+    },
+    /** 연결된 친구의 앱으로 보낸다. 이미 보낸 친구를 다시 보내도 바뀌지 않는다 */
+    async send(pollId: string, pairIds: readonly string[], token: string | null): Promise<Ok<{ sent: string[] }> | PollsFailure> {
+      const r = await call({ action: 'send', pollId, pairIds }, token);
+      return r.ok ? (Array.isArray(r.body.sent) ? { ok: true, sent: list(r.body.sent, str) } : fail('INVALID_RESPONSE')) : r;
+    },
+    async unsend(pollId: string, pairIds: readonly string[], token: string | null): Promise<{ ok: true } | PollsFailure> {
+      const r = await call({ action: 'unsend', pollId, pairIds }, token);
+      return r.ok ? { ok: true } : r;
+    },
+    /** 받은 약속. seen 이면 본 것으로 기록한다 (받은 약속 화면에서만) */
+    async received(seen: boolean, token: string | null): Promise<Ok<{ inbox: Inbox }> | PollsFailure> {
+      const r = await call(seen ? { action: 'received', seen: true } : { action: 'received' }, token);
+      if (!r.ok) return r;
+      const inbox = parseInbox(r.body);
+      return inbox ? { ok: true, inbox } : fail('INVALID_RESPONSE');
+    },
+    /** 링크의 약속을 내 코스로 담는다. 같은 링크를 다시 담으면 먼저 담은 코스를 돌려준다 */
+    async receive(linkToken: string, replace: boolean, token: string | null): Promise<Ok<{ courseId: string; created: boolean }> | PollsFailure> {
+      const r = await call(replace ? { action: 'receive', token: linkToken, replace: true } : { action: 'receive', token: linkToken }, token);
+      if (!r.ok) return r;
+      const courseId = str(r.body.courseId);
+      return courseId ? { ok: true, courseId, created: r.body.created === true } : fail('INVALID_RESPONSE');
+    },
+    async dismiss(shareId: string, token: string | null): Promise<{ ok: true } | PollsFailure> {
+      const r = await call({ action: 'dismiss', shareId }, token);
+      return r.ok ? { ok: true } : r;
+    },
+    /** 링크에 보이는 약속 (로그인 불필요). 투표하지 않으므로 voterId 는 매번 새로 만든다 */
+    async view(linkToken: string): Promise<Ok<{ plan: PublicPlan }> | PollsFailure> {
+      const r = await call({ action: 'view', token: linkToken, voterId: newRequestId() }, null, false);
+      if (!r.ok) return r;
+      const plan = parsePublicPlan(r.body.poll);
+      return plan ? { ok: true, plan } : fail('INVALID_RESPONSE');
     },
     async remove(pollId: string, token: string | null): Promise<{ ok: true } | PollsFailure> {
       const r = await call({ action: 'delete', pollId }, token);
@@ -298,11 +361,14 @@ export async function withPollsAuth<T extends { ok: true }>(run: (token: string 
 // ---- 오류 문구 ----
 const FAILURE: Record<PollsErrorCode, { title: string; message: string }> = {
   BAD_REQUEST: { title: '입력한 내용을 확인해 주세요', message: '조건을 바꿔 다시 시도해 주세요.' },
-  AUTH_REQUIRED: { title: '로그인이 필요해요', message: '내 장소 화면에서 카카오로 다시 로그인해 주세요.' },
+  AUTH_REQUIRED: { title: '로그인이 필요해요', message: '카카오로 다시 로그인하면 이어서 볼 수 있어요.' },
   FORBIDDEN: { title: '쓸 수 없는 기능이에요', message: '앱을 업데이트한 뒤 다시 시도해 주세요.' },
   NOT_FOUND: { title: '찾을 수 없어요', message: '투표 기간이 지났거나 장소가 삭제됐을 수 있어요.' },
   CONFIRM_REQUIRED: { title: '공개해도 되는지 확인해 주세요', message: '직접 추가하거나 고친 장소가 들어 있어 후보를 다시 불러왔어요. 확인한 뒤 보내 주세요.' },
   LIMIT_EXCEEDED: { title: '투표를 더 만들 수 없어요', message: '하루에 10개, 모두 30개까지 만들 수 있어요. 내일 다시 만들거나 지난 투표를 지워 주세요.' },
+  OWN_POLL: { title: '내가 만든 투표예요', message: '투표와 약속에서 볼 수 있어요.' },
+  NOT_DECIDED: { title: '아직 갈 곳을 정하지 않았어요', message: '갈 곳을 정한 뒤에 다시 시도해 주세요.' },
+  NOT_REPLACEABLE: { title: '다시 담을 수 없어요', message: '이미 시작했거나 후기를 쓴 약속이에요.' },
   CLOSED: { title: '마감된 투표예요', message: '새 투표를 만들어 주세요.' },
   RATE_LIMITED: { title: '요청이 너무 많아요', message: '잠시 후 다시 시도해 주세요.' },
   CONFIG_MISSING: { title: '추천과 투표를 준비하고 있어요', message: '서버 설정이 끝나면 쓸 수 있어요.' },
@@ -329,7 +395,7 @@ export function parseNotice(understood: boolean, reason: ParseReason, c: Conditi
   else if (c.region === null) out.push('어느 동네인지 알려 주세요.');
   if (extra.dateMissed) out.push('날짜를 읽지 못했거나 이미 지난 날짜예요. 아래에서 골라 주세요. 90일 뒤보다 먼 내년 날짜는 연도까지 적어 주세요.');
   if (extra.dateRange && c.date !== null) out.push(`여러 날을 적어 첫날(${formatCourseDate(c.date) ?? c.date})로 찾았어요. 다른 날이면 아래에서 골라 주세요.`);
-  if (extra.ignored.length > 0) out.push(`'${extra.ignored.join(', ')}'은(는) 추천에 반영하지 않았어요.`);
+  if (extra.ignored.length > 0) out.push(`추천에 반영하지 않은 말: ${extra.ignored.join(', ')}`);
   return out.length > 0 ? out.join(' ') : null;
 }
 
@@ -401,19 +467,25 @@ export function takeHandoffPrompt(now: number = Date.now()): string | null {
 
 // ---- 둘 다 찜한 곳 → 추천 화면 ----
 /** 주소 파라미터로 장소를 채우지 못하도록 앱 안에서만 id를 넘긴다. 내용은 추천 화면이 본인 장소에서 다시 읽는다 */
-let handoffPlaces: { ids: string[]; at: number } | null = null;
+let handoffPlaces: { ids: string[]; kind: HandoffKind; at: number } | null = null;
+/** overlap = 둘 다 찜한 곳, picked = 게시물이나 서랍에서 고른 내 장소 */
+export type HandoffKind = 'overlap' | 'picked';
 
-export function putHandoffPlaces(ids: readonly string[], now: number = Date.now()): void {
+export function putHandoffPlaces(ids: readonly string[], now: number = Date.now(), kind: HandoffKind = 'overlap'): void {
   handoff = null;
-  handoffPlaces = { ids: ids.slice(0, OPTIONS_MAX), at: now };
+  handoffPlaces = { ids: ids.slice(0, OPTIONS_MAX), kind, at: now };
 }
 
 /** 방금 넘긴 장소 id. 한 번 읽으면 비운다 */
-export function takeHandoffPlaces(now: number = Date.now()): string[] {
+export function takeHandoff(now: number = Date.now()): { ids: string[]; kind: HandoffKind } {
   const h = handoffPlaces;
   handoffPlaces = null;
-  return h && now - h.at < HANDOFF_TTL_MS ? h.ids : [];
+  return h && now - h.at < HANDOFF_TTL_MS ? { ids: h.ids, kind: h.kind } : { ids: [], kind: 'overlap' };
 }
+export const takeHandoffPlaces = (now?: number): string[] => takeHandoff(now).ids;
+
+/** 추천 화면에서 넘겨받은 장소를 부르는 이름 */
+export const handoffLabel = (kind: HandoffKind): string => (kind === 'overlap' ? '둘 다 찜한 곳' : '고른 곳');
 
 export const PINNED_COLUMNS = 'id,place_name,address,category,lat,lng,naver_map_url,kakao_map_url,origin';
 
@@ -515,13 +587,13 @@ export function regionChoices(addresses: readonly (string | null | undefined)[],
 }
 
 /** 날짜 칩: 코스와 같은 선택지 + 문장에서 찾은 날짜 */
-export function dateChoices(selected: string | null, now: Date = new Date()): Array<{ value: string; label: string }> {
+export function dateChoices(selected: string | null, now: Date = new Date(), max: string | null = null): Array<{ value: string; label: string }> {
   // 서버와 같은 한국 날짜로 계산한다
   const kst = new Date(now.getTime() + 9 * 3600_000);
   const today = new Date(kst.getUTCFullYear(), kst.getUTCMonth(), kst.getUTCDate());
   const base = courseDateOptions(today).map((o) => ({ value: o.value ?? '', label: o.label }));
   if (selected && !base.some((o) => o.value === selected)) base.push({ value: selected, label: formatCourseDate(selected, now) ?? selected });
-  return base;
+  return max === null ? base : base.filter((o) => o.value <= max || o.value === selected);
 }
 
 // ---- 후보 다루기 ----
@@ -556,6 +628,15 @@ export function mergeConditions(prev: Conditions, next: Conditions): Conditions 
 export const manualNames = (cs: readonly Candidate[]): string[] => cs.filter((c) => c.manual).map((c) => c.place_name);
 
 // ---- 결과 ----
+/** 약속 날짜. 날짜를 저장할 수 없는 서버면 투표 날짜 */
+export const planDateOf = (p: Pick<OwnerPoll, 'date' | 'planDate'>): string | null => (p.planDate !== undefined ? p.planDate : p.date);
+/** 정한 뒤에는 처음 날짜가 든 투표 제목 대신 약속 제목을 보여 준다 */
+export const pollTitle = (p: Pick<OwnerPoll, 'title' | 'decidedTitle'>): string => p.decidedTitle ?? p.title;
+
+/** 링크가 열려 있는 기간 */
+export const linkPeriod = (p?: Pick<OwnerPoll, 'planDate'>): string =>
+  p && p.planDate === undefined ? '링크는 만든 지 14일이 지나면 열리지 않아요.' : '장소와 날짜를 정한 약속은 날짜 3일 뒤까지, 나머지는 만든 지 14일까지 링크가 열려요.';
+
 /** 가장 많이 고른 후보들 (0표면 빈 배열) */
 export function leaders(options: readonly PollOption[]): PollOption[] {
   const top = Math.max(0, ...options.map((o) => o.votes));
@@ -565,7 +646,7 @@ export function leaders(options: readonly PollOption[]): PollOption[] {
 export function pollStatus(p: Pick<OwnerPoll, 'closed' | 'decided' | 'hidden' | 'voters' | 'options'>): string {
   if (p.hidden) return '신고를 받아 링크를 닫았어요';
   const decided = p.options.find((o) => o.position === p.decided);
-  if (decided) return `${decided.place_name}(으)로 정했어요`;
+  if (decided) return `여기로 정했어요: ${decided.place_name}`;
   const people = p.voters === 0 ? '아직 투표한 사람이 없어요' : `${p.voters}명이 투표했어요`;
   return p.closed ? `마감했어요 · ${people}` : people;
 }
@@ -585,7 +666,9 @@ export function pollNextStep(p: Pick<OwnerPoll, 'closed' | 'decided' | 'hidden' 
 }
 
 /** 홈의 투표 줄. 장소 이름은 넣지 않는다 */
-export function homePollLine(p: Pick<OwnerPoll, 'closed' | 'decided' | 'voters'>): string {
+export function homePollLine(p: Pick<OwnerPoll, 'closed' | 'decided' | 'voters' | 'planDate'>, now: Date = new Date()): string {
+  const when = p.decided !== null && p.planDate ? formatCourseDate(p.planDate, now) : null;
+  if (when) return `${when} 약속이에요. 이어서 확인해 보세요.`;
   if (p.decided !== null) return '갈 곳을 정했어요. 약속을 이어 가세요.';
   if (p.closed) return '투표가 끝났어요. 갈 곳을 정해 주세요.';
   return p.voters === 0 ? '아직 투표한 친구가 없어요.' : `${p.voters}명이 투표했어요.`;
@@ -597,6 +680,12 @@ export function decisionMessage(p: Pick<OwnerPoll, 'shareUrl' | 'hidden'>, o: Pi
   return ['시들기 전에, 같이 가요 🌷', '', '우리 여기로 가요.', o.place_name, ...(when ? [when] : []), '', p.hidden || p.shareUrl === null ? o.kakao_map_url : p.shareUrl].join('\n');
 }
 
+/** 약속 날짜의 첫 값: 이번 토요일(한국). 보낼 때 날짜가 빠지지 않게 채워 두고 칩으로 바꾼다 */
+export function defaultPlanDate(now: Date = new Date()): string {
+  const kst = new Date(now.getTime() + 9 * 3600_000);
+  return new Date(kst.getTime() + ((6 - kst.getUTCDay() + 7) % 7) * 86_400_000).toISOString().slice(0, 10);
+}
+
 /** 약속 날짜로 쓸 값. 지난 날짜는 다시 고르게 한다 (한국 날짜) */
 export function upcomingDate(date: string | null, now: Date = new Date()): string | null {
   const today = new Date(now.getTime() + 9 * 3600_000).toISOString().slice(0, 10);
@@ -606,19 +695,51 @@ export function upcomingDate(date: string | null, now: Date = new Date()): strin
 const RECENT_MS = 7 * 86_400_000;
 
 /** 아직 이어서 할 일이 있는 투표인지: 투표 중, 정하기 전, 약속 전(날짜가 없으면 만든 지 7일까지) */
-export function pollInProgress(p: Pick<OwnerPoll, 'closed' | 'decided' | 'hidden' | 'date' | 'createdAt' | 'options'>, now: Date = new Date()): boolean {
+export function pollInProgress(p: Pick<OwnerPoll, 'closed' | 'decided' | 'hidden' | 'date' | 'planDate' | 'createdAt' | 'options'>, now: Date = new Date()): boolean {
   if (p.hidden) return false;
   if (!p.closed) return true;
-  if (p.date !== null) return upcomingDate(p.date, now) !== null;
+  const date = planDateOf(p);
+  if (date !== null) return upcomingDate(date, now) !== null;
   const t = p.createdAt === null ? NaN : Date.parse(p.createdAt);
   return Number.isFinite(t) && now.getTime() - t < RECENT_MS;
 }
 
-/** 이 장소가 후보에 든 진행 중인 투표 (최근 것). 다른 곳으로 정해졌으면 아니다 */
-export function pollOfPlace(polls: readonly OwnerPoll[], placeId: string, now: Date = new Date()): OwnerPoll | null {
+/** 정한 곳의 방문 시각을 읽을 places 열 */
+export const VISIT_COLUMNS = 'id,visited_at';
+
+/** 진행 중인 투표에서 정한 저장 장소의 id */
+export function decidedPlaceIds(polls: readonly OwnerPoll[], now: Date = new Date()): string[] {
+  const ids = polls.filter((p) => pollInProgress(p, now)).map((p) => p.options.find((o) => o.position === p.decided)?.place_id ?? null);
+  return [...new Set(ids.filter((v): v is string => v !== null))];
+}
+
+/** 장소 id별 방문 시각 */
+export function visitsOf(rows: unknown): Map<string, string> {
+  return new Map(
+    (Array.isArray(rows) ? rows : []).flatMap((r): Array<[string, string]> => {
+      const id = isObject(r) ? str(r.id) : null;
+      const at = isObject(r) ? str(r.visited_at) : null;
+      return id && at ? [[id, at]] : [];
+    }),
+  );
+}
+
+/** 정한 곳에 다녀왔는지. 투표를 만들기 전에 다녀온 곳은 다시 가기로 한 것이라 아니다 */
+export function pollDone(p: Pick<OwnerPoll, 'decided' | 'options' | 'createdAt'>, visits: ReadonlyMap<string, string>): boolean {
+  const id = p.options.find((o) => o.position === p.decided)?.place_id ?? null;
+  return id !== null && Date.parse(visits.get(id) ?? '') >= Date.parse(p.createdAt ?? '');
+}
+
+/** 홈에 보여 줄 투표: 이어서 할 일이 있는 가장 최근 것 */
+export function homePoll(polls: readonly OwnerPoll[], visits: ReadonlyMap<string, string>, now: Date = new Date()): OwnerPoll | null {
+  return polls.find((p) => pollInProgress(p, now) && !pollDone(p, visits)) ?? null;
+}
+
+/** 이 장소가 후보에 든 진행 중인 투표 (최근 것). 다른 곳으로 정해졌거나 다녀왔으면 아니다 */
+export function pollOfPlace(polls: readonly OwnerPoll[], placeId: string, visits: ReadonlyMap<string, string>, now: Date = new Date()): OwnerPoll | null {
   return polls.find((p) => {
     const o = p.options.find((x) => x.place_id === placeId);
-    return o !== undefined && pollInProgress(p, now) && (p.decided === null || p.decided === o.position);
+    return o !== undefined && pollInProgress(p, now) && !pollDone(p, visits) && (p.decided === null || p.decided === o.position);
   }) ?? null;
 }
 
@@ -634,25 +755,84 @@ export function courseStopOf(p: Pick<OwnerPoll, 'kind'>, o: PollOption): CourseS
   };
 }
 
-const courseTitleOf = (p: Pick<OwnerPoll, 'region'>): string => `${p.region} 약속`;
+export const courseTitleOf = (p: Pick<OwnerPoll, 'region'>): string => `${p.region} 약속`;
 
-/** 이 투표에서 이미 만든 코스. 화면을 다시 열어도 코스를 하나 더 만들지 않게 찾는다 */
-export function courseOfPoll(rows: unknown, p: Pick<OwnerPoll, 'region' | 'createdAt'>, o: PollOption): { id: string; date: string | null } | null {
+/** 코스 행의 칸을 순서대로. 없으면 빈 배열 */
+export function courseRowStops(row: unknown): Array<{ place_name: string; address: string | null; place_id: string | null }> {
+  const raw = isObject(row) && Array.isArray(row.course_stops) ? row.course_stops.filter(isObject) : [];
+  return [...raw]
+    .sort((a, b) => (num(a.position) ?? 0) - (num(b.position) ?? 0))
+    .flatMap((x) => {
+      const place_name = str(x.place_name);
+      return place_name ? [{ place_name, address: str(x.address), place_id: str(x.place_id) }] : [];
+    });
+}
+
+/** 코스 행 → 이어서 보여 줄 값 */
+export function toPollCourse(row: unknown): PollCourse | null {
+  const id = isObject(row) ? str(row.id) : null;
+  return id && isObject(row) ? { id, date: str(row.course_date), places: courseRowStops(row).map((x) => x.place_name), ...(str(row.status) && row.status !== 'planned' ? { fixed: true } : {}) } : null;
+}
+
+type RowStops = ReturnType<typeof courseRowStops>;
+
+/** 이 투표에서 만든 코스 행 (최근 것) */
+function pollCourseRow(rows: unknown, p: Pick<OwnerPoll, 'region' | 'createdAt'>, same: (stops: RowStops, row: Obj) => boolean): PollCourse | null {
   const since = p.createdAt === null ? NaN : Date.parse(p.createdAt);
   for (const row of Array.isArray(rows) ? rows : []) {
-    if (!isObject(row)) continue;
-    const id = str(row.id);
-    const at = Date.parse(str(row.created_at) ?? '');
-    const stops = Array.isArray(row.course_stops) ? row.course_stops.filter(isObject) : [];
-    const same = stops.length === 1 && stops[0].place_name === o.place_name && str(stops[0].address) === o.address;
-    if (id && row.title === courseTitleOf(p) && at >= since && same) return { id, date: str(row.course_date) };
+    // 링크에서 담은 코스는 다른 사람의 약속이라 이 투표에 붙일 수 없다
+    if (!isObject(row) || str(row.received_token) || row.title !== courseTitleOf(p) || !(Date.parse(str(row.created_at) ?? '') >= since)) continue;
+    const found = same(courseRowStops(row), row) ? toPollCourse(row) : null;
+    if (found) return found;
   }
   return null;
 }
 
-export const POLL_COURSE_COLUMNS = 'id,title,course_date,created_at,course_stops(place_name,address)';
+/** 이 투표에서 이미 만든 코스. 정한 곳이 들어 있으면 화면을 다시 열어도 이어서 보여 준다 */
+export function courseOfPoll(rows: unknown, p: Pick<OwnerPoll, 'region' | 'createdAt'>, o: Pick<PollOption, 'place_name' | 'address'>): PollCourse | null {
+  return pollCourseRow(rows, p, (stops) => stops.some((x) => x.place_name === o.place_name && x.address === o.address));
+}
 
-export function courseArgsOf(p: Pick<OwnerPoll, 'kind' | 'region' | 'date'>, o: PollOption): Record<string, unknown> | null {
-  const stop = courseStopOf(p, o);
-  return stop && { p_title: courseTitleOf(p), p_region_label: p.region, p_course_date: p.date, p_transport: 'walk', p_party_size: null, p_stops: [stop] };
+/** 칸과 날짜가 모두 같은 코스. 응답을 잃은 저장을 다시 보내도 같은 코스가 두 개 생기지 않게 찾는다 */
+export function sameCourse(rows: unknown, p: Pick<OwnerPoll, 'region' | 'createdAt'>, stops: readonly Pick<CourseStop, 'place_name' | 'address'>[], date: string | null): PollCourse | null {
+  return pollCourseRow(rows, p, (found, row) => str(row.course_date) === date && found.length === stops.length && found.every((x, i) => x.place_name === stops[i].place_name && x.address === stops[i].address));
+}
+
+/** received_token 이 없는 서버에서도 읽을 수 있게 코스 열은 모두 읽는다 (본인 행만) */
+export const POLL_COURSE_COLUMNS = '*,course_stops(position,place_id,place_name,address)';
+
+/** 투표를 지운 뒤 친구에게 보내는 글 */
+export function cancelMessage(p: Pick<OwnerPoll, 'title' | 'decidedTitle'>): string {
+  return `${pollTitle(p)}\n\n이번 약속은 취소했어요. 다음에 다시 정해요.`;
+}
+
+/** 지우면 친구가 보던 것이 닫히는 투표인지 */
+export const pollSeen = (p: Pick<OwnerPoll, 'decided' | 'voters' | 'hidden'>): boolean => !p.hidden && (p.decided !== null || p.voters > 0);
+
+/** 코스를 친구에게 보내는 글. 장소 이름과 순서, 날짜, 투표 링크만 적는다 */
+export function courseMessage(p: Pick<OwnerPoll, 'shareUrl'>, c: Pick<PollCourse, 'date' | 'places'>, now: Date = new Date()): string | null {
+  if (p.shareUrl === null) return null;
+  const when = formatCourseDate(c.date, now);
+  return ['시들기 전에, 같이 가요 🌷', '', '우리 코스예요.', ...(c.places ?? []).map((n, i) => `${i + 1}. ${n}`), ...(when ? [when] : []), '', p.shareUrl].join('\n');
+}
+
+/** 코스 날짜의 상한. 여러 투표에 붙였으면 가장 이른 값이고 붙이지 않았거나 날짜를 모르는 서버면 null */
+export function courseDateMax(polls: readonly OwnerPoll[], courseId: string): string | null {
+  const days = polls.flatMap((p) => (p.courseId === courseId && p.planDateMax ? [p.planDateMax] : []));
+  return days.length > 0 ? days.sort()[0] : null;
+}
+
+/** 이 코스를 보여 주는 내 투표 */
+export function pollOfCourse(polls: readonly OwnerPoll[], courseId: string): OwnerPoll | null {
+  return polls.find((p) => p.courseId === courseId) ?? null;
+}
+
+// ---- 둘 다 찜한 곳에서 바로 보내기 ----
+/** 검색 결과를 더해 채울 후보 수 */
+const DIRECT_MIN = 3;
+
+/** 화면에서 본 둘 다 찜한 곳에 공개된 검색 결과만 더한다. 내가 저장한 다른 곳은 보지 않고 공개하지 않게 넣지 않는다 */
+export function directPicks(pinned: readonly Candidate[], p: Picks): Candidate[] {
+  const all = withPinned(pinned, { picked: p.picked.filter((c) => c.source === 'suggested'), spares: p.spares.filter((c) => c.source === 'suggested') });
+  return [...all.picked, ...all.spares].slice(0, Math.max(Math.min(pinned.length, OPTIONS_MAX), DIRECT_MIN));
 }

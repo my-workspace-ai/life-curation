@@ -229,3 +229,18 @@ test('약속: 계정이 바뀐 뒤에 온 이전 회원의 응답을 남기지 �
   await tick();
   assert.equal(JSON.parse(store.get(HOLDS_KEY)!).userId, 'other');
 });
+
+test('오프라인이라 비어 있는 세션이면 예약과 저장한 약속을 지우지 않는다', async () => {
+  ctl.rpc.drawer_holds = held;
+  await client.loadSavedPosts('u');
+  await sync.syncDrawerNudges('u', posts('a'), await seq());
+  await tick();
+  const before = scheduled.size;
+  assert.ok(before > 0);
+  ctl.stored = { user: { id: 'u' } };
+  emit('INITIAL_SESSION', null);
+  await tick();
+  ctl.stored = null;
+  assert.equal(scheduled.size, before);
+  assert.ok(store.has(HOLDS_KEY));
+});

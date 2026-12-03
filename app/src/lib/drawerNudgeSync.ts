@@ -10,7 +10,8 @@ import { loadSavedPosts } from './drawerClient';
 import type { SavedPost } from './myPosts';
 import { readNotificationPermission } from './notifications';
 import { markReminderShown, readReminderLog } from './reminderLogStorage';
-import { supabase } from './supabase';
+import { sessionFollower } from './sessionState';
+import { readStoredSession, supabase } from './supabase';
 
 let queue: Promise<void> = Promise.resolve();
 /** 로그아웃하거나 계정이 바뀔 때마다 올린다. 진행 중이던 예약은 세대가 다르면 멈춘다 */
@@ -143,7 +144,8 @@ export function resyncDrawerNudges(): Promise<void> {
 }
 
 // 로그아웃, 앱을 열었을 때 세션이 끝나 있는 경우, 다른 계정으로 로그인한 경우
-supabase?.auth.onAuthStateChange((event, session) => {
+// 오프라인이라 비어 있는 세션은 로그아웃이 아니다
+supabase?.auth.onAuthStateChange(sessionFollower(readStoredSession, (event, session) => {
   const userId = session?.user.id ?? null;
   if (event !== 'SIGNED_OUT' && userId === currentUserId) return;
   const switched = currentUserId !== undefined;
@@ -152,4 +154,4 @@ supabase?.auth.onAuthStateChange((event, session) => {
   generation += 1;
   latest = null;
   void enqueue(clearAll);
-});
+}));

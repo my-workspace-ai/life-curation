@@ -4,6 +4,8 @@
 
 // ---- 계약 타입 (docs/api-contract.md 그대로) ----
 export type Platform = 'youtube' | 'tiktok' | 'instagram';
+/** 저장한 게시물의 출처. friend 는 친구 초대에서 저장해 원본 영상이 없다 (analyze 응답에는 없다) */
+export type SavedPlatform = Platform | 'friend';
 
 export type AnalyzeErrorCode =
   | 'UNSUPPORTED_URL'
@@ -184,6 +186,10 @@ export function isPlatform(v: unknown): v is Platform {
   return v === 'youtube' || v === 'tiktok' || v === 'instagram';
 }
 
+export function isSavedPlatform(v: unknown): v is SavedPlatform {
+  return v === 'friend' || isPlatform(v);
+}
+
 /** 성공 응답의 각 필드를 화면이 믿고 쓸 수 있게 정규화 (형식이 어긋난 값은 빈 값으로) */
 function normalizeSuccess(json: AnalyzeSuccess): AnalyzeSuccess | ClientFailure {
   const raw = json as unknown as Record<string, unknown>;
@@ -280,10 +286,11 @@ export async function analyze(url: string, opts: AnalyzeOptions = {}): Promise<A
   }
 }
 
-export const PLATFORM_LABEL: Record<Platform, string> = {
+export const PLATFORM_LABEL: Record<SavedPlatform, string> = {
   youtube: 'YouTube',
   tiktok: 'TikTok',
   instagram: 'Instagram',
+  friend: '친구',
 };
 
 // ---- 오류 표시용 (순수 함수) ----

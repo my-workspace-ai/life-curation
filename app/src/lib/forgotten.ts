@@ -7,7 +7,7 @@
  *   2. 마감 임박(0~7일 남음): 경과일과 관계없이 후보, 재노출 간격 3일, 남은 날이 적은 순으로 최우선
  *   3. 그 밖: 저장 후 14일 이상, 재노출 간격 14일. 같은 동네 가산 → 오래 잊은 순(180일까지 가산)
  */
-import { isPlatform, safeHttpsUrl, type Platform } from './analyzeClient.ts';
+import { isSavedPlatform, safeHttpsUrl, type SavedPlatform } from './analyzeClient.ts';
 import { normalizePlaceName } from './collections.ts';
 import { dayNumberToDate, daysSince, deviceOffsetMinutes, localDayNumber, parseIso } from './localDay.ts';
 import { thumbnailPublicUrl } from './myPosts.ts';
@@ -55,7 +55,7 @@ export interface ReminderCandidate {
   visitedAt: string | null;
   endsOn: string | null;
   endsReason: EndsReason | null;
-  platform: Platform | null;
+  platform: SavedPlatform | null;
   /** 원본 영상 링크 ("영상 다시 보기") */
   sourceUrl: string | null;
   /** 저장해 둔 썸네일 (Storage 공개 URL, 없으면 원본 CDN) */
@@ -96,7 +96,7 @@ export function toReminderCandidate(row: unknown, supabaseUrl: string | null | u
     visitedAt: str(row.visited_at),
     endsOn: deadline?.endsOn ?? null,
     endsReason: deadline?.endsReason ?? null,
-    platform: isPlatform(p.source_platform) ? p.source_platform : null,
+    platform: isSavedPlatform(p.source_platform) ? p.source_platform : null,
     sourceUrl: safeHttpsUrl(p.source_url),
     thumbnailUrl: thumbnailPublicUrl(supabaseUrl, p.thumbnail_path) ?? safeHttpsUrl(p.thumbnail_source_url),
     siblingNames: siblings

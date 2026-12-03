@@ -232,7 +232,7 @@ test('pickForgottenPlace: 동점이면 오래 저장한 순 → placeId 순 (결
 test('withJosa·agoLabel·hourLabel·seasonOf', () => {
   assert.equal(withJosa('노가리집', JOSA.topic), '노가리집은');
   assert.equal(withJosa('카페', JOSA.topic), '카페는');
-  assert.equal(withJosa('Cafe Onion', JOSA.topic), 'Cafe Onion은(는)');
+  assert.equal(withJosa('Cafe Onion', JOSA.topic), 'Cafe Onion,');
   assert.equal(withJosa('골뱅이', JOSA.with), '골뱅이와');
   assert.equal(agoLabel(5), '5일 전');
   assert.equal(agoLabel(21), '3주 전');

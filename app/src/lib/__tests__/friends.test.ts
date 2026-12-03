@@ -61,7 +61,7 @@ test('초대 페이지: 앱과 같은 글을 복사하고 링크의 코드만 �
   for (const h of ['', '#', '#0A1B', `#${CODE}X`, `${CODE}`, '#0A1B-2C3D-4E5F-6G7U', '#<img src=x onerror=1>', `#${CODE}&x=1`, '#0A1B%2D2C3D', `#${CODE}\n`]) assert.equal(page.codeFromHash(h), null, h);
 });
 
-test('초대 페이지: 코드를 보내거나 저장하지 않고 미리보기는 절대 주소다', () => {
+test('초대 페이지: 화면 코드(invite.js, invite-code.js)는 코드를 보내거나 저장하지 않고 미리보기는 절대 주소다. 장소 조회는 invite-api.js가 POST 본문으로만 보낸다', () => {
   const html = web('f.html');
   const js = web('invite.js') + web('invite-code.js');
   assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|fetch\(|XMLHttpRequest|sendBeacon|WebSocket|localStorage|sessionStorage|cookie/.test(js));
@@ -74,6 +74,33 @@ test('초대 페이지: 코드를 보내거나 저장하지 않고 미리보기�
   for (const f of ['f.html', 'index.html']) assert.ok(web(f).includes(image), f);
   const png = readFileSync(webUrl('og.png'));
   assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [1200, 630]);
+});
+
+test('초대 페이지: invite-api.js는 코드를 POST 본문으로만 보내고 저장하거나 HTML로 넣지 않는다', async () => {
+  const js = web('invite-api.js');
+  assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|document\.|eval\(|XMLHttpRequest|sendBeacon|WebSocket|localStorage|sessionStorage|indexedDB|cookie|caches/.test(js));
+  assert.equal(js.match(/fetch\(/g)?.length, 1);
+  assert.match(js, /fetch\(window\.INVITE_API, \{/);
+  const g = globalThis as unknown as { window?: unknown; fetch: unknown };
+  const before = { window: g.window, fetch: g.fetch };
+  const calls: Array<{ url: string; init: RequestInit }> = [];
+  let reply: unknown = { ok: true, nickname: '가', places: [{ place_name: '온실', area: '성수동', naver_map_url: 'https://map.naver.com/x', kakao_map_url: 'javascript:alert(1)' }] };
+  g.window = { INVITE_API: 'https://api.test/friend-invite' };
+  g.fetch = async (url: string, init: RequestInit) => (calls.push({ url, init }), new Response(JSON.stringify(reply)));
+  try {
+    const api = await import(webUrl('invite-api.js').href) as { loadInvite(c: string): Promise<{ nickname: string; places: Array<{ links: string[][] }> } | null> };
+    const invite = await api.loadInvite(CODE);
+    assert.deepEqual(invite?.places.map((p) => p.links.map(([label]) => label)), [['네이버']], '정해진 지도 주소만');
+    const [{ url, init }] = calls;
+    assert.equal(url, 'https://api.test/friend-invite');
+    assert.deepEqual([init.method, JSON.parse(String(init.body)), init.credentials, init.referrerPolicy, init.cache], ['POST', { code: CODE }, 'omit', 'no-referrer', 'no-store']);
+    assert.ok(!JSON.stringify(init.headers).includes(CODE));
+    reply = { ok: false };
+    assert.equal(await api.loadInvite(CODE), null);
+    assert.equal(calls.length, 2);
+  } finally {
+    Object.assign(g, before);
+  }
 });
 
 test('이름: 1~12자 한글·영문·숫자·가운데 공백', () => {

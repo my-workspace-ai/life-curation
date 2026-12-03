@@ -5,7 +5,8 @@ import { applyHolds, DRAWER_HOLDS_RPC, needsDrawerStart, parseHolds, SET_LATER_R
 import { clearHoldRows, readHoldRows, writeHoldRows } from './drawerHoldStorage';
 import { placeFadeStage } from './fading';
 import { selectPostsWithFallback, toSavedPosts, type SavedPost } from './myPosts';
-import { SUPABASE_URL, supabase } from './supabase';
+import { sessionFollower } from './sessionState';
+import { SUPABASE_URL, readStoredSession, supabase } from './supabase';
 
 /**
  * 약속을 어디서 읽었는지. fresh = 방금 서버에서, saved = 기기에 저장한 마지막 결과, unknown = 모름.
@@ -48,12 +49,12 @@ async function loadHolds(userId: string): Promise<{ holds: Map<string, Hold> | n
   return rows === null ? { holds: null, source: 'unknown' } : { holds: parseHolds(rows), source: 'saved' };
 }
 
-// 로그아웃하거나, 앱을 열었을 때 세션이 끝나 있으면 지운다
-supabase?.auth.onAuthStateChange((event, session) => {
+// 로그아웃하거나, 앱을 열었을 때 세션이 끝나 있으면 지운다 (오프라인이라 비어 있는 세션은 로그아웃이 아니다)
+supabase?.auth.onAuthStateChange(sessionFollower(readStoredSession, (event, session) => {
   if (event !== 'SIGNED_OUT' && !(event === 'INITIAL_SESSION' && !session)) return;
   generation += 1;
   void store(clearHoldRows);
-});
+}));
 
 /** 서랍 열이 있는 서버의 응답인지 (마이그레이션 전이면 열을 빼고 조회한다) */
 function hasDrawerColumns(rows: unknown): boolean {

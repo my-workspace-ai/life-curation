@@ -31,7 +31,7 @@ export function Button({ label, onPress, variant = 'primary', disabled, accessib
         disabled ? styles.disabled : primary ? styles.primary : styles.secondary,
       ]}
     >
-      <Text style={[styles.label, disabled ? styles.labelDisabled : primary ? styles.labelPrimary : styles.labelSecondary]}>
+      <Text style={[styles.label, disabled ? styles.labelDisabled : primary ? styles.labelPrimary : styles.labelSecondary]} lineBreakStrategyIOS="hangul-word">
         {label}
       </Text>
     </PressableScale>
@@ -57,7 +57,7 @@ const makeStyles = (c: Colors) =>
     },
     // 비활성 버튼은 회색으로 칠해 누를 수 없음을 드러낸다
     disabled: { backgroundColor: c.surfaceMuted },
-    label: { fontSize: fontSize.body, fontWeight: fontWeight.semibold },
+    label: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, textAlign: 'center' },
     labelPrimary: { color: c.textOnAccent },
     labelSecondary: { color: c.textPrimary },
     labelDisabled: { color: c.textTertiary },

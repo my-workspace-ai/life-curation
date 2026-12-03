@@ -5,6 +5,7 @@ import { KeyboardFormScroll } from '@/components/KeyboardForm';
 import { Message } from '@/components/Message';
 import { PressableScale } from '@/components/PressableScale';
 import { FailuresTab } from '@/components/admin/FailuresTab';
+import { FeedbackTab } from '@/components/admin/FeedbackTab';
 import { LimitWarningBanner } from '@/components/admin/LimitWarningBanner';
 import { LimitsTab } from '@/components/admin/LimitsTab';
 import { MetricsTab } from '@/components/admin/MetricsTab';
@@ -44,7 +45,7 @@ import {
 import { fontSize, fontWeight, lineHeight, radius, spacing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
-type Tab = 'metrics' | 'users' | 'usage' | 'money' | 'limits' | 'failures' | 'reports';
+type Tab = 'metrics' | 'users' | 'usage' | 'money' | 'limits' | 'failures' | 'reports' | 'feedback';
 const TABS: { id: Tab; label: string }[] = [
   { id: 'metrics', label: '지표' },
   { id: 'users', label: '회원' },
@@ -53,9 +54,10 @@ const TABS: { id: Tab; label: string }[] = [
   { id: 'limits', label: '한도' },
   { id: 'failures', label: '실패' },
   { id: 'reports', label: '신고' },
+  { id: 'feedback', label: '의견' },
 ];
 /** 자기 데이터를 따로 불러오는 탭 (components/admin/). 나머지 탭은 loadAdminDashboard 결과를 사용한다 */
-const SELF_LOADING_TABS: ReadonlySet<Tab> = new Set<Tab>(['metrics', 'limits', 'failures', 'reports']);
+const SELF_LOADING_TABS: ReadonlySet<Tab> = new Set<Tab>(['metrics', 'limits', 'failures', 'reports', 'feedback']);
 
 /**
  * 관리자 화면 (최고 관리자만): 핵심 지표 / 회원 목록 / 사용 현황 / 비용 추정·수입 시뮬레이션 / 한도 설정 / 분석 실패 / 공개 코스 신고.
@@ -162,6 +164,8 @@ function Dashboard({ myUserId }: { myUserId: string | null }) {
         <LimitsTab refreshKey={refreshKey} hikerCallsAllTime={data?.month?.hikerapiCallsAllTime ?? null} onChanged={bumpRefresh} />
       ) : tab === 'failures' ? (
         <FailuresTab refreshKey={refreshKey} />
+      ) : tab === 'feedback' ? (
+        <FeedbackTab refreshKey={refreshKey} />
       ) : error ? (
         <Message tone="error" title="관리자 데이터를 불러오지 못했어요" body={error} />
       ) : null}

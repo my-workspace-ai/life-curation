@@ -9,6 +9,7 @@
  * 하나라도 빠지면 예전처럼 앱을 열어 분석 화면을 보여 준다.
  */
 import { analyzeDeepLinkTarget, isAnalyzeDeepLink } from './analyzeDeepLink.ts';
+import type { TimingStatus } from './postFilter.ts';
 
 /** expo-notifications 권한 상태를 단순화한 값 */
 export type NotificationPermission = 'granted' | 'undetermined' | 'denied';
@@ -78,15 +79,34 @@ export const REMINDER_ACTION_ID = 'open-reminder';
 
 function postRouteOf(url: unknown): string | null {
   if (typeof url !== 'string' || !url.startsWith(POST_LINK_PREFIX)) return null;
-  const id = url.slice(POST_LINK_PREFIX.length).split(/[/?#]/, 1)[0];
-  return UUID_RE.test(id) ? `/post/${id}` : null;
+  const rest = url.slice(POST_LINK_PREFIX.length);
+  const id = rest.split(/[/?#]/, 1)[0];
+  if (!UUID_RE.test(id)) return null;
+  const place = /^[^?#]*\?place=([^&#]+)/.exec(rest)?.[1];
+  return place && UUID_RE.test(place) ? `/post/${id}?place=${place}` : `/post/${id}`;
+}
+
+/** 장소까지 여는 게시물 링크 */
+export function postLinkOf(postId: string, placeId: string | null): string {
+  return `${POST_LINK_PREFIX}${postId}${placeId ? `?place=${placeId}` : ''}`;
+}
+
+/** 내 장소를 열 때 걸어 둘 시기 필터. 모르는 값이면 null */
+export function timingParamOf(v: unknown): TimingStatus | null {
+  return v === 'endingSoon' || v === 'soonForgotten' ? v : null;
+}
+
+function myRouteOf(url: string): string | null {
+  if (url === MY_LINK) return '/my';
+  const timing = url.startsWith(`${MY_LINK}?timing=`) ? timingParamOf(url.slice(`${MY_LINK}?timing=`.length)) : null;
+  return timing ? `/my?timing=${timing}` : null;
 }
 
 /**
  * 알림을 눌렀을 때 열 화면. 알림 data 의 url 을 앱 경로로 바꾼다.
- * - `lifecuration://post/<uuid>` → 게시물 화면
+ * - `lifecuration://post/<uuid>` → 게시물 화면 (`?place=<uuid>` 가 있으면 그 장소를 펼친다)
  * - `lifecuration://analyze?url=…` → 분석 확인 카드 (저장 실패·시간 초과 뒤 다시 시도)
- * - `lifecuration://my` → 내 장소
+ * - `lifecuration://my` → 내 장소 (`?timing=soonForgotten` 이면 곧 잊힐 곳만)
  * - "잊은 곳 보기" 버튼(actionIdentifier = REMINDER_ACTION_ID)을 눌렀으면 `reminderUrl` 의 게시물 화면 (없거나 틀리면 url 대로)
  * 모르는 값이면 null (아무 데도 가지 않는다). 다른 앱이 보낸 알림이 아니어도 data 는 검사한다.
  */
@@ -99,7 +119,8 @@ export function notificationRouteOf(data: unknown, actionIdentifier?: string | n
   const url = (data as { url?: unknown }).url;
   if (typeof url !== 'string') return null;
   if (url.startsWith(POST_LINK_PREFIX)) return postRouteOf(url);
-  if (url === MY_LINK) return '/my';
+  const my = myRouteOf(url);
+  if (my) return my;
   if (url.startsWith('lifecuration://') && isAnalyzeDeepLink(url)) return analyzeDeepLinkTarget(url);
   return null;
 }

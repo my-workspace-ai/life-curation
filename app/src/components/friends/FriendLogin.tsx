@@ -5,7 +5,7 @@ import { signInWithKakao } from '@/lib/auth';
 import { alertFailure } from '@/lib/haptics';
 
 /** 친구 화면 안에서 로그인한다 (초대 코드를 잃지 않도록 다른 화면으로 보내지 않는다) */
-export function FriendLogin({ onSignedIn }: { onSignedIn?: () => void }) {
+export function FriendLogin({ onSignedIn, label }: { onSignedIn?: () => void; label?: string }) {
   const [busy, setBusy] = useState(false);
   const login = async () => {
     setBusy(true);
@@ -19,5 +19,5 @@ export function FriendLogin({ onSignedIn }: { onSignedIn?: () => void }) {
       setBusy(false);
     }
   };
-  return <KakaoLoginButton onPress={() => void login()} loading={busy} />;
+  return <KakaoLoginButton onPress={() => void login()} loading={busy} label={label} />;
 }

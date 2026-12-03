@@ -1,11 +1,12 @@
 import { useEffect, useRef } from 'react';
 import { Linking } from 'react-native';
-import { router, Stack, ThemeProvider, usePathname, useRootNavigationState } from 'expo-router';
+import { router, Stack, ThemeProvider, usePathname, useRootNavigationState, useSegments } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import * as SystemUI from 'expo-system-ui';
 
 import { FriendNoticeProvider } from '@/components/friends/FriendNotice';
 import { useCourseWatchHousekeeping } from '@/lib/courseWatch';
+import { feedbackScreen } from '@/lib/feedback';
 import { useFriendPushHousekeeping } from '@/lib/friendPush';
 import { useNotificationRouting } from '@/lib/notifications';
 import { shouldShowOnboarding } from '@/lib/onboarding';
@@ -33,6 +34,9 @@ export default function RootLayout() {
   useCourseWatchHousekeeping();
   // 겹침 알림: 이미 등록한 기기의 토큰을 새로 고치고 로그아웃하면 해제한다
   useFriendPushHousekeeping();
+  // 의견에 보던 화면의 경로 이름을 붙인다
+  const segments: readonly string[] = useSegments();
+  useEffect(() => feedbackScreen.note(segments), [segments]);
 
   // 루트 뷰 배경도 모드에 맞춰 화면 전환·키보드 뒤로 흰 배경이 비치지 않게 한다
   useEffect(() => {
@@ -53,12 +57,15 @@ export default function RootLayout() {
           <Stack.Screen name="course/[id]" options={{ title: '코스' }} />
           <Stack.Screen name="course/explore" options={{ title: '다른 사람 코스' }} />
           <Stack.Screen name="poll/new" options={{ title: '추천 받기' }} />
-          <Stack.Screen name="poll/index" options={{ title: '보낸 투표' }} />
+          <Stack.Screen name="poll/index" options={{ title: '투표와 약속' }} />
+          <Stack.Screen name="poll/received" options={{ title: '받은 약속' }} />
           <Stack.Screen name="poll/[id]" options={{ title: '투표' }} />
           <Stack.Screen name="admin" options={{ title: '관리자' }} />
+          <Stack.Screen name="feedback" options={{ title: '의견 보내기' }} />
           <Stack.Screen
             name="onboarding"
-            options={{ headerShown: false, presentation: 'fullScreenModal', title: '처음 안내', gestureEnabled: false }}
+            // 분석 결과와 초대 화면이 위에 쌓이고 뒤로 오면 이어지도록 모달로 띄우지 않는다
+            options={{ headerShown: false, animation: 'fade', title: '처음 안내', gestureEnabled: false }}
           />
         </Stack>
       </FriendNoticeProvider>
@@ -71,7 +78,7 @@ let onboardingDecided = false;
 
 /**
  * 첫 실행이면 홈 위에 안내(/onboarding)를 띄운다.
- * 어떤 딥링크(공유·단축어·로그인 콜백·게시물·내 장소 등)로 처음 열렸든 그 화면을 먼저 보여 주고 안내는 다음 실행으로 미룬다
+ * 어떤 딥링크(공유·단축어·초대·로그인 콜백·게시물 등)로 처음 열렸든 그 화면을 먼저 보여 주고 안내는 다음 실행으로 미룬다
  * (완료 플래그를 저장하지 않으므로 다음 실행에 다시 판정). 플래그를 못 읽으면 띄우지 않는다.
  */
 function useFirstLaunchOnboarding(enabled: boolean) {

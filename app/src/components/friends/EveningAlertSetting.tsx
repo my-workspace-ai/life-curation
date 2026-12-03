@@ -76,7 +76,7 @@ export function EveningAlertSetting({ hasFriends }: { hasFriends: boolean }) {
   return (
     <FriendSection title="저녁 알림">
       <Name>겹친 곳을 저녁에 모아 알리기</Name>
-      <Muted>내가 먼저 저장해 둔 곳을 친구도 저장하면 저녁 7시에 한 번 알려 드려요. 목요일은 8시예요. 잠금 화면에는 친구 이름과 장소 이름이 나오지 않아요.</Muted>
+      <Muted>내가 먼저 저장해 둔 곳을 친구도 저장하면 저녁 7시에 한 번 알려 드려요. 목요일은 8시예요. 친구가 약속을 보내면 바로 알려요. 밤 10시부터 아침 8시까지는 보내지 않아요. 잠금 화면에는 친구 이름과 장소 이름이 나오지 않아요.</Muted>
       {denied ? <Muted>휴대폰 설정에서 Life Curation 알림이 꺼져 있어요. 켜려면 설정에서 알림을 허용해 주세요.</Muted> : null}
       {wanted && on === false && target === null && !denied ? <Muted>켜 두었지만 지금은 알림을 보낼 수 없어요. 다시 보낼 수 있게 되면 저절로 켜져요.</Muted> : null}
       <Switch value={target ?? on === true} disabled={target !== null || on === null} onValueChange={(v) => void change(v)} trackColor={{ true: colors.accent, false: colors.surfaceMuted }} accessibilityLabel="겹친 곳 저녁 알림" />

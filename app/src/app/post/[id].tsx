@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
-import { AccessibilityInfo, ActivityIndicator, Alert, RefreshControl, StyleSheet, Text, View } from 'react-native';
+import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
+import { AccessibilityInfo, ActivityIndicator, Alert, Linking, RefreshControl, StyleSheet, Text, View, type HostInstance, type ScrollViewInstance } from 'react-native';
 import { LayoutAnimationConfig } from 'react-native-reanimated';
 
 import { VisitBookmark } from '@/components/Bookmark';
 import { Button } from '@/components/Button';
 import { KeepSection } from '@/components/KeepSection';
 import { KeyboardFormScroll } from '@/components/KeyboardForm';
+import { LoginPrompt } from '@/components/LoginPrompt';
 import { Message } from '@/components/Message';
 import { AnimatedCard, AnimatedLayout, HighlightFrame } from '@/components/Motion';
 import { NearbySheet } from '@/components/NearbySheet';
@@ -25,7 +26,7 @@ import { alertFailure, haptic } from '@/lib/haptics';
 import { canShowNearby } from '@/lib/nearby';
 import { readPlaceDeadlineOf } from '@/lib/placeDeadline';
 import { OPEN_ALL_MAX } from '@/lib/placeList';
-import { formatSavedDate, type SavedPlace, type SavedPost } from '@/lib/myPosts';
+import { formatSavedDate, postHeading, type SavedPlace, type SavedPost } from '@/lib/myPosts';
 import {
   describePlacesFailure,
   LIMITS,
@@ -47,7 +48,10 @@ import {
   type VisitOutcome,
 } from '@/lib/placeVisit';
 import { supabase } from '@/lib/supabase';
-import { fontSize, fontWeight, lineHeight, radius, size, spacing, type Colors } from '@/theme/tokens';
+import { askTogether } from '@/lib/togetherPlan';
+import { loadErrorText } from '@/lib/loadError';
+import { useForegroundFocus } from '@/lib/useForegroundFocus';
+import { duration, fontSize, fontWeight, lineHeight, radius, size, spacing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
 /** 요약 카드에 보여 줄 캡션 앞부분 */
@@ -62,12 +66,14 @@ type NearbyTarget = { placeId: string; placeName: string };
  * 장소 카드는 머리(번호·이름·카테고리·지역)만 보이고 눌러서 상세·가 봤어요·주변 보기·수정·삭제를 펼친다 (PlaceRow).
  * 장소가 2곳 이하면 처음부터 펼쳐 두고, 수정·추가한 장소는 펼친다.
  * 조회·삭제는 supabase-js 직접(RLS), 추가·수정·검색은 places 함수 (docs/api-contract.md).
+ * 쿼리 `place=<id>` 이면 그 장소를 펼치고 그곳으로 옮긴다 (알림, 서랍, 코스에서 진입. 이 게시물의 장소일 때만).
  * 쿼리 `add=1` 이면 열자마자 추가 시트를 연다 (My Page 의 "장소 추가" 안내에서 진입).
  * 좌표가 있는 장소는 "주변 보기" 시트(places nearby)를 연다. 검색으로 좌표 있는 장소를 추가하면 그 카드 아래에 한 줄 안내를 띄운다.
  * "가 봤어요"는 rpc/set_place_visit 를 supabase-js 로 직접 부른다. 화면을 먼저 바꾸고 실패하면 되돌린다.
  */
 export default function PostScreen() {
-  const params = useLocalSearchParams<{ id: string; add?: string }>();
+  const params = useLocalSearchParams<{ id: string; add?: string; place?: string }>();
+  const placeParam = typeof params.place === 'string' ? params.place : null;
   const postId = typeof params.id === 'string' ? params.id : '';
   const session = useSession();
   const userId = session?.user.id ?? null;
@@ -101,12 +107,29 @@ export default function PostScreen() {
   // 펼친 장소 카드 (place id). 처음 읽을 때 장소가 OPEN_ALL_MAX 곳 이하면 모두 펼친다. 수정·추가한 장소는 펼친다
   const [openIds, setOpenIds] = useState<ReadonlySet<string> | null>(null);
 
+  const scroll = useRef<ScrollViewInstance | null>(null);
+  const target = useRef<HostInstance>(null);
+  const placeParamDone = useRef(false);
+  const visible = useRef(true);
+  const asking = useRef(false);
+  /** 늦게 온 앞 목록이 새 목록을 덮어쓰지 않게 하는 요청 번호 */
+  const turn = useRef(0);
+  /** 화면에 먼저 반영한 변경. 그 사이에 읽은 목록은 버리고 요청이 끝난 뒤 다시 읽는다 */
+  const local = useRef({ changes: 0, pending: 0, reload: false });
+
   const load = useCallback(async () => {
     if (!userId || !postId) return;
+    const mine = ++turn.current;
+    const before = local.current.changes;
     const r = await loadSavedPosts(userId, { postId });
+    if (mine !== turn.current) return;
+    if (local.current.pending > 0 || before !== local.current.changes) {
+      local.current.reload = true;
+      return;
+    }
     if (r.error !== null) {
       console.log(`[post] load error=${r.error}`);
-      setError(r.error);
+      setError(loadErrorText(r.error));
       return;
     }
     setError(null);
@@ -119,12 +142,31 @@ export default function PostScreen() {
     );
   }, [postId, userId]);
 
-  // 처음 열 때와 다른 화면에서 돌아올 때마다 최신으로
-  useFocusEffect(
-    useCallback(() => {
-      if (session) void load();
-    }, [load, session]),
-  );
+  // 처음 열 때, 다른 화면에서 돌아올 때, 앱이 앞으로 돌아올 때 최신으로. 열린 시트와 입력은 그대로 둔다
+  const enter = useCallback(() => {
+    visible.current = true;
+    void load();
+  }, [load]);
+  const leave = useCallback(() => {
+    visible.current = false;
+  }, []);
+  useForegroundFocus(enter, leave);
+
+  // 장소를 정해 열었으면 그 장소를 펼치고 그곳으로 옮긴다
+  useEffect(() => {
+    if (!post || placeParam === null || placeParamDone.current) return;
+    placeParamDone.current = true;
+    if (!post.places.some((p) => p.id === placeParam)) return;
+    setOpenIds((prev) => new Set(prev ?? []).add(placeParam));
+    setHighlight((h) => ({ id: placeParam, key: (h?.key ?? 0) + 1 }));
+    // 펼쳐진 뒤의 위치로 옮긴다. 다시 읽어도 취소하지 않는다
+    setTimeout(() => {
+      const list = scroll.current;
+      target.current?.measureInWindow((_x, y) => {
+        list?.measureInWindow((_lx, top) => list.scrollTo({ y: Math.max(0, y - top - spacing.lg), animated: true }));
+      });
+    }, duration.slow);
+  }, [post, placeParam]);
 
   const toggleOpen = (id: string) =>
     setOpenIds((prev) => {
@@ -182,7 +224,7 @@ export default function PostScreen() {
     return (
       <View style={[styles.flex, styles.padded]}>
         <Stack.Screen options={{ title: '게시물' }} />
-        <Message title="로그인이 필요해요" body="내 장소 화면에서 카카오로 로그인해 주세요." />
+        <LoginPrompt path={`/post/${postId}${placeParam ? `?place=${placeParam}` : ''}`} body="카카오로 로그인하면 이 게시물을 이어서 볼 수 있어요." />
       </View>
     );
   }
@@ -195,7 +237,9 @@ export default function PostScreen() {
             <Button label="다시 시도" variant="secondary" onPress={() => void load()} />
           </Message>
         ) : (
-          <Message title="게시물을 찾을 수 없어요" body="이미 삭제됐을 수 있어요." />
+          <Message title="게시물을 찾을 수 없어요" body="이미 삭제됐을 수 있어요.">
+            <Button label="내 장소 보기" variant="secondary" onPress={() => router.dismissTo('/my')} />
+          </Message>
         )}
       </View>
     );
@@ -209,6 +253,17 @@ export default function PostScreen() {
     setRefreshing(true);
     await load();
     setRefreshing(false);
+  };
+
+  const openSource = () => {
+    if (post.sourceUrl) Linking.openURL(post.sourceUrl).catch(() => console.log('[post] source open failed'));
+  };
+
+  const ask = async (p: SavedPlace) => {
+    if (!p.id || asking.current) return;
+    asking.current = true;
+    await askTogether([{ id: p.id, name: p.place_name ?? '이 장소', kakaoMapUrl: p.kakao_map_url, naverMapUrl: p.naver_map_url }], () => visible.current);
+    asking.current = false;
   };
 
   const toSubmitError = (f: PlacesFailure): SubmitError => {
@@ -264,7 +319,7 @@ export default function PostScreen() {
   const onDeletePlace = (place: SavedPlace) => {
     if (!place.id) return;
     const placeId = place.id;
-    Alert.alert(`'${place.place_name}'을(를) 삭제할까요?`, '이 게시물에서만 빠지고, 게시물은 그대로 남아요.', [
+    Alert.alert(`'${place.place_name}' 장소를 삭제할까요?`, '이 게시물에서만 빠지고, 게시물은 그대로 남아요.', [
       { text: '취소', style: 'cancel' },
       {
         text: '삭제',
@@ -322,10 +377,17 @@ export default function PostScreen() {
   const changeVisit = async (place: SavedPlace, visited: boolean, note: string | null): Promise<VisitOutcome> => {
     const placeId = place.id as string;
     const before = visitOf(place);
+    local.current.changes += 1;
+    local.current.pending += 1;
     markBusy(placeId, true);
     setPost((prev) => (prev ? withVisit(prev, placeId, optimisticVisit(before, visited, note)) : prev));
     const r = await setPlaceVisit((fn, args) => (supabase ? supabase.rpc(fn, args) : Promise.reject(new Error('no client'))), placeId, visited, note);
+    local.current.pending -= 1;
     markBusy(placeId, false);
+    if (local.current.reload && local.current.pending === 0) {
+      local.current.reload = false;
+      void load();
+    }
     if (r.ok) {
       // 서랍 열이 없는 서버의 응답이면 예정일은 바꾸기 전 값을 사용한다
       setPost((prev) => (prev ? withVisit(prev, placeId, { ...before, ...r.visit }) : prev));
@@ -402,8 +464,9 @@ export default function PostScreen() {
 
   return (
     <>
-      <Stack.Screen options={{ title: `${platformLabel} 게시물` }} />
+      <Stack.Screen options={{ title: postHeading(post.platform) }} />
       <KeyboardFormScroll
+        ref={scroll}
         style={styles.flex}
         contentContainerStyle={styles.content}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.accent} colors={[colors.accent]} />}
@@ -417,6 +480,11 @@ export default function PostScreen() {
               <PlatformBadge platform={post.platform} />
               <Text style={styles.summaryText}>{post.places.length > 0 ? `장소 ${post.places.length}곳` : '찾은 장소 없음'}</Text>
               {date ? <Text style={styles.meta}>{date} 저장</Text> : null}
+              {post.sourceUrl ? (
+                <PressableScale feedback="link" accessibilityRole="link" accessibilityLabel={`${platformLabel} 원본 영상 열기`} onPress={openSource} style={styles.sourceLink}>
+                  <Text style={styles.link}>원본 영상 열기</Text>
+                </PressableScale>
+              ) : null}
             </View>
           </View>
           {post.caption ? (
@@ -441,6 +509,7 @@ export default function PostScreen() {
               removing={!!p.id && removingIds.has(p.id)}
               onRemoved={() => p.id && onPlaceCardRemoved(p.id)}
             >
+              <View ref={p.id !== null && p.id === placeParam ? target : undefined} collapsable={false}>
               <HighlightFrame highlightKey={highlight && highlight.id === p.id ? highlight.key : 0}>
                 <PlaceRow
                   variant="card"
@@ -464,11 +533,25 @@ export default function PostScreen() {
                       onDismissNotice={() => setVisitNotice(null)}
                     />
                   ) : null}
-                  <KeepSection post={post} place={p} onChange={(change) => setPost((prev) => (prev ? change(prev) : prev))} />
+                  <KeepSection post={post} place={p} onChange={(change) => {
+                    local.current.changes += 1;
+                    setPost((prev) => (prev ? change(prev) : prev));
+                  }} />
                   {p.id ? (
                     <View style={styles.placeActions}>
                       {p.origin === 'user' ? <Text style={styles.meta}>직접 고친 장소</Text> : <View />}
                       <View style={styles.actionButtons}>
+                        <PressableScale
+                          feedback="link"
+                          accessibilityRole="button"
+                          accessibilityLabel={`${p.place_name}, 같이 가자고 하기`}
+                          accessibilityHint="이곳을 넣은 투표를 만들어요"
+                          onPress={() => void ask(p)}
+                          hitSlop={spacing.sm}
+                          style={styles.textButton}
+                        >
+                          <Text style={styles.link}>같이 가자고 하기</Text>
+                        </PressableScale>
                         {canShowNearby(p) ? (
                           <PressableScale
                             feedback="link"
@@ -508,6 +591,7 @@ export default function PostScreen() {
                 </PlaceRow>
                 {p.id ? <VisitBookmark visited={isVisited(p)} /> : null}
               </HighlightFrame>
+              </View>
               {nearbyHint && p.id === nearbyHint.placeId ? (
                 <View style={styles.hint}>
                   <PressableScale
@@ -594,12 +678,13 @@ const makeStyles = (c: Colors) =>
     },
     sourceRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
     sourceInfo: { flex: 1, gap: spacing.sm },
+    sourceLink: { minHeight: size.minTouch, justifyContent: 'center', alignSelf: 'flex-start' },
     summaryText: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.textSecondary },
     meta: { fontSize: fontSize.caption, color: c.textTertiary },
     caption: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textSecondary },
     placeBlock: { gap: spacing.sm },
     placeActions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', columnGap: spacing.sm, rowGap: spacing.xs, paddingHorizontal: spacing.sm },
-    actionButtons: { flexDirection: 'row', flexWrap: 'wrap', columnGap: spacing.lg, rowGap: spacing.xs },
+    actionButtons: { flexDirection: 'row', flexWrap: 'wrap', columnGap: spacing.xs, rowGap: spacing.xs },
     textButton: { paddingVertical: spacing.sm, paddingHorizontal: spacing.sm },
     link: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.accentText },
     deleteText: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.danger },

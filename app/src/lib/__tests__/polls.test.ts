@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  addPick, areaNotice, courseArgsOf, createReadyCache, newRequestId, clearPollDraft, keepPollDraft, pinnedCandidates, putHandoffPlaces, putHandoffPrompt, readPollDraft, takeHandoffPlaces, takeHandoffPrompt, withPinned, createPollsClient, dateChoices, describePollsFailure, EMPTY_CONDITIONS, leaders, manualNames, mergeConditions, optionsPayload, parseNotice,
+  addPick, areaNotice, courseStopOf, createReadyCache, directPicks, newRequestId, clearPollDraft, keepPollDraft, pinnedCandidates, putHandoffPlaces, putHandoffPrompt, readPollDraft, takeHandoffPlaces, takeHandoffPrompt, withPinned, createPollsClient, dateChoices, describePollsFailure, EMPTY_CONDITIONS, leaders, manualNames, mergeConditions, optionsPayload, parseNotice,
   pollStatus, regionChoices, removePick, savedIds, syncSaved, shareMessage, swapPick, toCandidate, toOwnerPoll, withPollsAuth, type Candidate, type PollOption,
 } from '../polls.ts';
 import { palettes } from '../../theme/tokens.ts';
@@ -175,12 +175,11 @@ test('결과와 공유 문구', () => {
 });
 
 test('정해진 곳을 코스 한 칸으로', () => {
-  const p = { kind: null, region: '성수', date: '2026-12-05' };
-  const args = courseArgsOf(p, opt(0, 1, { category: '카페' })) as { p_stops: Array<{ slot: string; source: string }>; p_course_date: string };
-  assert.equal(args.p_stops[0].slot, 'cafe');
-  assert.equal(args.p_stops[0].source, 'suggested');
-  assert.equal(args.p_course_date, '2026-12-05');
-  assert.equal(courseArgsOf(p, opt(0, 1, { lat: null, lng: null })), null);
+  const p = { kind: null };
+  const stop = courseStopOf(p, opt(0, 1, { category: '카페' }));
+  assert.equal(stop?.slot, 'cafe');
+  assert.equal(stop?.source, 'suggested');
+  assert.equal(courseStopOf(p, opt(0, 1, { lat: null, lng: null })), null);
 });
 
 test('투표 응답 해석: 링크는 https 또는 로컬만', () => {
@@ -273,4 +272,26 @@ test('준비 확인이 늦으면 마지막 상태로 정하고 빠르면 결과�
   assert.equal(await slow.soon(5), false);
   const fast = createReadyCache(async () => ({ ok: true, ready: true }));
   assert.equal(await fast.soon(1000), true);
+});
+
+test('바로 보내기: 둘 다 찜한 곳에 검색 결과만 더한다', () => {
+  const found = (n: string) => cand(n, { source: 'suggested', place_id: null, lat: 1, lng: 2, sig: '1.a' });
+  const p = { picked: [cand('비밀'), found('x'), cand('나'), found('y')], spares: [found('z'), cand('집', { manual: true })] };
+  assert.deepEqual(directPicks([cand('가')], p).map((c) => c.place_name), ['가', 'x', 'y']);
+  assert.deepEqual(directPicks([cand('가'), cand('나'), cand('다'), cand('라')], p).map((c) => c.place_name), ['가', '나', '다', '라'], '세 곳이 넘으면 더하지 않는다');
+  assert.deepEqual(directPicks([cand('가')], { picked: [cand('비밀')], spares: [] }).map((c) => c.place_name), ['가']);
+  assert.deepEqual(directPicks(['a', 'b', 'c', 'd', 'e', 'f'].map((n) => cand(n)), p).length, 5);
+});
+
+test('코스 붙이기: course_id 가 없는 서버를 구분하고 요청을 보낸다', async () => {
+  const raw = { id: 'p', title: 't', region: '성수', options: [] };
+  assert.equal('courseId' in (toOwnerPoll(raw) ?? {}), false);
+  assert.equal(toOwnerPoll({ ...raw, course_id: null })?.courseId, null);
+  assert.equal(toOwnerPoll({ ...raw, course_id: 'c' })?.courseId, 'c');
+  const sent: unknown[] = [];
+  const client = createPollsClient({ supabaseUrl: 'https://x.example', anonKey: 'k', fetch: async (_u, init) => { sent.push(JSON.parse(String(init.body))); return new Response(JSON.stringify({ ok: true, poll: { ...raw, course_id: 'c' } })); } });
+  const r = await client.course('p', 'c', ['id-a'], 'token');
+  assert.equal(r.ok && r.poll.courseId, 'c');
+  await client.course('p', null, [], 'token');
+  assert.deepEqual(sent, [{ action: 'course', pollId: 'p', courseId: 'c', confirmedPlaceIds: ['id-a'] }, { action: 'course', pollId: 'p', courseId: null, confirmedPlaceIds: [] }]);
 });

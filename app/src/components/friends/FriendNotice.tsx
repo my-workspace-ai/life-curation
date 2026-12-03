@@ -8,6 +8,7 @@ import { TextLink } from '@/components/friends/FriendUi';
 import { useSession } from '@/lib/auth';
 import { NOTICE_INTERVAL_MS, noticeCopy, PENDING_RETRY_MS, type NoticeCopy, type OverlapNotice } from '@/lib/friendAlerts';
 import { friendsApi } from '@/lib/friendsApi';
+import { keepNewOverlaps } from '@/lib/togetherPlan';
 import { fontSize, fontWeight, lineHeight, spacing, type Colors } from '@/theme/tokens';
 import { useThemedStyles } from '@/theme/useTheme';
 
@@ -17,6 +18,8 @@ import { useThemedStyles } from '@/theme/useTheme';
  */
 export function SavedOverlapCard({ postId }: { postId: string }) {
   const [copy, setCopy] = useState<NoticeCopy | null>(null);
+  const uid = useSession()?.user.id ?? null;
+  const [notices, setNotices] = useState<OverlapNotice[]>([]);
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -27,6 +30,7 @@ export function SavedOverlapCard({ postId }: { postId: string }) {
       if (!alive || !r.ok) return;
       const next = noticeCopy(r.value.notices, 'post');
       setCopy(next);
+      setNotices(r.value.notices);
       if (next && next.title !== said) {
         said = next.title;
         announce(next);
@@ -41,7 +45,7 @@ export function SavedOverlapCard({ postId }: { postId: string }) {
     };
   }, [postId]);
 
-  return copy ? <NoticeCard copy={copy} /> : null;
+  return copy ? <NoticeCard copy={copy} onOpen={() => uid && keepNewOverlaps(uid, notices)} /> : null;
 }
 
 function NoticeText({ copy }: { copy: NoticeCopy }) {
@@ -54,11 +58,14 @@ function NoticeText({ copy }: { copy: NoticeCopy }) {
   );
 }
 
-function NoticeCard({ copy }: { copy: NoticeCopy }) {
+function NoticeCard({ copy, onOpen }: { copy: NoticeCopy; onOpen: () => void }) {
   return (
     <Card>
       <NoticeText copy={copy} />
-      <Button label="둘 다 찜한 곳 보기" variant="secondary" onPress={() => router.push(copy.route as never)} />
+      <Button label="둘 다 찜한 곳 보기" variant="secondary" onPress={() => {
+          onOpen();
+          router.push(copy.route as never);
+        }} />
     </Card>
   );
 }
@@ -71,7 +78,7 @@ interface Unseen {
   notices: OverlapNotice[];
 }
 
-const UnseenContext = createContext<{ copy: NoticeCopy; close: () => void } | null>(null);
+const UnseenContext = createContext<{ copy: NoticeCopy; open: () => void; close: () => void } | null>(null);
 
 /** 안내를 놓을 수 있는 화면. 탭의 첫 화면에서만 본문 위에 자리를 만든다 */
 const TAB_ROOTS = ['/', '/my', '/course', '/settings'];
@@ -145,7 +152,7 @@ export function FriendNoticeProvider({ children }: { children: ReactNode }) {
     void friendsApi.ackNotices(unseen.notices);
   }, [visible, unseen]);
 
-  const value = useMemo(() => (visible && unseen ? { copy: unseen.copy, close: () => setFound(null) } : null), [visible, unseen]);
+  const value = useMemo(() => (visible && unseen ? { copy: unseen.copy, open: () => uid && keepNewOverlaps(uid, unseen.notices), close: () => setFound(null) } : null), [visible, unseen, uid]);
   return <UnseenContext value={value}>{children}</UnseenContext>;
 }
 
@@ -171,12 +178,12 @@ export function TabNotice({ children }: { children: ReactNode }) {
   return (
     <View style={styles.tab}>
       <View style={styles.content}>{children}</View>
-      {notice ? <TabNoticeBar copy={notice.copy} onClose={notice.close} /> : null}
+      {notice ? <TabNoticeBar copy={notice.copy} onOpen={notice.open} onClose={notice.close} /> : null}
     </View>
   );
 }
 
-function TabNoticeBar({ copy, onClose }: { copy: NoticeCopy; onClose: () => void }) {
+function TabNoticeBar({ copy, onOpen, onClose }: { copy: NoticeCopy; onOpen: () => void; onClose: () => void }) {
   const styles = useThemedStyles(makeStyles);
   const { height } = useWindowDimensions();
   return (
@@ -189,6 +196,7 @@ function TabNoticeBar({ copy, onClose }: { copy: NoticeCopy; onClose: () => void
           label="보기"
           accessibilityLabel="둘 다 찜한 곳 보기"
           onPress={() => {
+            onOpen();
             onClose();
             router.push(copy.route as never);
           }}

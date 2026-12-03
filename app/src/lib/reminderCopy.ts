@@ -13,14 +13,14 @@ export const JOSA = {
   with: ['과', '와'],
 } as const satisfies Record<string, JosaPair>;
 
-/** 마지막 글자 받침에 맞춘 조사. 한글이 아니면 '은(는)'처럼 둘 다 적는다 */
+/** 마지막 글자 받침에 맞춘 조사. 한글이 아니면 조사를 정할 수 없어 쉼표로 끊는다 */
 export function withJosa(word: string, pair: JosaPair): string {
   const last = word.trim().slice(-1);
   const code = last.charCodeAt(0);
   if (code >= 0xac00 && code <= 0xd7a3) {
     return `${word}${(code - 0xac00) % 28 === 0 ? pair[1] : pair[0]}`;
   }
-  return `${word}${pair[0]}(${pair[1]})`;
+  return `${word},`;
 }
 
 /** 지난 일수 → '5일 전' · '3주 전' · '2달 전' · '1년 전' (0일이면 '오늘') */

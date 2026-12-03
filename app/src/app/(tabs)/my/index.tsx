@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { router, useFocusEffect } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { ActivityIndicator, Alert, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 
@@ -14,6 +14,7 @@ import { AnimatedCard, cardEntering, cardLayout } from '@/components/Motion';
 import { PostCard } from '@/components/PostCard';
 import { PressableScale } from '@/components/PressableScale';
 import { signInWithKakao, useSession } from '@/lib/auth';
+import { timingParamOf } from '@/lib/backgroundShare';
 import {
   buildCollectionCards,
   refKey,
@@ -43,7 +44,10 @@ import {
   type VisitStatus,
 } from '@/lib/postFilter';
 import { syncShareReminders } from '@/lib/shareReminderSync';
+import { sampleAnalyzePath } from '@/lib/onboarding';
 import { supabase } from '@/lib/supabase';
+import { loadErrorText } from '@/lib/loadError';
+import { useForegroundFocus } from '@/lib/useForegroundFocus';
 import { fontSize, fontWeight, lineHeight, radius, size, spacing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
@@ -152,15 +156,20 @@ function SavedList({ userId }: { userId: string }) {
   // 지난번에 본 뒤 서랍으로 내려간 곳 수 (이 화면을 보는 동안 유지)
   const [dropped, setDropped] = useState(0);
 
+  /** 늦게 온 앞 목록이 새 목록을 덮어쓰지 않게 하는 요청 번호 */
+  const turn = useRef(0);
   const load = useCallback(async () => {
+    const mine = ++turn.current;
     const r = await loadSavedPosts(userId, { start: true });
+    if (mine !== turn.current) return;
     if (r.error !== null) {
       console.log(`[my] load error=${r.error}`);
-      setError(r.error);
+      setError(loadErrorText(r.error));
       return;
     }
     const at = new Date();
     const [lastSeen, dismissed] = await Promise.all([readLastSeen(userId, at), readIntroDismissed(userId)]);
+    if (mine !== turn.current) return;
     setIntroDismissed(dismissed);
     // 약속을 방금 확인했을 때만 내려간 곳을 알리고 알림을 예약한다
     if (r.holds === 'fresh') {
@@ -180,12 +189,24 @@ function SavedList({ userId }: { userId: string }) {
     setPosts(null);
   }, [userId]);
 
-  // 처음 열 때와 게시물 화면에서 돌아올 때마다 다시 읽는다 (장소 수정·삭제 반영)
-  useFocusEffect(
-    useCallback(() => {
-      void load();
-    }, [load, userId]),
-  );
+  // 처음 열 때, 게시물 화면에서 돌아올 때, 앱이 앞으로 돌아올 때 다시 읽는다 (장소 수정·삭제, 앱 밖에서 저장한 게시물). 검색어와 필터는 그대로 둔다
+  useForegroundFocus(load, NOOP);
+
+  // 알림에서 왔으면 시기 필터를 걸어 해당하는 곳만 보여 준다. 해당하는 곳이 없으면 필터는 걸리지 않는다
+  const { timing: timingParam } = useLocalSearchParams<{ timing?: string }>();
+  useEffect(() => {
+    const t = timingParamOf(timingParam);
+    if (t === null || allPosts === null) return;
+    router.setParams({ timing: undefined });
+    if (!timingOptions(splitDrawer(allPosts, new Date()).active, new Date()).some((o) => o.value === t)) return;
+    setQuery('');
+    setCategory(null);
+    setRegion(null);
+    setVisit(null);
+    setRepeatKey(null);
+    setTiming(t);
+    setFiltersOpen(true);
+  }, [timingParam, allPosts]);
 
   // 시기와 서랍은 지금 날짜 기준. 목록을 다시 읽을 때 기준 시각도 갱신한다
   const now = useMemo(() => new Date(), [allPosts]);
@@ -500,7 +521,10 @@ function SavedList({ userId }: { userId: string }) {
           <Message
             title="아직 저장한 게시물이 없어요"
             body="영상 앱에서 공유 → Life Curation을 선택하면 분석한 장소가 여기에 저장돼요."
-          />
+          >
+            <Button label="예시 영상으로 해 보기" onPress={() => router.push(sampleAnalyzePath() as never)} />
+            <Button label="홈에서 링크 붙여넣기" variant="secondary" onPress={() => router.navigate('/')} />
+          </Message>
         ) : error ? undefined : (
           <View style={styles.centerBlock}>
             <ActivityIndicator color={colors.accent} accessibilityLabel="불러오는 중" />
@@ -511,6 +535,8 @@ function SavedList({ userId }: { userId: string }) {
     />
   );
 }
+
+const NOOP = () => {};
 
 /** 내 장소 장소 행의 다녀온 장소 배지 */
 const VISITED_BADGE = { label: '다녀옴', a11yLabel: '다녀온 장소' } as const;

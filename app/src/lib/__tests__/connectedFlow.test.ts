@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { friendRowLabel, homeFriendLine, newlyConnected, overlapGain, putJustConnected, takeJustConnected, watchGain, type FriendState } from '../friends.ts';
-import { courseOfPoll, decisionMessage, homePollLine, pollInProgress, pollNextStep, pollOfPlace, upcomingDate, type OwnerPoll, type PollOption } from '../polls.ts';
+import { courseMessage, courseOfPoll, decisionMessage, homePollLine, pollInProgress, pollNextStep, pollOfCourse, pollOfPlace, sameCourse, upcomingDate, type OwnerPoll, type PollOption } from '../polls.ts';
 
 const state = (o: Partial<FriendState> = {}): FriendState => ({ profile: { nickname: '나', paused: false, hiddenUntil: null }, nextBatchAt: null, friends: [], requests: [], waiting: [], invites: [], blocks: [], past: [], ...o });
 const wait = { id: 'w1', nickname: '민지', checkCode: '1234' };
-const friend = { id: 'p1', nickname: '민지', overlapCount: 0 };
+const friend = { id: 'p1', nickname: '민지', overlapCount: 0, isNew: false };
 const MAPS = { naver_map_url: 'https://map.naver.com/p/search/a', kakao_map_url: 'https://map.kakao.com/link/search/a' };
 const opt = (position: number, o: Partial<PollOption> = {}): PollOption => ({ position, votes: 0, place_id: `id-${position}`, place_name: `집${position}`, address: null, category: null, lat: 37, lng: 127, ...MAPS, ...o });
 const NOW = new Date('2026-12-03T03:00:00Z');
@@ -26,7 +26,7 @@ test('내가 수락한 초대가 확정된 때만 연결됐다고 알린다', ()
 
 test('기다리는 동안에는 늘어난 것만 화면에 반영한다', () => {
   assert.equal(watchGain(state({ waiting: [wait] }), state()), false, '거절한 순간이 드러나지 않는다');
-  assert.equal(watchGain(state({ invites: [{ id: 'i', expiresAt: null }] }), state({ requests: [{ id: 'i', nickname: '민지' }] })), true);
+  assert.equal(watchGain(state({ invites: [{ id: 'i', expiresAt: null, direct: false }] }), state({ requests: [{ id: 'i', nickname: '민지' }] })), true);
   assert.equal(watchGain(state({ waiting: [wait] }), state({ friends: [friend] })), true);
   assert.equal(watchGain(state({ requests: [{ id: 'i', nickname: '민지' }] }), state()), false);
   assert.equal(watchGain(state({ friends: [friend] }), state()), false, '해제한 순간이 드러나지 않는다');
@@ -55,14 +55,14 @@ test('방금 연결한 안내는 그 친구 화면에서 한 번만', () => {
 });
 
 test('친구 목록과 홈의 문구', () => {
-  assert.match(friendRowLabel(0, false), /확인해요/);
-  assert.equal(friendRowLabel(3, false), '둘 다 찜한 곳 3곳');
-  assert.match(friendRowLabel(3, true), /숨기는 중/);
+  assert.match(friendRowLabel(0, state().profile), /확인해요/);
+  assert.equal(friendRowLabel(3, state().profile), '둘 다 찜한 곳 3곳');
+  assert.match(friendRowLabel(3, { nickname: '나', paused: true, hiddenUntil: null }), /숨기는 중/);
   const req = { id: 'i', nickname: '민지' };
   assert.match(homeFriendLine(state({ requests: [req], waiting: [wait], friends: [friend] })), /숫자를 입력/);
   assert.match(homeFriendLine(state({ waiting: [wait] })), /숫자를 알려/);
   assert.equal(homeFriendLine(state({ friends: [friend] })), homeFriendLine(state({ friends: [friend, { ...friend, id: 'p2' }] })), '친구 수가 드러나지 않는다');
-  assert.match(homeFriendLine(state({ invites: [{ id: 'i', expiresAt: null }] })), /수락하면/);
+  assert.match(homeFriendLine(state({ invites: [{ id: 'i', expiresAt: null, direct: false }] })), /수락하면/);
   for (const s of [null, state(), state({ requests: [req] }), state({ waiting: [wait] }), state({ friends: [friend] }), state({ past: [req] })]) assert.ok(!homeFriendLine(s).includes('민지'), '홈에는 이름이 없다');
   assert.equal(homeFriendLine(state({ past: [req] })), homeFriendLine(null), '끊긴 연결은 홈에 드러나지 않는다');
 });
@@ -99,19 +99,37 @@ test('이어서 할 일이 있는 투표', () => {
 });
 
 test('장소가 든 투표: 최근 것, 다른 곳으로 정했으면 아니다', () => {
-  assert.equal(pollOfPlace([poll({ id: 'x' }), poll({ id: 'y' })], 'id-0', NOW)?.id, 'x');
-  assert.equal(pollOfPlace([poll({ closed: true, decided: 1 })], 'id-0', NOW), null);
-  assert.equal(pollOfPlace([poll({ closed: true, decided: 0 })], 'id-0', NOW)?.id, 'p');
-  assert.equal(pollOfPlace([poll()], 'id-9', NOW), null);
+  assert.equal(pollOfPlace([poll({ id: 'x' }), poll({ id: 'y' })], 'id-0', new Map(), NOW)?.id, 'x');
+  assert.equal(pollOfPlace([poll({ closed: true, decided: 1 })], 'id-0', new Map(), NOW), null);
+  assert.equal(pollOfPlace([poll({ closed: true, decided: 0 })], 'id-0', new Map(), NOW)?.id, 'p');
+  assert.equal(pollOfPlace([poll()], 'id-9', new Map(), NOW), null);
 });
 
 test('이 투표에서 만든 코스를 다시 찾는다', () => {
-  const row = { id: 'c', title: '성수 약속', course_date: '2026-12-05', created_at: '2026-12-02T01:00:00Z', course_stops: [{ place_name: '집0', address: null }] };
-  assert.deepEqual(courseOfPoll([row], poll(), opt(0)), { id: 'c', date: '2026-12-05' });
+  const row = { id: 'c', title: '성수 약속', course_date: '2026-12-05', created_at: '2026-12-02T01:00:00Z', course_stops: [{ position: 1, place_name: '집0', address: null }, { position: 0, place_name: '집1', address: null }] };
+  assert.deepEqual(courseOfPoll([row], poll(), opt(0)), { id: 'c', date: '2026-12-05', places: ['집1', '집0'] });
   for (const bad of [
     { ...row, title: '성수 코스' }, { ...row, created_at: '2026-12-01T00:00:00Z' }, { ...row, course_stops: [] },
-    { ...row, course_stops: [{ place_name: '집0', address: '다른 주소' }] }, { ...row, course_stops: [...row.course_stops, { place_name: '집1', address: null }] },
+    { ...row, course_stops: [{ position: 0, place_name: '집0', address: '다른 주소' }] },
   ]) assert.equal(courseOfPoll([bad], poll(), opt(0)), null);
   assert.equal(courseOfPoll([row], poll({ createdAt: null }), opt(0)), null);
   assert.equal(courseOfPoll(null, poll(), opt(0)), null);
+  const stops = [{ place_name: '집1', address: null }, { place_name: '집0', address: null }];
+  assert.equal(sameCourse([row], poll(), stops, '2026-12-05')?.id, 'c');
+  assert.equal(sameCourse([row], poll(), [...stops].reverse(), '2026-12-05'), null);
+  assert.equal(sameCourse([row], poll(), stops.slice(0, 1), '2026-12-05'), null);
+  assert.equal(sameCourse([row], poll(), stops, null), null);
+});
+
+test('코스를 보내는 글에는 장소 이름과 순서, 날짜, 투표 링크만 있다', () => {
+  const now = new Date('2026-12-03T03:00:00Z');
+  const p = { shareUrl: 'https://p.example/p/abc' };
+  assert.equal(courseMessage(p, { date: '2026-12-05', places: ['집1', '집0'] }, now), '시들기 전에, 같이 가요 🌷\n\n우리 코스예요.\n1. 집1\n2. 집0\n12월 5일 (토)\n\nhttps://p.example/p/abc');
+  assert.equal(courseMessage(p, { date: null, places: ['집0'] }, now), '시들기 전에, 같이 가요 🌷\n\n우리 코스예요.\n1. 집0\n\nhttps://p.example/p/abc');
+  assert.equal(courseMessage({ shareUrl: null }, { date: null, places: ['집0'] }), null);
+});
+
+test('코스를 보여 주는 투표를 찾는다', () => {
+  assert.equal(pollOfCourse([poll({ id: 'x' }), poll({ id: 'y', courseId: 'c' })], 'c')?.id, 'y');
+  assert.equal(pollOfCourse([poll({ courseId: null })], 'c'), null);
 });

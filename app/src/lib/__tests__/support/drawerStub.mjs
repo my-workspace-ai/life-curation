@@ -1,6 +1,6 @@
 // 서랍 테스트용 가짜 알림·저장소·Supabase
 /** @type {any} */
-export const ctl = { session: { user: { id: 'u' } }, permission: 'granted', rows: [], rpc: {}, calls: [], selects: [], listeners: [], onSchedule: null };
+export const ctl = { session: { user: { id: 'u' } }, permission: 'granted', rows: [], rpc: {}, calls: [], selects: [], listeners: [], onSchedule: null, stored: null };
 /** @type {Map<string, any>} */
 export const scheduled = new Map();
 /** @type {Map<string, any>} */
@@ -22,9 +22,13 @@ export async function scheduleNotificationAsync(n) {
 }
 export const readNotificationPermission = async () => ctl.permission;
 
+export const readStoredSession = async () => ctl.stored;
+
+export const ensureNotificationPermission = async () => (ctl.calls.push('ask'), ctl.permission);
+export const authDeps = { getAccessToken: async () => (ctl.session ? 't' : null), refreshAccessToken: async () => null };
 export const SUPABASE_URL = 'http://x';
 const query = () => {
-  const q = { select: (s) => (ctl.selects.push(s), q), eq: () => q, order: () => q, then: (f, r) => Promise.resolve(ctl.rows).then((data) => ({ data, error: null })).then(f, r) };
+  const q = { select: (s) => (ctl.selects.push(s), q), eq: () => q, order: () => q, limit: () => q, abortSignal: () => q, in: () => q, then: (f, r) => Promise.resolve(ctl.rows).then((data) => ({ data, error: null })).then(f, r) };
   return q;
 };
 export const supabase = {

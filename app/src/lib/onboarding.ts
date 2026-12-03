@@ -1,20 +1,26 @@
 /**
- * 첫 실행 안내(온보딩) 판정 — 순수 함수 (react-native import 금지, Node 테스트용).
+ * 첫 실행 마법사 판정 — 순수 함수 (react-native import 금지, Node 테스트용).
  *
- * - 완료 여부는 AsyncStorage 플래그(ONBOARDING_DONE_KEY)로 본다. 읽다가 실패하면 'unknown' 으로 보고 안내를 건너뛴다
- *   (안내 때문에 앱을 못 쓰게 되면 안 된다).
- * - 딥링크(공유·단축어·로그인 콜백·게시물·내 장소 등 어떤 링크든)로 처음 열렸으면 그 화면을 먼저 보여 주고,
- *   안내는 다음 실행에 띄운다 (플래그를 저장하지 않으므로 다음 실행에 다시 판정한다).
- *   판정 시점에는 라우터가 딥링크를 아직 반영하지 않아 pathname 이 '/' 일 수 있으므로 초기 URL 로 판단한다.
+ * - 완료는 v2 플래그로 본다. v1 을 마쳤거나 로그인 세션이 있으면 이미 쓰던 회원이라 다시 띄우지 않는다.
+ * - 진행 중인 단계가 저장돼 있으면 로그인 여부와 관계없이 그 단계부터 잇는다.
+ * - 읽다가 실패하면 'unknown' 으로 보고 건너뛴다 (안내 때문에 앱을 못 쓰게 되면 안 된다).
+ * - 딥링크(공유·단축어·초대·게시물 등)로 처음 열렸으면 그 화면을 먼저 보여 준다. 판정 시점에는 라우터가 딥링크를
+ *   아직 반영하지 않아 pathname 이 '/' 일 수 있으므로 초기 URL 로 판단한다.
+ *   초대로 연결하면 그 화면이 완료로 남긴다 (friends/join.tsx).
  */
 import { isAnalyzeDeepLink } from './analyzeDeepLink.ts';
 import { isAuthCallbackPath } from './authCallback.ts';
 
-/** AsyncStorage 키. 안내 내용을 크게 바꾸면 v2 로 올려 한 번 더 보여 준다 */
-export const ONBOARDING_DONE_KEY = 'onboarding.v1.done';
+/** AsyncStorage 키 */
+export const ONBOARDING_V1_KEY = 'onboarding.v1.done';
+export const ONBOARDING_DONE_KEY = 'onboarding.v2.done';
+export const ONBOARDING_STEP_KEY = 'onboarding.v2.step';
 export const ONBOARDING_DONE_VALUE = '1';
 
-/** 안내 마지막 장의 "예시 영상으로 해 보기" 링크 (캡션에 부산 가게 정보가 있는 실제 릴스) */
+/** 1 소개와 로그인 → 2 첫 저장 → 3 친구에게 보내기 */
+export const ONBOARDING_STEPS = 3;
+
+/** 마법사의 "예시 영상으로 해 보기" 링크 (캡션에 부산 가게 정보가 있는 실제 릴스) */
 export const ONBOARDING_SAMPLE_URL = 'https://www.instagram.com/reel/Des4beYB3_V/';
 
 /** 예시 링크로 분석 화면을 여는 라우터 경로 */
@@ -33,12 +39,32 @@ export function parseOnboardingFlag(raw: unknown): Exclude<OnboardingState, 'unk
   return typeof raw === 'string' && raw.trim() !== '' ? 'done' : 'pending';
 }
 
+/** 저장된 단계(0부터). 없거나 값이 이상하면 null */
+export function parseOnboardingStep(raw: unknown): number | null {
+  if (typeof raw !== 'string' || !/^\d$/.test(raw)) return null;
+  const n = Number(raw);
+  return n < ONBOARDING_STEPS ? n : null;
+}
+
 /** 플래그를 읽는다. 읽기에 실패하면 'unknown' (안내를 건너뛴다) */
-export async function loadOnboardingState(storage: OnboardingStorage): Promise<OnboardingState> {
+export async function loadOnboardingState(storage: OnboardingStorage, hasSession: () => Promise<boolean>): Promise<OnboardingState> {
   try {
-    return parseOnboardingFlag(await storage.getItem(ONBOARDING_DONE_KEY));
+    if (parseOnboardingFlag(await storage.getItem(ONBOARDING_DONE_KEY)) === 'done') return 'done';
+    if (parseOnboardingStep(await storage.getItem(ONBOARDING_STEP_KEY)) !== null) return 'pending';
+    if (parseOnboardingFlag(await storage.getItem(ONBOARDING_V1_KEY)) === 'done') return 'done';
+    return (await hasSession()) ? 'done' : 'pending';
   } catch {
     return 'unknown';
+  }
+}
+
+/** 마법사를 열 때 시작할 단계. 다시 보기(완료한 뒤)는 처음부터 */
+export async function loadOnboardingStep(storage: OnboardingStorage): Promise<number> {
+  try {
+    if (parseOnboardingFlag(await storage.getItem(ONBOARDING_DONE_KEY)) === 'done') return 0;
+    return parseOnboardingStep(await storage.getItem(ONBOARDING_STEP_KEY)) ?? 0;
+  } catch {
+    return 0;
   }
 }
 
@@ -86,14 +112,4 @@ export function shouldShowOnboarding({ state, initialUrl, pathname }: Onboarding
   if (isLaunchDeepLink(initialUrl)) return false;
   if (pathname && pathname !== '/') return false;
   return true;
-}
-
-/** 안내 장 수. 마지막 장에서만 "해 보기"·"나중에"를 보인다 */
-export const ONBOARDING_PAGE_COUNT = 3;
-
-/** 스크롤 위치 → 현재 장 번호 (0부터, 범위 안으로 자른다) */
-export function pageIndexFromOffset(offsetX: number, pageWidth: number, count: number = ONBOARDING_PAGE_COUNT): number {
-  if (!(pageWidth > 0) || !Number.isFinite(offsetX)) return 0;
-  const i = Math.round(offsetX / pageWidth);
-  return Math.max(0, Math.min(count - 1, i));
 }

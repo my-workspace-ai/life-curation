@@ -25,6 +25,8 @@ export const PARTY_SIZE_MAX = 20;
 
 export const SAVE_COURSE_RPC = 'save_course';
 export const SET_COURSE_STATUS_RPC = 'set_course_status';
+/** 저장한 코스의 날짜 바꾸기 (20261203020000) */
+export const SET_COURSE_DATE_RPC = 'set_course_date';
 export const SAVE_STOP_REVIEW_RPC = 'save_stop_review';
 
 /** 코스 미리보기 한 칸 (서버 CourseStop 그대로, save_course 에 다시 보낸다) */
@@ -55,6 +57,10 @@ export interface CoursePlan {
   missing: CourseSlot[];
   totalDistanceM: number;
   taste: CourseTaste;
+  /** 정한 곳이 놓인 칸. 정한 곳 주변에서 짤 수 없는 서버면 null */
+  anchorSlot?: CourseSlot | null;
+  /** 칸마다 바꿔 넣을 곳 */
+  alternatives?: Partial<Record<CourseSlot, CourseStop[]>>;
 }
 
 /** 취향 문장 최대 길이 (서버와 같음) */
@@ -115,6 +121,15 @@ export function toCourseStop(raw: unknown): CourseStop | null {
   };
 }
 
+function toAlternatives(raw: unknown): Partial<Record<CourseSlot, CourseStop[]>> {
+  const out: Partial<Record<CourseSlot, CourseStop[]>> = {};
+  for (const slot of isObject(raw) ? SLOT_ORDER : []) {
+    const list = (raw as Record<string, unknown>)[slot];
+    if (Array.isArray(list)) out[slot] = list.map(toCourseStop).filter((s): s is CourseStop => s !== null);
+  }
+  return out;
+}
+
 /** course 성공 본문 → CoursePlan. course·stops 모양이 다르면 null (INVALID_RESPONSE) */
 export function parseCourseBody(body: Record<string, unknown>): CoursePlan | null {
   const c = body.course;
@@ -128,6 +143,7 @@ export function parseCourseBody(body: Record<string, unknown>): CoursePlan | nul
     missing,
     totalDistanceM: total !== null && total >= 0 ? Math.round(total) : stops.reduce((s, x) => s + (x.leg_distance_m ?? 0), 0),
     taste: toTaste(c.taste),
+    ...(isSlot(c.anchor_slot) ? { anchorSlot: c.anchor_slot, alternatives: toAlternatives(c.alternatives) } : {}),
   };
 }
 
@@ -262,8 +278,9 @@ const STOP_COLUMNS =
 /**
  * activated_at 은 코스 활성화 마이그레이션(20261202140000), reviews.body_public 은 공개 코스 마이그레이션(20261202150000) 이후 컬럼
  */
+/** 담은 코스의 received_token(20261203030000)은 없는 서버가 있어 코스 열은 모두 읽는다 (본인 행만) */
 export const COURSES_SELECT =
-  'id, title, region_label, course_date, transport, party_size, status, activated_at, is_public, total_distance_m, created_at, ' +
+  '*, ' +
   `course_stops(${STOP_COLUMNS}, reviews(id, rating, body, body_public, visited_at, updated_at))`;
 
 /** 위 마이그레이션 전 서버용 (1차 컬럼만) */
@@ -309,6 +326,8 @@ export interface SavedCourse {
   isPublic: boolean;
   totalDistanceM: number;
   createdAt: string | null;
+  /** 링크에서 담은 약속의 token. 내 코스면 null, 담기와 날짜 바꾸기가 없는 서버면 undefined */
+  receivedToken?: string | null;
   stops: SavedCourseStop[];
 }
 
@@ -348,6 +367,7 @@ export function toSavedCourse(raw: unknown): SavedCourse | null {
     isPublic: raw.is_public === true,
     totalDistanceM: num(raw.total_distance_m) ?? 0,
     createdAt: str(raw.created_at),
+    ...('received_token' in raw ? { receivedToken: str(raw.received_token) } : {}),
     stops,
   };
 }
