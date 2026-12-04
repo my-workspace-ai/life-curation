@@ -3,6 +3,7 @@ import { router } from 'expo-router';
 import { AccessibilityInfo, ActivityIndicator, Alert, Switch } from 'react-native';
 
 import { Button } from '@/components/Button';
+import { ConnectRequests } from '@/components/friends/ConnectRequests';
 import { EveningAlertSetting } from '@/components/friends/EveningAlertSetting';
 import { InviteComposer, sendInvite } from '@/components/friends/InviteComposer';
 import { CheckCode, Divider, Field, FieldGroup, FriendErrorMessage, FriendRow, FriendScreen, FriendSection, LinkRow, Muted, Name, TextLink } from '@/components/friends/FriendUi';
@@ -245,6 +246,8 @@ function Friends() {
 
   return (
     <>
+      <ConnectRequests state={state} onChanged={load} />
+
       <Muted>서로 동의한 친구와 둘 다 찜한 곳만 보여요. 각자의 나머지 목록은 보이지 않아요.</Muted>
 
       {state.friends

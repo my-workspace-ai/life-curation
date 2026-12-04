@@ -4,6 +4,7 @@
  */
 import { parseRetryAfter } from './analyzeClient.ts';
 import type { CourseSlot, CourseStop } from './course.ts';
+import { parseConnectRequests, type ConnectRequest } from './connect.ts';
 import type { PollCourse } from './courseSaver.ts';
 import { courseDateOptions, formatCourseDate } from './course.ts';
 import { ownCourseId, pollIdOfOwnCourse } from './ownCourses.ts';
@@ -99,6 +100,8 @@ export interface OwnerPoll {
   planDateMax?: string | null;
   /** 지금 보낸 상태인 친구 연결. undefined = 친구에게 보낼 수 없는 서버 */
   sentPairIds?: string[];
+  /** sentPairIds 가운데 약속을 담은 친구 연결. undefined = 담음 표시가 없는 서버 */
+  savedPairIds?: string[];
   /** 투표 중에 보냈고 정한 뒤 다시 보내지 않은 친구 연결. null = 투표를 친구에게 보낼 수 없는 서버 */
   votePairIds?: string[] | null;
   /** 약속 시간 "HH:MM". undefined = 시간, 바로 약속, 취소를 모르는 서버 */
@@ -123,7 +126,7 @@ export type KakaoState = 'ok' | 'partial' | 'fail' | 'off';
 export type PollsErrorCode =
   | 'BAD_REQUEST' | 'AUTH_REQUIRED' | 'FORBIDDEN' | 'NOT_FOUND' | 'CONFIRM_REQUIRED' | 'LIMIT_EXCEEDED' | 'CLOSED' | 'RATE_LIMITED'
   | 'OWN_POLL' | 'NOT_DECIDED' | 'NOT_REPLACEABLE'
-  | 'CONFIG_MISSING' | 'SEARCH_FAILED' | 'SERVICE_UNAVAILABLE'
+  | 'CONFIG_MISSING' | 'NICKNAME_REQUIRED' | 'NOT_READY' | 'SEARCH_FAILED' | 'SERVICE_UNAVAILABLE'
   // 앱 쪽에서만 생기는 실패
   | 'NOT_DEPLOYED' | 'TIMEOUT' | 'NETWORK_ERROR' | 'INVALID_RESPONSE';
 
@@ -137,7 +140,7 @@ type Ok<T> = { ok: true } & T;
 
 const SERVER_CODES: ReadonlySet<string> = new Set([
   'BAD_REQUEST', 'AUTH_REQUIRED', 'FORBIDDEN', 'NOT_FOUND', 'CONFIRM_REQUIRED', 'LIMIT_EXCEEDED', 'CLOSED', 'RATE_LIMITED', 'CONFIG_MISSING', 'SEARCH_FAILED', 'SERVICE_UNAVAILABLE',
-  'OWN_POLL', 'NOT_DECIDED', 'NOT_REPLACEABLE',
+  'OWN_POLL', 'NOT_DECIDED', 'NOT_REPLACEABLE', 'NICKNAME_REQUIRED', 'NOT_READY',
 ]);
 
 type Obj = Record<string, unknown>;
@@ -206,6 +209,7 @@ export function toOwnerPoll(raw: unknown): OwnerPoll | null {
     ...('decided_title' in raw ? { decidedTitle: str(raw.decided_title) } : {}),
     ...('plan_date' in raw ? { planDate: str(raw.plan_date), planDateMax: str(raw.plan_date_max) } : {}),
     ...(Array.isArray(raw.sent_pair_ids) ? { sentPairIds: list(raw.sent_pair_ids, str) } : {}),
+    ...(Array.isArray(raw.saved_pair_ids) ? { savedPairIds: list(raw.saved_pair_ids, str) } : {}),
     ...('plan_time' in raw ? { planTime: planTime(raw.plan_time), direct: raw.direct === true, cancelledAt: str(raw.cancelled_at), cancelledPosition: num(raw.cancelled_position) } : {}),
     votePairIds: Array.isArray(raw.vote_pair_ids) ? list(raw.vote_pair_ids, str) : null,
   };
@@ -355,12 +359,28 @@ export function createPollsClient(config: PollsConfig) {
       const inbox = parseInbox(r.body);
       return inbox ? { ok: true, inbox } : fail('INVALID_RESPONSE');
     },
-    /** 링크의 약속을 내 코스로 담는다. 같은 링크를 다시 담으면 먼저 담은 코스를 돌려준다 */
-    async receive(linkToken: string, replace: boolean, token: string | null): Promise<Ok<{ courseId: string; created: boolean }> | PollsFailure> {
-      const r = await call(replace ? { action: 'receive', token: linkToken, replace: true } : { action: 'receive', token: linkToken }, token);
+    /** 링크의 약속을 내 코스로 담는다. 같은 링크를 다시 담으면 먼저 담은 코스를 돌려준다. notify 는 담으면 보낸 친구에게 보인다는 안내를 보여 준 때만 true */
+    async receive(linkToken: string, replace: boolean, token: string | null, notify = false): Promise<Ok<{ courseId: string; created: boolean }> | PollsFailure> {
+      const r = await call({ action: 'receive', token: linkToken, ...(replace ? { replace: true } : {}), ...(notify ? { notify: true } : {}) }, token);
       if (!r.ok) return r;
       const courseId = str(r.body.courseId);
       return courseId ? { ok: true, courseId, created: r.body.created === true } : fail('INVALID_RESPONSE');
+    },
+    /** 링크로 담은 약속을 보낸 사람에게 연결을 요청한다. 다시 보내도 하나만 남는다 */
+    async connectRequest(linkToken: string, nickname: string, token: string | null): Promise<{ ok: true } | PollsFailure> {
+      const r = await call({ action: 'connect_request', token: linkToken, nickname }, token);
+      return r.ok ? { ok: true } : r;
+    },
+    async connectRequests(token: string | null): Promise<Ok<{ requests: ConnectRequest[] }> | PollsFailure> {
+      const r = await call({ action: 'connect_requests' }, token);
+      if (!r.ok) return r;
+      const requests = parseConnectRequests(r.body.requests);
+      return requests ? { ok: true, requests } : fail('INVALID_RESPONSE');
+    },
+    /** nickname 은 아직 이름을 정하지 않았을 때만 보낸다. pairId = 수락해 연결된 친구 */
+    async connectAnswer(requestId: string, accept: boolean, nickname: string | null, token: string | null): Promise<Ok<{ pairId: string | null }> | PollsFailure> {
+      const r = await call({ action: 'connect_answer', requestId, accept, ...(nickname === null ? {} : { nickname }) }, token);
+      return r.ok ? { ok: true, pairId: str(r.body.pair_id) } : r;
     },
     async dismiss(shareId: string, token: string | null): Promise<{ ok: true } | PollsFailure> {
       const r = await call({ action: 'dismiss', shareId }, token);
@@ -416,6 +436,8 @@ const FAILURE: Record<PollsErrorCode, { title: string; message: string }> = {
   CLOSED: { title: '마감된 투표예요', message: '새 투표를 만들어 주세요.' },
   RATE_LIMITED: { title: '요청이 너무 많아요', message: '잠시 후 다시 시도해 주세요.' },
   CONFIG_MISSING: { title: '추천과 투표를 준비하고 있어요', message: '서버 설정이 끝나면 쓸 수 있어요.' },
+  NICKNAME_REQUIRED: { title: '이름을 정해 주세요', message: '친구에게 보일 이름을 정하고 다시 눌러 주세요.' },
+  NOT_READY: { title: '아직 쓸 수 없어요', message: '서버 업데이트가 끝나면 쓸 수 있어요.' },
   SEARCH_FAILED: { title: '장소를 찾지 못했어요', message: '잠시 후 다시 시도해 주세요.' },
   SERVICE_UNAVAILABLE: { title: '잠시 후 다시 시도해 주세요', message: '서버에 일시적인 문제가 있어요.' },
   NOT_DEPLOYED: { title: '아직 쓸 수 없어요', message: '서버 업데이트가 끝나면 쓸 수 있어요.' },

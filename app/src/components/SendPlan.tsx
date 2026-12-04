@@ -9,7 +9,7 @@ import type { FriendState } from '@/lib/friends';
 import { friendsApi } from '@/lib/friendsApi';
 import { alertFailure, haptic } from '@/lib/haptics';
 import { pollsClient, withPollsAuth, type OwnerPoll } from '@/lib/polls';
-import { againIfLost, canSendToApp, deliverPlan, describePlanFailure, describeSendFailure, preselected, reachedIds, SEND_UNSURE, sendOrder, sentIds, sentLine, withSent } from '@/lib/receivedPlans';
+import { againIfLost, canSendToApp, deliverPlan, describePlanFailure, describeSendFailure, preselected, reachedIds, SEND_UNSURE, sendOrder, sentIds, sentLines, withSent } from '@/lib/receivedPlans';
 import { fontSize, fontWeight, radius, spacing, type Colors } from '@/theme/tokens';
 import { useThemedStyles } from '@/theme/useTheme';
 
@@ -120,7 +120,7 @@ export function useSendPlan({ poll, draft = false, onPoll, here, from = null }: 
     if (r.ok) {
       const now = latest.current ?? target;
       const keep = (list: string[]) => list.filter((id) => !ids.includes(id));
-      onPoll({ ...now, ...(now.sentPairIds ? { sentPairIds: keep(now.sentPairIds) } : {}), ...(now.votePairIds ? { votePairIds: keep(now.votePairIds) } : {}) });
+      onPoll({ ...now, ...(now.sentPairIds ? { sentPairIds: keep(now.sentPairIds) } : {}), ...(now.savedPairIds ? { savedPairIds: keep(now.savedPairIds) } : {}), ...(now.votePairIds ? { votePairIds: keep(now.votePairIds) } : {}) });
       if (here()) haptic('selection');
     } else if (here()) {
       const d = describePlanFailure(r, { title: '취소했는지 확인하지 못했어요', message: '잠시 뒤 다시 눌러 주세요.' });
@@ -134,7 +134,9 @@ export function useSendPlan({ poll, draft = false, onPoll, here, from = null }: 
   const ids = left.filter((f) => picked.has(f.id)).map((f) => f.id);
   /** 약속을 앱에서 볼 수 있는 친구 (투표로 보낸 친구 포함) */
   const reached = (poll ? reachedIds(poll) : []).filter((id) => friends === null || friends.some((f) => f.id === id));
-  const line = can ? sentLine(list, reached, poll?.decided === null ? '투표를' : '') : null;
+  /** 보낸 친구와 담은 친구. 담은 친구는 정한 약속에만 있다 */
+  const saved = poll !== null && poll.decided !== null ? poll.savedPairIds : undefined;
+  const lines = can ? sentLines(list, reached, saved, poll?.decided === null ? '투표를' : '') : [];
   /** 정하기 전에 투표를 보냈고 약속은 보내지 않은 친구 */
   const voted = poll !== null && poll.decided !== null ? left.filter((f) => poll.votePairIds?.includes(f.id)) : [];
 
@@ -153,7 +155,7 @@ export function useSendPlan({ poll, draft = false, onPoll, here, from = null }: 
       ) : null}
       {list.filter((f) => sent.includes(f.id)).map((f) => (
         <View key={f.id}>
-          <Muted>{sentLine([f], [f.id], poll?.decided === null ? '투표를' : '')}</Muted>
+          <Muted>{sentLines([f], [f.id], saved, poll?.decided === null ? '투표를' : '')[0]}</Muted>
           <TextLink label="보내기 취소" accessibilityLabel={`${f.nickname} 님에게 보내기 취소`} disabled={working} onPress={() => void unsend([f.id])} />
         </View>
       ))}
@@ -177,11 +179,11 @@ export function useSendPlan({ poll, draft = false, onPoll, here, from = null }: 
   /** 보낸 상태와 시트. 여러 친구에게 보냈으면 시트에서 고른다 */
   const status = (onManage: () => void): ReactNode => (
     <>
-      {line ? (
+      {lines.length > 0 ? (
         <View>
-          <Muted>{line}</Muted>
+          {lines.map((l) => <Muted key={l}>{l}</Muted>)}
           <LinkRow>
-            <TextLink label={working ? '취소하는 중…' : '보내기 취소'} accessibilityLabel={`${line}, 보내기 취소`} disabled={working} onPress={() => reached.length === 1 ? void unsend(reached) : onManage()} />
+            <TextLink label={working ? '취소하는 중…' : '보내기 취소'} accessibilityLabel={`${lines.join(', ')}, 보내기 취소`} disabled={working} onPress={() => reached.length === 1 ? void unsend(reached) : onManage()} />
           </LinkRow>
         </View>
       ) : null}

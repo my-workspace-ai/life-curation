@@ -2,7 +2,7 @@ import { dateDayNumber } from './localDay';
 import type { PollCourse } from './courseSaver';
 import { findPollCourse, setCourseDate } from './pollCourseApi';
 import { authDeps } from './auth';
-import { planDateOf, pollOfCourse, pollsClient, withPollsAuth, type OwnerPoll } from './polls';
+import { planDateOf, pollOfCourse, pollsClient, usedByOther, withPollsAuth, type OwnerPoll } from './polls';
 
 /** 취소한 약속에서 만든 내 코스의 날짜를 비운다. before 는 취소하기 전의 약속. 다른 약속에도 붙인 코스는 그대로 둔다. 비우지 못했으면 false */
 export async function clearPlanDates(before: OwnerPoll): Promise<boolean> {
@@ -15,6 +15,6 @@ export async function clearPlanDates(before: OwnerPoll): Promise<boolean> {
   if (courses.length === 0) return true;
   const mine = await withPollsAuth((t) => pollsClient.mine(t), authDeps);
   if (!mine.ok) return false;
-  const results = await Promise.all(courses.filter((c) => !pollOfCourse(mine.polls, c.id)).map((c) => setCourseDate(c.id, null)));
+  const results = await Promise.all(courses.filter((c) => !pollOfCourse(mine.polls, c.id) && !usedByOther(c.id, before.id, mine.polls)).map((c) => setCourseDate(c.id, null)));
   return results.every((r) => r === null);
 }

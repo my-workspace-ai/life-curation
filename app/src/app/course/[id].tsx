@@ -10,6 +10,7 @@ import { KeyboardFormScroll } from '@/components/KeyboardForm';
 import { LoginPrompt } from '@/components/LoginPrompt';
 import { Message } from '@/components/Message';
 import { Appear } from '@/components/Motion';
+import { ConnectOffer } from '@/components/friends/ConnectOffer';
 import { AlertOffer } from '@/components/friends/AlertOffer';
 import { LinkRow, TextLink } from '@/components/friends/FriendUi';
 import { DateChips } from '@/components/DateChips';
@@ -18,6 +19,8 @@ import { PressableScale } from '@/components/PressableScale';
 import { ReviewEditor } from '@/components/ReviewEditor';
 import { useSendPlan } from '@/components/SendPlan';
 import { authDeps, useSession } from '@/lib/auth';
+import { canOfferConnect, SAVED_NOTICE, showsSaved } from '@/lib/connect';
+import { connectOffers } from '@/lib/connectStore';
 import {
   classifyCourseError,
   describeCourseError,
@@ -187,6 +190,10 @@ export default function CourseDetailScreen() {
   const [sent, setSent] = useState(false);
   /** 담은 약속을 보낸 친구 */
   const [sender, setSender] = useState<string | null>(null);
+  /** 링크로만 담아 보낸 사람과 연결을 권할 수 있다 */
+  const [connectable, setConnectable] = useState(false);
+  /** 다시 담은 횟수 */
+  const [round, setRound] = useState(0);
   /** 담은 약속이 취소됐다. 받은 약속을 읽기 전에는 코스 행의 값을 사용한다 */
   const [cancelNotice, setCancelNotice] = useState<{ plan: CancelledPlan | null } | null>(null);
   const cancelled = cancelNotice !== null || course?.receivedCancelled === true;
@@ -392,6 +399,7 @@ export default function CourseDetailScreen() {
     setSelection({ selectedId: null, editingId: null });
     setDrafts({});
     rowTop.current.clear();
+    setRound((n) => n + 1);
     void load();
     refreshPlanReminders();
   };
@@ -614,7 +622,7 @@ export default function CourseDetailScreen() {
   ) : null;
   const content = course ? (
     <>
-      {course.receivedToken ? <ReceivedChange key={`received:${course.id}`} courseId={course.id} token={course.receivedToken} onReplaced={reloadReceived} onTime={setPlanTime} onCancelled={setCancelNotice} onSender={setSender} /> : null}
+      {course.receivedToken ? <ReceivedChange key={`received:${course.id}`} courseId={course.id} token={course.receivedToken} onReplaced={reloadReceived} onTime={setPlanTime} onCancelled={setCancelNotice} onSender={setSender} userId={session.user.id} onConnectable={setConnectable} /> : null}
       {cancelled && course.receivedToken ? (
         <View style={[styles.card, styles.activeCard]}>
           <Text style={styles.activeTitle} accessibilityLiveRegion="polite">취소된 약속이에요</Text>
@@ -637,6 +645,7 @@ export default function CourseDetailScreen() {
         onDone={() => void toggleDone()}
       />
       {sendRoute && course.status === 'planned' && stage !== 'past' && stage !== 'reviewed' ? <Button label="친구에게 보내기" variant={stage === 'start' || sent ? 'secondary' : 'primary'} accessibilityHint="날짜와 친구를 골라 이 코스를 보내요" onPress={() => router.push(sendRoute as never)} /> : null}
+      {course.receivedToken && connectable && !cancelled ? <ConnectOffer key={`connect:${session.user.id}:${course.receivedToken}`} session={session} token={course.receivedToken} round={round} onFocus={() => setSnap('full')} /> : null}
       {course.receivedToken && course.status === 'planned' && !cancelled ? <AlertOffer key={session.user.id} userId={session.user.id} place="course" plan={course.date !== null} /> : null}
       <View
         onLayout={(e) => {
@@ -968,7 +977,9 @@ function CourseDate({ course, startOpen, max, poll, time, onTime, onOpen, onChan
 }
 
 /** 담은 약속이 바뀌었으면 다시 담기. 시작했거나 후기를 쓴 코스는 서버가 다시 담지 않는다 */
-function ReceivedChange({ courseId, token, onReplaced, onTime, onCancelled, onSender }: {
+function ReceivedChange({ courseId, token, onReplaced, onTime, onCancelled, onSender, userId, onConnectable }: {
+  userId: string;
+  onConnectable: (yes: boolean) => void;
   onSender: (nickname: string | null) => void;
   courseId: string;
   token: string;
@@ -978,6 +989,8 @@ function ReceivedChange({ courseId, token, onReplaced, onTime, onCancelled, onSe
 }) {
   const styles = useThemedStyles(makeStyles);
   const [plan, setPlan] = useState<ReceivedPlan | null>(null);
+  /** 다시 담으면 보낸 친구에게 보인다고 안내한다 */
+  const [notify, setNotify] = useState(false);
   const [busy, setBusy] = useState(false);
   const running = useRef(false);
   const turn = useRef(0);
@@ -987,12 +1000,14 @@ function ReceivedChange({ courseId, token, onReplaced, onTime, onCancelled, onSe
       void peekInbox().then((box) => {
         if (mine !== turn.current || running.current || !box) return;
         setPlan(changedPlan(box, courseId));
+        setNotify(showsSaved(box, token));
+        onConnectable(canOfferConnect(box, token));
         const received = box.plans.find((p) => p.courseId === courseId);
         onTime(received?.time ?? null);
         onSender(box.shares?.find((s) => s.token === token)?.nickname ?? received?.nickname ?? null);
         onCancelled(cancelledCourseIds(box).has(courseId) ? { plan: cancelledOfCourse(box, courseId) } : null);
       }).catch(() => undefined);
-    }, [courseId, token, onTime, onCancelled, onSender]),
+    }, [courseId, token, onTime, onCancelled, onSender, onConnectable]),
     useCallback(() => { turn.current += 1; }, []),
   );
   if (!plan) return null;
@@ -1001,7 +1016,7 @@ function ReceivedChange({ courseId, token, onReplaced, onTime, onCancelled, onSe
     running.current = true;
     turn.current += 1;
     setBusy(true);
-    const r = await againIfLost(() => withPollsAuth((t) => pollsClient.receive(token, true, t), authDeps));
+    const r = await againIfLost(() => withPollsAuth((t) => pollsClient.receive(token, true, t, notify), authDeps));
     running.current = false;
     setBusy(false);
     if (!r.ok) {
@@ -1009,6 +1024,7 @@ function ReceivedChange({ courseId, token, onReplaced, onTime, onCancelled, onSe
       return alertFailure(d.title, d.message);
     }
     haptic('success');
+    await connectOffers.put(userId, token);
     setPlan(null);
     onTime(plan.linkTime ?? null);
     onReplaced();
@@ -1018,6 +1034,7 @@ function ReceivedChange({ courseId, token, onReplaced, onTime, onCancelled, onSe
       <Text style={styles.activeTitle} accessibilityLiveRegion="polite">약속이 바뀌었어요</Text>
       {planChangeLine(plan) ? <Text style={styles.muted}>{planChangeLine(plan)}</Text> : null}
       <Text style={styles.muted} lineBreakStrategyIOS="hangul-word">다시 담으면 장소와 순서, 날짜가 지금 약속대로 바뀌어요.</Text>
+      {notify ? <Text style={styles.muted} lineBreakStrategyIOS="hangul-word">{SAVED_NOTICE}</Text> : null}
       <Button label={busy ? '담는 중…' : '다시 담기'} onPress={() => void again()} disabled={busy} />
     </View>
   );

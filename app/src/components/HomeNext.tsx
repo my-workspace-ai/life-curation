@@ -5,6 +5,8 @@ import { AccessibilityInfo, Keyboard, StyleSheet } from 'react-native';
 import { Card } from '@/components/Card';
 import { Divider, FriendRow, LinkRow, TextLink } from '@/components/friends/FriendUi';
 import { NextTogether } from '@/components/NextTogether';
+import { homeConnectLine } from '@/lib/connect';
+import { peekConnectRequests } from '@/lib/connectApi';
 import type { FriendState } from '@/lib/friends';
 import { friendsApi } from '@/lib/friendsApi';
 import { homeAppointments, homeChangedLine, homeMissedLine, homeOverlapLine, homeReceivedLines, homeTimingLines, shownPolls, type HomeLine, type HomeMissedLine } from '@/lib/homeNext';
@@ -26,6 +28,8 @@ interface Found {
   received: HomeLine[];
   changed: HomeLine | null;
   cancelled: HomeLine | null;
+  /** 받은 연결 요청 */
+  connect: HomeLine | null;
 }
 
 export interface HomeNextHandle {
@@ -33,7 +37,7 @@ export interface HomeNextHandle {
 }
 
 /**
- * 홈의 다음 할 일: 오늘과 다가오는 약속, 바뀌거나 취소된 약속, 받은 약속과 투표, 다녀왔는지 물을 지난 약속, 곧 끝나거나 곧 잊힐 곳, 둘 다 찜한 곳, 진행 중인 투표.
+ * 홈의 다음 할 일: 오늘과 다가오는 약속, 바뀌거나 취소된 약속, 받은 약속과 투표, 연결 요청, 다녀왔는지 물을 지난 약속, 곧 끝나거나 곧 잊힐 곳, 둘 다 찜한 곳, 진행 중인 투표.
  * 같은 약속은 한 줄만 보인다 (lib/homeNext.ts). 읽지 못한 줄은 보이지 않는다.
  */
 export function HomeNext({ userId, posts, ref }: { userId: string | null; posts: SavedPost[] | null; ref?: Ref<HomeNextHandle> }) {
@@ -46,7 +50,7 @@ export function HomeNext({ userId, posts, ref }: { userId: string | null; posts:
     if (userId === null) return;
     const mine = ++turn.current;
     const box = peekInbox().catch(() => null);
-    const [friends, plans, inbox] = await Promise.all([friendsApi.state(), loadPlans(box).catch(() => null), box]);
+    const [friends, plans, inbox, requests] = await Promise.all([friendsApi.state(), loadPlans(box).catch(() => null), box, peekConnectRequests(userId).catch(() => null)]);
     if (mine !== turn.current) return;
     const now = new Date();
     const friend = friends.ok ? friends.value : null;
@@ -56,7 +60,7 @@ export function HomeNext({ userId, posts, ref }: { userId: string | null; posts:
     // 약속 줄이 여는 투표를 아래에 한 번 더 보여 주지 않는다
     const used = plans ? shownPolls(missed ? [...shown.list, { kind: missed.route.startsWith('/poll/') ? 'poll' : 'course', id: missed.id }] : shown.list, courses, plans.polls) : new Set<string>();
     const poll = plans ? homePoll(plans.polls.filter((p) => !used.has(p.id)), plans.visits) : null;
-    setFound({ uid: userId, friends: friend, poll, plans: shown.lines, missed, received: homeReceivedLines(inbox, now), changed: homeChangedLine(inbox, now), cancelled: homeCancelled(inbox, now) });
+    setFound({ uid: userId, friends: friend, poll, plans: shown.lines, missed, received: homeReceivedLines(inbox, now), changed: homeChangedLine(inbox, now), cancelled: homeCancelled(inbox, now), connect: homeConnectLine(requests) });
   }, [userId]);
   const load = useCallback(() => void reload().catch(() => console.log('[home] next load failed')), [reload]);
   useImperativeHandle(ref, () => ({ reload }), [reload]);
@@ -100,7 +104,7 @@ export function HomeNext({ userId, posts, ref }: { userId: string | null; posts:
     ) : null;
   return (
     <Card style={styles.card}>
-      {[...(mine?.plans ?? []), mine?.changed, mine?.cancelled, ...(mine?.received ?? [])].map((l) => row(l))}
+      {[...(mine?.plans ?? []), mine?.changed, mine?.cancelled, ...(mine?.received ?? []), mine?.connect].map((l) => row(l))}
       {mine?.missed ? (
         <>
           <FriendRow

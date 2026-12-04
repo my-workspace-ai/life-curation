@@ -12,6 +12,8 @@ import { LoginPrompt } from '@/components/LoginPrompt';
 import { Message } from '@/components/Message';
 import { PollPlaceCard } from '@/components/PollPlaceCard';
 import { authDeps, useSession } from '@/lib/auth';
+import { SAVED_NOTICE, showsSaved } from '@/lib/connect';
+import { connectOffers } from '@/lib/connectStore';
 import { SLOT_LABEL } from '@/lib/course';
 import { legLabel } from '@/lib/courseMap';
 import { alertFailure, haptic } from '@/lib/haptics';
@@ -150,6 +152,9 @@ function OnePlan({ token, guest }: { token: string; guest: RefObject<GuestVoter 
   const retry = useRef(false);
   const courseId = received?.courseId ?? share?.courseId ?? null;
   const again = received !== null && received.changed && received.replaceable;
+  const canReceive = plan?.decided === true && plan.date !== undefined && !unsupported;
+  /** 담기 버튼과 함께 안내를 보였을 때만 보낸 친구에게 알린다 */
+  const notify = signedIn && (again || (canReceive && courseId === null)) && showsSaved(inbox, token);
 
   const once = async (run: () => Promise<void>) => {
     if (running.current) return;
@@ -165,8 +170,9 @@ function OnePlan({ token, guest }: { token: string; guest: RefObject<GuestVoter 
   };
 
   const receive = () => once(async () => {
-    const r = await againIfLost(() => withPollsAuth((t) => pollsClient.receive(token, again, t), authDeps));
+    const r = await againIfLost(() => withPollsAuth((t) => pollsClient.receive(token, again, t, notify), authDeps));
     if (r.ok) {
+      if (userId) void connectOffers.put(userId, token);
       haptic('success');
       if (!visible.current) return refreshPlanReminders();
       openCourse(r.courseId);
@@ -268,13 +274,14 @@ function OnePlan({ token, guest }: { token: string; guest: RefObject<GuestVoter 
     : plan.closed ? '투표가 끝났어요. 정해지면 여기서 약속으로 볼 수 있어요.'
     : hasVoted && !editing ? `투표했어요${plan.voters === null ? '' : ` · ${plan.voters}명 참여`}. 정해지면 여기서 볼 수 있어요.`
     : '가고 싶은 곳을 모두 골라 주세요.';
-  const canReceive = plan?.decided === true && plan.date !== undefined && !unsupported;
   const d = failure && !closed ? describePollsFailure(failure) : null;
 
   // 글자가 커도 장소가 가려지지 않게 버튼만 아래에 고정한다
   const note = cancelled ? (courseId ? '담은 코스는 남아 있고 약속 알림은 보내지 않아요.' : null)
     : again ? (moved ? `담은 뒤에 약속이 바뀌었어요. ${moved}` : '담은 뒤에 약속이 바뀌었어요.')
     : !canReceive || courseId !== null ? null
+    // 받은 약속을 읽지 못하면 앞서 동의했는지 모른다
+    : signedIn && (notify || inbox === null) ? '담으면 내 코스로 저장되고 링크를 닫아도 남아요.'
     : signedIn ? '담으면 내 코스로 저장돼요. 보낸 사람에게는 알리지 않고 링크를 닫아도 남아요.'
     : '로그인하면 이 약속으로 돌아와요. 저절로 담지 않아요.';
   const footer = canReceive && courseId === null ? (
@@ -354,7 +361,12 @@ function OnePlan({ token, guest }: { token: string; guest: RefObject<GuestVoter 
         {(share ? share.courseId === null : voteShare !== null) ? <LinkRow><TextLink label="목록에서 빼기" accessibilityLabel="받은 목록에서 빼기" disabled={busy} onPress={dismiss} /></LinkRow> : null}
         {picking ? <Text style={styles.small}>이름 없이 투표해요. 중복 투표를 막으려고 IP 주소와 기기 값의 해시를 저장해요.</Text> : null}
       </ScrollView>
-      {footer ? <View style={styles.footer}>{footer}</View> : null}
+      {footer ? (
+        <View style={styles.footer}>
+          {notify ? <Text style={styles.small} maxFontSizeMultiplier={1.4} lineBreakStrategyIOS="hangul-word">{SAVED_NOTICE}</Text> : null}
+          {footer}
+        </View>
+      ) : null}
     </View>
   );
 }

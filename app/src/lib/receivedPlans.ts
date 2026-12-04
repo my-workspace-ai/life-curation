@@ -192,6 +192,8 @@ export interface SharedPlan extends PlanBase {
   nickname: string;
   courseId: string | null;
   isNew: boolean;
+  /** 담으면 보낸 친구에게 보인다. 투표로만 받은 약속은 보이지 않는다 */
+  savedNotice?: boolean;
 }
 
 /** 친구가 보낸 투표. 투표 중이거나 마감했지만 정하지 않았다 */
@@ -218,6 +220,8 @@ export interface Inbox {
   newCount: number;
   next: SharedPlan | null;
   cancelled: CancelledPlan[];
+  /** 담으면 보낸 친구에게 보이는 서버 */
+  savedNotice?: boolean;
 }
 
 function planBase(raw: Obj): PlanBase | null {
@@ -247,7 +251,7 @@ function toSharedPlan(raw: unknown): SharedPlan | null {
   const base = isObject(raw) ? planBase(raw) : null;
   const shareId = isObject(raw) ? str(raw.share_id) : null;
   if (!base || !shareId || !isObject(raw)) return null;
-  return { ...base, shareId, pairId: str(raw.pair_id), nickname: str(raw.nickname) ?? '친구', courseId: str(raw.course_id), isNew: raw.is_new === true };
+  return { ...base, shareId, pairId: str(raw.pair_id), nickname: str(raw.nickname) ?? '친구', courseId: str(raw.course_id), isNew: raw.is_new === true, ...(raw.saved_notice === true ? { savedNotice: true } : {}) };
 }
 
 function toSharedVote(raw: unknown): SharedVote | null {
@@ -274,6 +278,7 @@ export function parseInbox(raw: unknown): Inbox | null {
     newCount: Math.max(0, Math.floor(num(summary.new_count) ?? 0)),
     next: toSharedPlan(summary.next),
     cancelled: list(raw.cancelled, toCancelledPlan),
+    savedNotice: raw.saved_notice === true,
   };
 }
 
@@ -503,12 +508,23 @@ export function preselected(friends: readonly Friend[], sent: readonly string[],
 const NAMES_MAX = 3;
 /** "민지 님에게 보냈어요", "민지 님, 하린 님에게 보냈어요" */
 export function sentLine(friends: readonly Friend[], sent: readonly string[], what = ''): string | null {
+  const who = whoLine(friends, sent);
+  return who && `${who}에게 ${what ? `${what} 보냈어요` : '보냈어요'}`;
+}
+
+/** 보낸 상태 줄. 담은 친구는 따로 적는다. "하린 님에게 보냈어요", "이수아 님이 담았어요" */
+export function sentLines(friends: readonly Friend[], sent: readonly string[], saved: readonly string[] | undefined, what = ''): string[] {
+  const kept = sent.filter((id) => saved?.includes(id));
+  const who = whoLine(friends, kept);
+  return [sentLine(friends, sent.filter((id) => !kept.includes(id)), what), who && `${who}${who.endsWith('님') || who.endsWith('명') ? '이' : '가'} 담았어요`].filter((x): x is string => x !== null);
+}
+
+function whoLine(friends: readonly Friend[], sent: readonly string[]): string | null {
   if (sent.length === 0) return null;
   const names = sent.flatMap((id) => friends.find((f) => f.id === id)?.nickname ?? []).map((n) => `${n} 님`);
   const shown = names.slice(0, names.length > NAMES_MAX ? 1 : NAMES_MAX);
   const rest = sent.length - shown.length;
-  const who = shown.length > 0 ? `${shown.join(', ')}${rest > 0 ? ` 외 ${rest}명` : ''}` : sent.length > 1 ? `친구 ${sent.length}명` : '친구';
-  return `${who}에게 ${what ? `${what} 보냈어요` : '보냈어요'}`;
+  return shown.length > 0 ? `${shown.join(', ')}${rest > 0 ? ` 외 ${rest}명` : ''}` : sent.length > 1 ? `친구 ${sent.length}명` : '친구';
 }
 
 type Sent = { ok: true; sent: string[] } | PollsFailure;
