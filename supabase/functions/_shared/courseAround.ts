@@ -1,13 +1,12 @@
 // 약속 장소(anchor) 하나를 중심으로 하루 코스를 채우는 순수 로직
 // (계약 docs/api-contract.md "코스 만들기 > 약속 장소 주변", 설계 docs/product/course-and-review.md 4-4).
 // 저장 장소를 먼저 놓고 남은 칸을 카카오 카테고리 검색 결과로 채운다. 외부 호출 없음 → Node에서 테스트.
-import { BACKTRACK_WEIGHT, SLOT_KIND, SLOT_ORDER, arrangeSaved, backtrackMeters, kindOfCategory, normalizeSlots } from "./course.ts";
+import { BACKTRACK_WEIGHT, BAR_WORDS, SLOT_KIND, SLOT_ORDER, arrangeSaved, backtrackMeters, isBarCategory, kindOfCategory, normalizeSlots } from "./course.ts";
 import type { CourseCandidate, CourseSlot, LatLng, StopKind } from "./course.ts";
 import { isUuid } from "./auth.ts";
 import { matchKey, namesEqual, namesMatch, toSearchResult } from "./kakao.ts";
 import type { KakaoCategoryCode, SearchResult } from "./kakao.ts";
 import { haversineMeters } from "./nearby.ts";
-import { BAR_WORDS } from "./pollPrompt.ts";
 import { safeResult } from "./pollRecommend.ts";
 import { isUnsafeText } from "./pollText.ts";
 import { SAVE_LIMITS } from "./posts.ts";
@@ -62,22 +61,14 @@ export function parseAnchor(raw: unknown): Parsed<CourseAnchor | null> {
 
 // ---------------------------------------------------------------- 약속 장소의 종류와 칸
 
-/** 카카오는 프랜차이즈의 마지막 카테고리를 브랜드 이름으로 준다 ("커피전문점 > 스타벅스") */
-const CAFE_BRANDS = /스타벅스|투썸|이디야|메가MGC|빽다방|컴포즈|폴바셋|파스쿠찌|할리스|엔제리너스|커피빈|탐앤탐스|블루보틀|파리바게뜨|뚜레쥬르|던킨|배스킨라빈스|설빙|공차/i;
-const SIGHT_EXACT = /^(궁|산|섬|절|성|능|릉|탑|강|호수|하천|계곡|폭포|동굴|등대|저수지|온천)$/;
-const SIGHT_MORE = /도서관|유적|사찰|수목원|식물원|동물원|아쿠아리움|기념관|과학관|영화관|도보여행|둘레길|촬영지|유원지|케이블카|생태|천문대|성곽/;
 const LODGING = /숙박|숙소|호텔|모텔|펜션|게스트하우스|리조트|캠핑|글램핑|야영/;
 
 export type AnchorKind = StopKind | "bar" | null;
 
-/** 약속 장소의 종류. 술집은 bar, 종류를 모르거나 숙소면 null */
+/** 약속 장소의 종류. 술집은 bar, 종류를 모르거나 숙소 같은 업종이면 null */
 export function anchorKind(category: string | null): AnchorKind {
-  if (category === null || category.trim() === "" || LODGING.test(category)) return null;
-  const c = category.trim();
-  if (CAFE_BRANDS.test(c)) return "cafe";
-  if (BAR_WORDS.test(c)) return "bar";
-  if (SIGHT_EXACT.test(c) || SIGHT_MORE.test(c)) return "sight";
-  return kindOfCategory(c);
+  if (category === null) return null;
+  return isBarCategory(category) ? "bar" : kindOfCategory(category);
 }
 
 /**

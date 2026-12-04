@@ -43,7 +43,46 @@ select pg_temp.ok((select count(*) = 2 from public.places where place_name like 
 update public.places set visited_at = now() where user_id = :'A' and place_name like 'bulk%';
 select pg_temp.ok((select count(*) = 0 from public.places where place_name like 'bulk%' and drawer_on is not null), '가 봤어요면 예정 해제');
 update public.places set visited_at = null where user_id = :'A' and place_name like 'bulk%';
-select pg_temp.ok((select max(drawer_on) = public.drawer_today() + 39 and bool_and(fade_from is not null) from public.places where place_name like 'bulk%'), '가 봤어요를 지우면 처음부터');
+select pg_temp.ok((select max(drawer_on) = public.drawer_today() + 39 and bool_and(fade_from is null) from public.places where place_name like 'bulk%'), '가 봤어요를 지우면 방문 전 예정일');
+select pg_temp.ok((select max(c) = 5 from (select count(*) c from public.places where user_id = :'A' and drawer_on is not null group by drawer_on) x), '되돌려도 하루 최대 5곳');
+
+-- 가 봤어요 되돌리기: 방문 전 예정일 (운영에 남은 옛 기록은 저장일 기준)
+savepoint visit_undo;
+create function pg_temp.undo(p_before date, p_visited timestamptz, p_fade timestamptz default null) returns public.places language plpgsql as $$
+declare v public.places; begin
+  update public.places set drawer_on = p_before, fade_from = p_fade where place_name = 'new0';
+  perform public.set_place_visit((select id from public.places where place_name = 'new0'), true, null);
+  perform public.set_place_visit((select id from public.places where place_name = 'new0'), true, '메모');
+  update public.places set visited_at = p_visited where place_name = 'new0';
+  select * into v from public.set_place_visit((select id from public.places where place_name = 'new0'), false, null);
+  return v;
+end $$;
+select pg_temp.ok((select drawer_on = public.drawer_today() + 2 and fade_from is null and drawer_before_visit is null and created_at < now() - interval '2 days' from pg_temp.undo(public.drawer_today() + 2, now())), '곧 잊힐 곳으로 돌아간다');
+select pg_temp.ok((select fade_from = now() - interval '9 days' from pg_temp.undo(public.drawer_today() + 29, now(), now() - interval '9 days')), '꺼낸 때도 그대로');
+select pg_temp.ok((select drawer_on = public.drawer_today() - 4 from pg_temp.undo(public.drawer_today() - 4, now())), '서랍에 있던 곳은 서랍으로');
+select pg_temp.ok((select drawer_on = public.drawer_today() + 8 from pg_temp.undo(public.drawer_today() - 4, now() - interval '30 days')), '다녀온 동안 지난 예정일은 8일 여유');
+select pg_temp.ok((select drawer_on = public.drawer_today() + 35 from pg_temp.undo(null, now())), '예정일 기록이 없으면 저장일부터 38일');
+update public.places set created_at = now() - interval '90 days' where place_name = 'new0';
+select pg_temp.ok((select drawer_on = public.drawer_today() + 16 from pg_temp.undo(null, now())), '오래 저장한 곳은 서랍을 시작한 날부터 14일 뒤의 빈 날');
+select pg_temp.ok((select drawer_on = public.drawer_today() + 2 from pg_temp.undo(public.drawer_today() + 2, now()) where drawer_on is not null), '여러 번 되돌려도 같은 날');
+-- 다녀온 곳을 나중에 갈 곳으로 두었다가 해제하면 해제한 때부터
+update public.places set visited_at = now() where place_name = 'new0';
+update public.places set later_at = now() where place_name = 'new0';
+update public.places set visited_at = null where place_name = 'new0';
+select pg_temp.ok((select drawer_on is null and drawer_before_visit is null from public.places where place_name = 'new0'), '나중에 갈 곳은 예정 없음');
+update public.places set later_at = null where place_name = 'new0';
+select pg_temp.ok((select drawer_on >= public.drawer_today() + 38 and fade_from = now() from public.places where place_name = 'new0'), '나중에 갈 곳 해제는 처음부터');
+-- 방문 전 날짜가 다섯 곳으로 찼으면 다음 날
+update public.places set drawer_on = public.drawer_today() + 60 where place_name in ('old0', 'old1', 'old2', 'old3', 'old4');
+update public.places set drawer_on = public.drawer_today() + 60 where place_name = 'new1';
+update public.places set visited_at = now() where place_name = 'new1';
+update public.places set visited_at = null where place_name = 'new1';
+select pg_temp.ok((select drawer_on = public.drawer_today() + 61 from public.places where place_name = 'new1'), '찬 날은 다음 날로');
+-- 아직 서랍을 시작하지 않은 회원
+update public.places set visited_at = now() where place_name = 'b0';
+update public.places set visited_at = null where place_name = 'b0';
+select pg_temp.ok((select drawer_on is null and fade_from is null from public.places where place_name = 'b0'), '시작 전에는 되돌려도 예정 없음');
+rollback to visit_undo;
 
 -- 나중에 갈 곳
 set local role authenticated;

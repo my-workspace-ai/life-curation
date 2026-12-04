@@ -118,6 +118,8 @@ function placeCard(o) {
 }
 
 function render(poll, notice, focus = false) {
+  // 취소한 약속은 장소와 날짜가 응답에 없다
+  if (poll.cancelled === true) return problem('취소된 약속이에요', '만든 사람이 약속을 취소했어요.', false);
   // 다시 불러와도 펼친 결과를 접지 않는다
   const opened = app.querySelector('details')?.open === true;
   drawn = drawKey(poll);
@@ -195,14 +197,14 @@ function render(poll, notice, focus = false) {
   const removed = poll.removed > 0 ? el('p', { class: 'muted', text: `만든 사람이 장소를 지우거나 고쳐서 후보 ${poll.removed}곳이 빠졌어요.` }) : null;
   const message = notice ? el('p', { role: 'status', text: notice }) : null;
   const body = plan
-    ? [message, planHead(plan), course ? courseCard(course) : placeCard(plan.place), el('details', { open: opened }, el('summary', { text: '투표 결과 보기' }), el('p', { class: 'name', text: poll.title }), statusLine, removed, form)]
+    ? [message, planHead(plan), course ? courseCard(course) : placeCard(plan.place), plan.direct ? null : el('details', { open: opened }, el('summary', { text: '투표 결과 보기' }), el('p', { class: 'name', text: poll.title }), statusLine, removed, form)]
     : [statusLine, removed, message, form];
   app.replaceChildren(...[
     title,
     ...body,
     !poll.closed && voted && !editing ? el('button', { class: 'text', type: 'button', text: '다시 고르기', onclick: () => { editing = true; seq += 1; render(poll, undefined, true); } }) : null,
     !poll.closed && voted && !editing ? el('button', { class: 'text', type: 'button', text: '결과 새로 보기', onclick: () => load(undefined, true) }) : null,
-    footer(),
+    footer(plan?.direct === true),
   ].filter(Boolean));
   watching = !canVote;
   if (notice || focus) title.focus();
@@ -214,9 +216,9 @@ function fail(parent, message) {
 }
 
 const REASONS = [['privacy', '개인 정보가 보여요'], ['spam', '광고나 이상한 내용이에요'], ['other', '그 밖의 문제예요']];
-function footer() {
+function footer(direct) {
   const box = el('div');
-  const open = el('button', { class: 'text', type: 'button', text: '이 투표 신고하기', 'aria-expanded': 'false' });
+  const open = el('button', { class: 'text', type: 'button', text: direct ? '이 약속 신고하기' : '이 투표 신고하기', 'aria-expanded': 'false' });
   open.onclick = () => {
     if (box.firstChild) { box.replaceChildren(); open.setAttribute('aria-expanded', 'false'); return; }
     open.setAttribute('aria-expanded', 'true');
@@ -240,7 +242,7 @@ function footer() {
     })), send);
   };
   return el('footer', {},
-    el('p', { class: 'small', text: '이름이나 로그인 없이 투표해요. 중복 투표와 도배를 막으려고 IP 주소와 브라우저 값의 해시를 저장해요. 만든 지 14일까지 열리고, 날짜를 정한 약속은 날짜 3일 뒤까지(만든 날부터 최대 104일) 열려요. 그 뒤 순서대로 지워요.' }),
+    el('p', { class: 'small', text: direct ? '로그인 없이 볼 수 있어요. 도배를 막으려고 IP 주소의 해시를 저장해요. 만든 지 14일까지 열리고, 날짜를 정한 약속은 날짜 3일 뒤까지(만든 날부터 최대 104일) 열려요. 그 뒤 순서대로 지워요.' : '이름이나 로그인 없이 투표해요. 중복 투표와 도배를 막으려고 IP 주소와 브라우저 값의 해시를 저장해요. 만든 지 14일까지 열리고, 날짜를 정한 약속은 날짜 3일 뒤까지(만든 날부터 최대 104일) 열려요. 그 뒤 순서대로 지워요.' }),
     open, box,
     el('p', {},
       el('a', { class: 'small', href: '/privacy', target: '_blank', rel: 'noopener noreferrer', text: '개인정보 처리 안내' }), ' ',

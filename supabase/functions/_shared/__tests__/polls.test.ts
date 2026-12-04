@@ -1,7 +1,7 @@
 // polls 함수 (API 문서 "문장 추천과 투표"): 조건 추출, 추천 규칙, 투표 공개 범위, 한도, 로그
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { handlePolls, normalizeWebBase, pollTitle, rpcErrorCode } from "../../polls/handler.ts";
+import { cancelPushMessage, handlePolls, normalizeWebBase, planPushMessage, pollTitle, rpcErrorCode } from "../../polls/handler.ts";
 import type { PollsDeps } from "../../polls/handler.ts";
 import { buildParseRequest, parseConditions, parsePrompt, resolveDay, toConditions } from "../pollPrompt.ts";
 import { buildCandidates, kindMatches, pickCenter, pickSaved, savedReason, suggestUrls, toSavedRow } from "../pollRecommend.ts";
@@ -189,6 +189,37 @@ test("카카오 채우기: 3곳이 안 될 때만 4곳까지, 저장·방문한 
   assert.equal(toSavedRow({ id: "a", place_name: "b", created_at: "x" }), null);
 });
 
+test("구를 고르면 같은 구를 먼저 채우고 모자랄 때만 가까운 순으로 넓힌다", () => {
+  const gu = { lat: 37.563, lng: 127.037, radiusM: 10_000, sido: "서울", label: "서울 성동구" };
+  const c = { ...COND, region: "성동구" };
+  const at = (id: string, address: string | null, lat: number, over = {}) => row({ id, place_name: id, address, lat, lng: 127.037, ...over });
+  const far = at("종로집", "서울 종로구 청진동 1", 37.6, { created_at: "2026-01-01T00:00:00Z", ends_on: "2026-12-06" });
+  const mid = at("중구집", "서울 중구 신당동 1", 37.57);
+  const home = at("성동집", "서울 성동구 행당동 1", 37.56);
+  const unknown = at("주소없음", null, 37.58);
+  const saved = pickSaved([far, mid, home, unknown], c, gu, NOW);
+  assert.deepEqual(saved.map((r) => r.id), ["성동집", "중구집", "주소없음", "종로집"]);
+  const sug = (n: string, g: string, lat: number) => ({ place_name: n, address: `서울 ${g} 1`, category: null, lat, lng: 127.037 });
+  const found = [sug("종로새집", "종로구", 37.6), sug("성동1", "성동구", 37.5), sug("중구새집", "중구", 37.57), sug("성동2", "성동구", 37.5), sug("성동3", "성동구", 37.5), sug("성동4", "성동구", 37.5)];
+  const full = buildCandidates(saved, found, "성동구", NOW, [], gu);
+  assert.deepEqual(full.candidates.map((x) => x.place_name), ["성동집", "성동1", "성동2", "성동3"]);
+  assert.deepEqual(full.spares.map((x) => [x.place_name, x.outside]), [["성동4", undefined], ["중구집", true], ["주소없음", undefined], ["종로집", true], ["중구새집", true], ["종로새집", true]]);
+  assert.ok(full.candidates.every((x) => !("outside" in x)));
+  const short = buildCandidates([far], found.slice(0, 3), "성동구", NOW, [], gu);
+  assert.deepEqual(short.candidates.map((x) => x.place_name), ["성동1", "종로집", "중구새집", "종로새집"]);
+  // 저장 장소가 같은 구에 세 곳이면 넓히지 않는다
+  const three = [1, 2, 3].map((i) => at(`성동${i}집`, "서울 성동구 1", 37.56));
+  assert.equal(buildCandidates([...three, mid], found, "성동구", NOW, [], gu).candidates.length, 3);
+  // 다른 시·도의 같은 이름 구는 지역 밖이고, 동네·역은 구 경계를 넘어도 같은 지역이다
+  assert.equal(buildCandidates([at("부산중구", "부산 중구 1", 35.1)], [], "중구", NOW, [], { ...gu, label: "서울 중구" }).candidates[0].outside, true);
+  assert.ok(!("outside" in buildCandidates([mid], [], "성수", NOW, [], CENTER).candidates[0]));
+  // 호출 수는 그대로이고 구는 지역 이름이나 거리순으로 찾는다
+  const q = (u: string) => new URL(u).searchParams;
+  assert.deepEqual(suggestUrls(c, gu).map((u) => [q(u).get("query"), q(u).get("sort")]), [["서울 성동구 맛집", null]]);
+  assert.deepEqual(suggestUrls({ ...c, keyword: "파스타" }, gu).map((u) => [q(u).get("query"), q(u).get("sort")]), [["파스타", "distance"]]);
+  assert.deepEqual([CENTER, { ...gu, radiusM: 20_000, label: "서울" }].map((x) => q(suggestUrls(c, x)[0]).get("query")), ["맛집", "맛집"]);
+});
+
 const kakaoRoutes: Route[] = [
   [/keyword\.json\?query=%EC%84%B1%EC%88%98&size=15$/, () => jsonResponse({ documents: [{ place_name: "성수역 2호선", category_group_code: "SW8", x: "127.056", y: "37.5446" }] })],
   [/address\.json/, () => jsonResponse({ documents: [] })],
@@ -368,6 +399,21 @@ test("course: 코스를 붙이고 떼며 확인한 장소 id를 넘긴다", asyn
   }
 });
 
+test("link: 나만 저장한 코스를 약속에 연결하고 linked_course_id를 돌려준다", async () => {
+  const sent: unknown[] = [];
+  const s = setup([[/link_poll_course/, (_u, init) => { sent.push(JSON.parse(String(init?.body))); return jsonResponse({ ...ownerRow, course_id: null, linked_course_id: VOTER }); }]]);
+  const { poll } = await (await s.call({ action: "link", pollId: PID, courseId: VOTER })).json();
+  assert.deepEqual([poll.course_id, poll.linked_course_id], [null, VOTER]);
+  await s.call({ action: "link", pollId: PID, courseId: null });
+  assert.deepEqual(sent, [{ p_poll_id: PID, p_course_id: VOTER }, { p_poll_id: PID, p_course_id: null }]);
+  for (const courseId of [undefined, "x"]) assert.equal((await s.call({ action: "link", pollId: PID, courseId })).status, 400);
+  assert.equal((await s.call({ action: "link", pollId: PID, courseId: VOTER }, { token: null })).status, 401);
+  for (const [code, message, http, want] of [["22023", "BAD_REQUEST", 400, "BAD_REQUEST"], ["P0002", "NOT_FOUND", 404, "NOT_FOUND"], ["PGRST202", "x", 404, "CONFIG_MISSING"]] as const) {
+    const bad = setup([[/link_poll_course/, () => jsonResponse({ code, message }, http)]]);
+    assert.equal((await (await bad.call({ action: "link", pollId: PID, courseId: VOTER })).json()).error.code, want);
+  }
+});
+
 test("마이그레이션 전 DB: 투표 응답은 그대로이고 course_id가 없다", async () => {
   const s = setup([[/my_polls/, () => jsonResponse([ownerRow])], [/poll_public_view/, () => jsonResponse(publicRow)]]);
   const mine = await (await s.call({ action: "mine" })).json();
@@ -544,4 +590,155 @@ test("mine: sent_pair_ids 는 서버가 보낼 때만", async () => {
   const mine = async (o: object) => (await (await setup([[/my_polls/, () => jsonResponse([{ ...row, ...o }])], [/purge/, () => jsonResponse(null)]]).call({ action: "mine" })).json()).polls[0];
   assert.ok(!("sent_pair_ids" in await mine({})));
   assert.deepEqual((await mine({ sent_pair_ids: [PAIR, "x"], seen_at: "x" })).sent_pair_ids, [PAIR]);
+});
+
+test("mine: vote_pair_ids 는 서버가 보낼 때만", async () => {
+  const row = { id: PID, token: TOK, region: "성수", options: [] };
+  const mine = async (o: object) => (await (await setup([[/my_polls/, () => jsonResponse([{ ...row, ...o }])], [/purge/, () => jsonResponse(null)]]).call({ action: "mine" })).json()).polls[0];
+  assert.ok(!("vote_pair_ids" in await mine({ sent_pair_ids: [PAIR] })));
+  assert.deepEqual((await mine({ vote_pair_ids: [PAIR, "x"], vote_seen_at: "x" })).vote_pair_ids, [PAIR]);
+  assert.deepEqual((await mine({ vote_pair_ids: null })).vote_pair_ids, []);
+});
+
+test("received: 받은 투표는 정한 모양만, 마이그레이션 전에는 값 없음", async () => {
+  const vote = { share_id: SHARE, pair_id: PAIR, nickname: "하늘", token: TOK, region: "성수", kind: "meal", date: "2026-12-05", option_names: ["파스타집", 3, "둘째집"], closes_at: "2026-12-05T15:00:00+00:00", closed: false, is_new: true,
+    votes: 3, voters: 2, my_votes: [0], vote_seen_at: "x", user_id: UID };
+  const base = { plans: [], shares: [], summary: { new_count: 0, next: null } };
+  const s = setup([[/plan_inbox/, () => jsonResponse({ ...base, votes: [vote, { ...vote, token: "x" }, { ...vote, share_id: 1 }, { ...vote, region: null }, null, { ...vote, date: null, kind: null, closed: true, is_new: false, option_names: null }] })]]);
+  const r = await (await s.call({ action: "received" })).json();
+  const want = { share_id: SHARE, pair_id: PAIR, nickname: "하늘", token: TOK, share_url: `https://poll.example.dev/p/${TOK}`, title: "성수 맛집, 12월 5일 (토) 어디로 갈까요?", date: "2026-12-05", option_names: ["파스타집", "둘째집"], closes_at: "2026-12-05T15:00:00+00:00", closed: false, is_new: true };
+  assert.deepEqual(r, { ok: true, ...base, votes: [want, { ...want, title: "성수 어디로 갈까요?", date: null, option_names: [], closed: true, is_new: false }] });
+  assert.ok(!s.lines.join().includes(TOK) && !s.lines.join().includes("하늘") && !s.lines.join().includes("파스타집"));
+  const old = await (await setup([[/plan_inbox/, () => jsonResponse(base)]]).call({ action: "received" })).json();
+  assert.ok(!("votes" in old));
+});
+
+test("send: 투표 중이면 알림 글이 다르다", async () => {
+  const messages: Array<Record<string, unknown>> = [];
+  const jobs: Promise<unknown>[] = [];
+  const at = "2026-12-02T01:00:00Z";
+  const s = setup([
+    [/rpc\/plan_send/, () => jsonResponse([PAIR])],
+    [/plan_push_claim/, () => jsonResponse([{ token: "ExponentPushToken[aaaaaaaaaa]", ttl: 600, voting: true, at }, { token: "ExponentPushToken[bbbbbbbbbb]", ttl: 600, voting: false, at }, { token: "ExponentPushToken[cccccccccc]", ttl: 600, at }])],
+    [/exp\.host/, (_u, init) => { messages.push(...JSON.parse(String(init?.body))); return jsonResponse({ data: messages.map(() => ({ status: "ok", id: "t" })) }); }],
+  ], { expoAccessToken: "EXPO", background: (p) => { jobs.push(p); } });
+  await s.call({ action: "send", pollId: PID, pairIds: [PAIR] });
+  await Promise.all(jobs);
+  assert.deepEqual(messages.map((m) => m.body), ["친구가 투표를 보냈어요.", "친구가 약속을 보냈어요.", "친구가 약속을 보냈어요."]);
+  assert.ok(messages.every((m) => (m.data as { url: string }).url === "lifecuration://poll/received"));
+});
+
+const LIFE = { plan_time: "18:30", direct: true, cancelled_at: null, cancelled_position: null };
+const PLACE = "cccccccc-2222-4333-8444-555555555555";
+
+test("plan: 장소나 코스 하나로 바로 약속을 만들고 회원 토큰으로 호출한다", async () => {
+  const sent: unknown[] = [];
+  const row = { id: PID, token: TOK, region: "성동구", options: [], closed: true, decided: 0, date: "2026-12-05", plan_date: "2026-12-05", plan_date_max: "2027-03-02", ...LIFE };
+  const s = setup([[/rpc\/create_plan/, (_u, init) => { sent.push([JSON.parse(String(init?.body)), (init?.headers as Record<string, string>).apikey]); return jsonResponse(row); }]]);
+  const { poll } = await (await s.call({ action: "plan", requestId: VOTER, placeId: PLACE, date: "2026-12-05", time: "18:30", confirmedPlaceIds: [PLACE, "x"] })).json();
+  assert.deepEqual([poll.title, poll.decided_title, poll.plan_time, poll.direct, poll.cancelled_at, poll.cancelled_position, poll.share_url], ["성동구 약속", "성동구 약속", "18:30", true, null, null, `https://poll.example.dev/p/${TOK}`]);
+  await s.call({ action: "plan", requestId: VOTER, courseId: PLACE });
+  assert.deepEqual(sent, [
+    [{ p_request_id: VOTER, p_place_id: PLACE, p_course_id: null, p_date: "2026-12-05", p_time: "18:30", p_confirmed: [PLACE] }, "ANON"],
+    [{ p_request_id: VOTER, p_place_id: null, p_course_id: PLACE, p_date: null, p_time: null, p_confirmed: [] }, "ANON"],
+  ]);
+  for (const bad of [{}, { placeId: PLACE, courseId: PLACE }, { placeId: "x" }, { placeId: PLACE, requestId: "x" }, { placeId: PLACE, date: "2026-02-31" }, { placeId: PLACE, time: "18:31" }, { placeId: PLACE, time: 1 }]) {
+    assert.equal((await s.call({ action: "plan", requestId: VOTER, ...bad })).status, 400, JSON.stringify(bad));
+  }
+  assert.equal(sent.length, 2);
+  assert.equal((await s.call({ action: "plan", requestId: VOTER, placeId: PLACE }, { token: null })).status, 401);
+  assert.ok(!s.lines.join().includes(TOK) && !s.lines.join().includes(PLACE));
+});
+
+test("plan: 이미 만든 코스는 OWN_POLL, 오류와 준비 전", async () => {
+  const own = await setup([[/create_plan/, () => jsonResponse({ own_poll_id: PID })]]).call({ action: "plan", requestId: VOTER, courseId: PLACE });
+  assert.deepEqual([own.status, (await own.json()).error], [409, { code: "OWN_POLL", message: "이미 이 코스로 만든 약속이 있어요", pollId: PID }]);
+  for (const [message, status] of [["CONFIRM_REQUIRED", 409], ["LIMIT_EXCEEDED", 409], ["NOT_FOUND", 404], ["BAD_REQUEST", 400]] as const) {
+    const r = await setup([[/create_plan/, () => jsonResponse({ code: "22023", message }, 400)]]).call({ action: "plan", requestId: VOTER, placeId: PLACE });
+    assert.deepEqual([r.status, (await r.json()).error.code], [status, message]);
+  }
+  for (const body of [{ action: "plan", requestId: VOTER, placeId: PLACE }, { action: "cancel", pollId: PID }, { action: "date", pollId: PID, date: "2026-12-05", time: null }]) {
+    const r = await setup([[/rpc\/(create_plan|cancel_plan|set_poll_when)/, missing]]).call(body);
+    assert.deepEqual([r.status, (await r.json()).error.code], [500, "CONFIG_MISSING"], body.action);
+  }
+  assert.equal((await (await setup([], { webBaseUrl: undefined }).call({ action: "plan", requestId: VOTER, placeId: PLACE })).json()).error.code, "CONFIG_MISSING");
+});
+
+test("date: 시간이 있으면 set_poll_when, 없으면 예전 RPC", async () => {
+  const sent: unknown[] = [];
+  const row = { id: PID, token: TOK, region: "성수", options: [] };
+  const s = setup([[/rpc\/set_poll_(date|when)/, (u, init) => { sent.push([u.split("/").pop(), JSON.parse(String(init?.body))]); return jsonResponse(row); }]]);
+  for (const x of [{ date: "2026-12-05" }, { date: "2026-12-05", time: "09:05" }, { date: "2026-12-05", time: null }, { date: null, time: "09:05" }]) assert.equal((await s.call({ action: "date", pollId: PID, ...x })).status, 200);
+  assert.deepEqual(sent, [
+    ["set_poll_date", { p_poll_id: PID, p_date: "2026-12-05" }], ["set_poll_when", { p_poll_id: PID, p_date: "2026-12-05", p_time: "09:05" }],
+    ["set_poll_when", { p_poll_id: PID, p_date: "2026-12-05", p_time: null }], ["set_poll_when", { p_poll_id: PID, p_date: null, p_time: null }],
+  ]);
+  for (const time of ["9:05", "24:00", "18:31", 5, ""]) assert.equal((await s.call({ action: "date", pollId: PID, date: "2026-12-05", time })).status, 400);
+});
+
+test("cancel·delete: 알림 한 번, 이름과 날짜 없이, 실패해도 응답은 같다", async () => {
+  const row = { id: PID, token: TOK, region: "성수", options: [], closed: true, decided: null, plan_date: "2026-12-05", plan_date_max: "2027-03-02", ...LIFE, direct: false, cancelled_at: "2026-12-02T01:00:00Z", cancelled_position: 1 };
+  for (const body of [{ action: "cancel", pollId: PID }, { action: "delete", pollId: PID }]) {
+    const claims: unknown[] = [];
+    const messages: Array<Record<string, unknown>> = [];
+    const jobs: Promise<unknown>[] = [];
+    const at = "2026-12-02T01:00:00Z";
+    const s = setup([
+      [/rpc\/cancel_plan/, () => jsonResponse(row)], [/rpc\/delete_poll/, () => new Response(null, { status: 204 })],
+      [/plan_cancel_push_claim/, (_u, init) => { claims.push([JSON.parse(String(init?.body)), (init?.headers as Record<string, string>).apikey]); return jsonResponse([{ token: "ExponentPushToken[aaaaaaaaaa]", ttl: 600, at, nickname: "하린", date: "2026-12-05" }, { token: "ExponentPushToken[bbbbbbbbbb]", ttl: 600, at, nickname: null, date: null }]); }],
+      [/exp\.host/, (_u, init) => { messages.push(...JSON.parse(String(init?.body))); return jsonResponse({ data: messages.map(() => ({ status: "ok", id: "t" })) }); }],
+    ], { expoAccessToken: "EXPO", background: (p) => { jobs.push(p); } });
+    const r = await (await s.call(body)).json();
+    await Promise.all(jobs);
+    if (body.action === "cancel") assert.deepEqual([r.poll.decided, r.poll.decided_title, r.poll.cancelled_at, r.poll.cancelled_position, r.poll.title], [null, "성수 약속", "2026-12-02T01:00:00Z", 1, "성수 어디로 갈까요?"]);
+    else assert.deepEqual(r, { ok: true });
+    assert.deepEqual(claims, [[{ p_user: UID, p_poll_id: PID }, "sb_secret_x"]]);
+    assert.deepEqual(messages.map((m) => [m.body, m.collapseId, (m.data as { url: string }).url]), [
+      ["친구가 약속을 취소했어요.", "friend-cancel", "lifecuration://poll/received"], ["친구가 약속을 취소했어요.", "friend-cancel", "lifecuration://poll/received"]]);
+    assert.ok(!/ExponentPushToken|EXPO|하린/.test(s.lines.join()));
+    // 마이그레이션 전이거나 발송 준비 전
+    const before = setup([[/rpc\/cancel_plan/, () => jsonResponse(row)], [/rpc\/delete_poll/, () => new Response(null, { status: 204 })], [/plan_cancel_push_claim/, missing]], { expoAccessToken: "EXPO", background: (p) => { jobs.push(p); } });
+    assert.equal((await before.call(body)).status, 200);
+    await Promise.all(jobs);
+  }
+  const bad = await setup([[/cancel_plan/, () => jsonResponse({ code: "22023", message: "BAD_REQUEST" }, 400)]]).call({ action: "cancel", pollId: PID });
+  assert.deepEqual([bad.status, (await bad.json()).error.code], [400, "BAD_REQUEST"]);
+});
+
+test("알림 문구: 이름, 날짜, 시간, 장소가 있어도 넣지 않는다", () => {
+  const extra = { token: "t", ttl: 1, nickname: "하린", date: "2026-12-05", time: "18:30", place_name: "파스타집" };
+  const data = { url: "lifecuration://poll/received" };
+  assert.deepEqual(planPushMessage(extra), { to: "t", body: "친구가 약속을 보냈어요.", data, ttl: 1, collapseId: "friend-plan" });
+  assert.deepEqual(planPushMessage({ ...extra, voting: true }), { to: "t", body: "친구가 투표를 보냈어요.", data, ttl: 1, collapseId: "friend-vote" });
+  assert.deepEqual(cancelPushMessage(extra), { to: "t", body: "친구가 약속을 취소했어요.", data, ttl: 1, collapseId: "friend-cancel" });
+});
+
+test("received: 취소된 약속, 담을 당시의 값, 시간은 서버가 보낼 때만", async () => {
+  const plan = { course_id: PLACE, token: TOK, title: "성수 약속", date: "2026-12-05", link: "cancelled", time: "18:30", saved_date: "2026-12-05", saved_time: "18:30", link_date: null, link_time: null, pair_id: PAIR, nickname: "하린", user_id: UID };
+  const gone = { cancel_id: SHARE, pair_id: PAIR, nickname: "하린", title: "성수 약속", place_name: "파스타집", date: "2026-12-05", time: "18:30", course_id: PLACE, is_new: true, token: TOK, sender_id: UID };
+  const base = { summary: { new_count: 0, next: null } };
+  const s = setup([[/plan_inbox/, () => jsonResponse({ ...base, plans: [plan, { ...plan, saved_date: undefined, link: "x" }], shares: [{ ...shareRow, time: "25:00", saved_date: null, saved_time: null }], cancelled: [gone, { ...gone, cancel_id: 1 }, null] })]]);
+  const r = await (await s.call({ action: "received" })).json();
+  assert.deepEqual(r.cancelled, [{ cancel_id: SHARE, pair_id: PAIR, nickname: "하린", title: "성수 약속", place_name: "파스타집", date: "2026-12-05", time: "18:30", course_id: PLACE, is_new: true }]);
+  assert.deepEqual([r.plans[0].link, r.plans[0].saved_date, r.plans[0].saved_time, r.plans[0].link_date, r.plans[0].nickname, r.plans[0].pair_id, r.plans[0].time], ["cancelled", "2026-12-05", "18:30", null, "하린", PAIR, "18:30"]);
+  assert.ok(r.plans[1].link === "closed" && !("saved_date" in r.plans[1]) && !("nickname" in r.plans[1]));
+  assert.ok(r.shares[0].time === null && r.shares[0].saved_date === null);
+  assert.ok(!JSON.stringify(r).includes(UID) && !s.lines.join().includes("하린"));
+  const old = await (await setup([[/plan_inbox/, () => jsonResponse({ ...base, plans: [], shares: [shareRow] })]]).call({ action: "received" })).json();
+  assert.ok(!("cancelled" in old) && !("time" in old.shares[0]));
+});
+
+test("view: 취소한 약속은 장소, 지역, 날짜가 없고 바로 약속과 시간을 알 수 있다", async () => {
+  const view = async (raw: object) => (await (await setup([[/poll_public_view/, () => jsonResponse(raw)], [/purge/, () => jsonResponse(null)]]).call({ action: "view", token: TOK, voterId: VOTER }, { token: null })).json()).poll;
+  // 서버가 값을 잘못 보내도 내보내지 않는다
+  const v = await view({ cancelled: true, direct: false, region: "성수", date: "2026-12-05", closed: true, decided: 0, my_votes: [1], options: [{ position: 0, place_name: "파스타집", lat: 1, lng: 1 }], course: { stops: [] }, plan_date: "2026-12-05", plan_time: "18:30", voters: 3 });
+  assert.deepEqual(v, { title: "취소된 약속이에요", date: null, closes_at: null, closed: true, decided: null, my_votes: [], removed: 0, voters: null, options: [], course: null, decided_title: null, plan_date: null, plan_time: null, direct: false, cancelled: true });
+  const d = await view({ cancelled: false, direct: true, region: "성동구", date: "2026-12-05", closed: true, decided: 0, my_votes: [], options: [], plan_date: "2026-12-05", plan_time: "18:30" });
+  assert.deepEqual([d.title, d.decided_title, d.plan_time, d.direct, d.cancelled], ["성동구 약속", "성동구 약속", "18:30", true, false]);
+  assert.ok(!("cancelled" in (await view({ region: "성수", options: [] }))));
+});
+
+test("receive: 취소된 약속은 CLOSED", async () => {
+  const r = await setup([[/save_received_course/, () => jsonResponse({ code: "22023", message: "CLOSED" }, 400)]]).call({ action: "receive", token: TOK });
+  assert.deepEqual([r.status, (await r.json()).error], [409, { code: "CLOSED", message: "취소된 약속이라 담을 수 없어요" }]);
 });

@@ -77,6 +77,8 @@
   `thumbnailUrl`은 처음 분석할 때 값이라 만료됐을 수 있다 (앱은 로드 실패 시 숨김 — 기존 규칙 그대로).
 - 응답 헤더 `X-Analyze-Cache: hit | miss | off | saved` (`off` = 서버에 캐시 저장소 없음, `saved` = 로그인 사용자의 저장분으로 응답). 디버그·QA용이며 앱은 읽지 않아도 된다.
 
+요청 본문 상한(2026-12-04 추가): `analyze` 8KB, `places` 16KB, `admin` 1KB. 넘으면 읽기를 중단하고 `400 BAD_REQUEST`로 답한다(`polls`는 8KB로 전과 같다).
+
 ## 저장 (로그인 사용자, 2026-12-01 추가)
 - 테이블: `posts`(게시물 1건 = 1행, `unique(user_id, post_key)`) + `places`(게시물의 장소들, `position` 순). 마이그레이션 `supabase/migrations/20261201100000_posts_places.sql`.
   - `post_key` = 결과 캐시 키(플랫폼 + 게시물 ID, ID를 모르면 정규화 URL). `/shorts/ID`와 `youtu.be/ID`는 같은 게시물. `source_url`은 처음 저장할 때의 정규화 URL(표시용).
@@ -170,12 +172,18 @@
 
 ## 좌표 보강 (analyze, 2026-12-02 추가, 응답 형식 변경 없음)
 - Claude 추출 뒤 `lat`·`lng`가 없는 장소마다 카카오 로컬 키워드 검색(`GET https://dapi.kakao.com/v2/local/search/keyword.json`, 헤더 `Authorization: KakaoAK {KAKAO_REST_API_KEY}`)을 호출한다. 검색어는 `mapQuery(place_name, address)`(`_shared/maps.ts`).
-- 결과 중 **이름이 일치하는 첫 항목**만 사용한다. 이름은 공백·특수문자를 빼고 소문자로 바꿔 비교한다.
-  - `address`에서 시·도나 시·군·구를 읽을 수 있으면 결과 주소의 시·도·시군구가 같아야 하고, 이름은 같거나 한쪽이 다른 쪽을 포함해야 한다(포함일 때 짧은 쪽 3자 이상).
-  - `address`가 없거나 "성수동"처럼 지역을 읽을 수 없으면 이름이 정확히 같을 때만 일치로 본다("스타벅스"는 "스타벅스 강남R점"과, "카페"는 "카페 어니언 성수"와 일치하지 않는다).
+- 확실히 다른 결과만 거절한다(2026-12-04 변경). 이름은 공백·특수문자를 빼고 소문자로 바꿔 비교한다.
+  - `address`가 없거나 한글이 없으면 정확히 같은 이름이 한 지역에만 있을 때 채운다.
+  - 시·도나 시·군·구를 읽을 수 있으면 결과의 지역이 같고, 이름이 같거나 한쪽이 다른 쪽을 포함해야 한다(포함일 때 짧은 쪽 3자 이상). 두 번째 시·군·구는 양쪽에 모두 있을 때만 비교한다. "입구", "지구", "신도시"로 끝나는 낱말은 시·군·구로 읽지 않는다.
+  - 시·도 없이 "광주시"만 있으면 광주광역시와 경기 광주시를 모두 허용한다. 읍·면이 이어지면 경기만 허용하고, 구별할 수 없으면 채우지 않는다.
+  - 주소가 시·군 이름으로 시작하면(강릉, 전주한옥마을) 결과의 시·군이 같아야 한다.
+  - 그 밖의 주소("성수동")는 이름이 정확히 같고, 주소의 낱말이 맞는 곳이나 전체 결과가 한 지역에만 있을 때 채운다.
+  - "제주성산", "광주양림"처럼 시·도를 붙여 쓴 주소는 그 시·도나 시·군에서 나머지 낱말이 맞는 곳을 고른다. 낱말이 결과 주소에 없으면 지점 이름에서 찾고 한 지역에만 있을 때 받는다("서울 홍대"와 "홍대점").
+  - 시·도 없이 시·군·구만 있으면("고성군 토성면") 남은 낱말이 결과 주소에 있는 곳을 먼저 고르고, 고른 곳(없으면 전체)이 한 시·도에만 있을 때 채운다.
+  - 도로명 번호가 같은 결과를 먼저 고르고, 없으면 같은 도로의 본번이 같은 결과(8과 8-1)를 고른다. 주소에 번호가 여럿이면 하나만 맞아도 된다. 이름을 포함하는 결과는 번호가 다르면 거절하고, 같은 이름이 하나뿐이면 번호로 거절하지 않는다.
   - 일치하는 결과가 없으면 그 장소는 그대로 둔다.
 - 보강 시간은 `min(2초, 남은 마감 시간 - RPC 몫 3초)`라 자동 저장을 밀어내지 않는다.
-- 채우는 값: `lat`·`lng`(카카오 `y`·`x`), `address`가 비어 있을 때만 도로명 주소(없으면 지번 주소). 이름·카테고리·메뉴는 바꾸지 않는다. 지도 링크는 채운 좌표로 다시 만든다.
+- 채우는 값: `lat`·`lng`(카카오 `y`·`x`), `address`가 비었거나, 지역이 없는 한글 주소에서 시·군이나 낱말을 확인했을 때만 도로명 주소(없으면 지번 주소). 이름·카테고리·메뉴는 바꾸지 않는다. 지도 링크는 채운 좌표로 다시 만든다.
 - 시간: 장소들을 병렬로 검색하고 전체 2초(남은 마감 시간이 더 짧으면 그만큼)로 끊는다. `KAKAO_REST_API_KEY`가 없거나 실패하면 보강을 건너뛰고 분석은 성공으로 응답한다. 로그 `[analyze] geocode=<채운 수>/<대상 수>`.
 - 보강한 결과를 캐시·저장한다. 캐시 버전을 `v2`로 올려 보강 전에 캐시된 결과는 읽지 않는다.
 
@@ -184,8 +192,9 @@
 - 채우는 조건: 캡션에 끝 날짜가 월·일 숫자로 적혀 있을 때만("12월 31일까지", "~12.31", "12/1~12/31"의 끝 날짜). "이번 주말까지", "이달 말까지", "곧 종료", "겨울 한정"은 채우지 않는다. 프롬프트로 지시하고 서버가 다시 검증한다(`_shared/endsOn.ts`).
   - 모델이 낸 월·일이 캡션의 숫자 날짜 표현에 있어야 한다(없으면 지어낸 것으로 보고 버림). 앞뒤가 숫자인 표기(전화번호 등)는 날짜로 보지 않는다.
   - 캡션에 그 날짜의 연도가 있으면 그 연도(두 자리면 20xx). 범위(`~`, `-`, `부터`)의 끝 날짜에 연도가 없으면 앞 날짜의 연도를 물려받고, 끝 월이 시작 월보다 작으면 다음 해로 본다("2025.12.1~2.28" → 2026-02-28).
-  - 연도가 전혀 없으면 작년·올해·내년 중 분석일(KST)에 가장 가까운 날짜로 정한다(거리가 같으면 모델이 낸 연도). 지난 날짜가 더 가까우면 다음 해로 밀지 않고 그대로 둔다("10월 31일까지"를 12월 2일에 분석 → 2026-10-31, 끝남).
-  - 분석일 ±366일 밖이거나 실제 없는 날짜(2월 30일 등)면 버린다. 이미 지난 마감은 그대로 둔다 → 앱은 "끝났어요"로 표시하고 리마인드하지 않는다.
+  - 범위의 시작일과 끝 날짜에 연도가 없으면 작년·올해·내년의 구간 가운데 분석일을 포함하는 구간을, 없으면 가장 가까운 구간을 고른다. 다음 해의 시작일이 분석일보다 120일 넘게 뒤면 이미 끝난 구간으로 본다. 끝 날짜에 월이 없으면("12월 5일~31일") 시작 월을 물려받는다(2026-12-04 변경).
+  - 시작일도 연도도 없으면 작년·올해·내년 중 분석일(KST)에 가장 가까운 날짜로 정한다(거리가 같으면 모델이 낸 연도). 지난 날짜가 더 가까우면 다음 해로 밀지 않고 그대로 둔다("10월 31일까지"를 12월 2일에 분석 → 2026-10-31, 끝남).
+  - 분석일 ±366일 밖이거나, 시작일도 연도도 없는 날짜가 분석일에서 200일보다 멀거나, 실제 없는 날짜(2월 30일 등)면 버린다. 이미 지난 마감은 그대로 둔다 → 앱은 "끝났어요"로 표시하고 리마인드하지 않는다.
   - `ends_reason`은 별칭(`팝업`, `기간 한정`, `시즌 메뉴` 등)을 세 값 중 하나로 바꾸고 그 밖의 값은 `null`로 둔다.
 - 요청에는 user 메시지 맨 앞에 `오늘 날짜(한국 시간): YYYY-MM-DD`를 넣는다(연도 판단용).
 - 캐시 버전을 `v3`로 올렸다. 마감일을 찾기 전 결과(`v2`)는 읽지 않는다.
@@ -243,7 +252,7 @@
 요청 `{ "action": "course", "placeIds": ["<uuid>", ...], "slots": ["lunch", "sight", "cafe", "dinner"], "transport": "walk" }` → 성공 `{ "ok": true, "course": { "transport", "stops": [CourseStop], "missing": [slot], "total_distance_m" } }`.
 - `placeIds`: 후보로 쓸 본인 저장 장소 1~30개(uuid, 중복은 하나로). 사용자 토큰으로 PostgREST를 조회하므로 남의 것·없는 id는 빠진다. 좌표가 있는 후보가 하나도 없으면 400 `BAD_REQUEST`(message에 좌표 없음).
 - `slots`: `lunch`(점심)·`sight`(볼거리)·`cafe`(카페)·`dinner`(저녁) 중 1~4개, 중복 불가. 응답은 항상 이 순서다. `transport`: `walk`·`transit`·`car`.
-- 장소 종류는 `category` 문자열로 정한다. 카페·커피·디저트·베이커리 등은 카페, 관광·공원·전시·미술관·데이트 등은 볼거리, 숙소·술집·주점·바는 후보에서 뺀다. 나머지 음식 카테고리는 식사(점심·저녁)다. category가 없는 장소는 배치하지 않는다.
+- 장소 종류는 `category` 문자열로 정한다. 카페·커피·디저트·베이커리 등은 카페, 관광·공원·전시·미술관·시장·극장·공연장·축제·데이트 등은 볼거리다. 숙소와 술집(술집·주점·포차·호프·이자카야·펍·바·와인바 등), 미용실처럼 먹는 곳이 아닌 업종은 후보에서 뺀다. 여러 종류가 함께 적히면 첫 종류를 따르고, 와인·맥주·펍은 식사·카페·볼거리 낱말이 함께 있으면 무시한다(2026-12-04 변경). 나머지 음식 카테고리는 식사(점심·저녁)다. category가 없는 장소는 배치하지 않는다.
 - 저장 장소 배치: 칸마다 그 종류의 후보 또는 빈 칸으로 모든 조합을 따져 ① 이동수단 구간 상한(직선 거리, 걷기 1.5km·대중교통 5km·자동차 15km)을 넘는 구간 수가 적은 순 ② 채운 칸이 많은 순 ③ 총 거리에 되돌아가는 거리의 절반을 더한 비용이 적은 순으로 고른다(2026-12-02 변경, 요청·응답 형식은 그대로). 한 장소는 한 칸에만 놓는다.
 - 빈 칸 채우기: 카카오 카테고리 검색(`FD6` 식사, `AT4` 뒤 결과가 없으면 `CT1` 볼거리, `CE7` 카페)을 빈 칸마다 호출한다. 기준점은 앞 칸 저장 장소, 없으면 뒤 칸, 둘 다 없으면 후보 좌표 평균이다. 반경은 걷기 800m·대중교통 2km·자동차 5km. 결과 중 이름이 후보 장소·코스의 다른 칸과 같은 곳은 빼고, 앞 칸과 뒤 칸까지 거리 합에 코스 전체에서 되돌아가는 거리의 절반을 더한 비용이 가장 적은 곳을 고른다. 카카오 실패·결과 없음·`KAKAO_REST_API_KEY` 없음이면 그 칸은 `missing`에 넣고 200으로 응답한다.
 - `CourseStop` = `{ "slot", "source" ("saved" | "suggested"), "place_id" (saved면 places.id, 아니면 null), "place_name", "address", "category", "lat", "lng", "naver_map_url", "kakao_map_url", "leg_distance_m" (바로 앞 칸에서 직선 거리 m 정수, 첫 칸 null) }`. `total_distance_m`은 `leg_distance_m` 합.
@@ -347,7 +356,7 @@
 
 ## 문장 추천과 투표 — `polls` 함수 (2026-12-02 추가, 마이그레이션 `20261202200000_prompt_polls.sql`, 설계 `docs/product/prompt-poll.md`)
 - `POST /functions/v1/polls`, 본문 `{ "action": ... }`. 게이트웨이 JWT 검증은 끈다(`verify_jwt = false`).
-- 회원 액션(`parse`·`recommend`·`create`·`mine`·`close`·`reopen`·`reset`·`delete`·`course`·`date`·`received`·`receive`·`send`·`unsend`·`dismiss`)은 `places`와 같은 방식으로 사용자 토큰을 확인한다. 공개 액션(`view`·`vote`·`report`)은 토큰을 확인하지 않으며 웹 투표 페이지가 헤더 없이 호출한다.
+- 회원 액션(`parse`·`recommend`·`create`·`mine`·`close`·`reopen`·`reset`·`delete`·`course`·`date`·`received`·`receive`·`send`·`unsend`·`dismiss`·`plan`·`cancel`)은 `places`와 같은 방식으로 사용자 토큰을 확인한다. 공개 액션(`view`·`vote`·`report`)은 토큰을 확인하지 않으며 웹 투표 페이지가 헤더 없이 호출한다.
 - `status`는 토큰 없이 호출하며 `{ ok: true, ready: boolean }`을 돌려준다. `POLL_WEB_BASE_URL`·`ANALYZE_IP_SALT`·service_role 키가 모두 있고 마이그레이션이 적용됐으면(`polls_ready` RPC) `ready: true`. 하나라도 없으면 `parse`·`recommend`·`create`는 Claude·카카오 호출과 한도 차감 전에 `CONFIG_MISSING`으로 답한다. 공개 액션은 환경변수가 없을 때 `CONFIG_MISSING`으로 답한다. DB가 일시적으로 답하지 않으면 `SERVICE_UNAVAILABLE`로 답하며 준비 안 됨으로 판정하지 않는다. 함수 인스턴스는 DB 확인 결과를 준비됨이면 5분, 안 됨이면 30초 동안 기억하고 앱도 같은 시간 동안 다시 묻지 않는다.
 - CORS는 `POLL_WEB_BASE_URL`의 출처를 허용한다(로컬 주소면 다른 로컬 주소도). 공개 액션에 다른 `Origin`이 있으면 `FORBIDDEN`으로 거절한다.
 - 실패 `{ "ok": false, "error": { "code", "message" } }`: `BAD_REQUEST` 400, `AUTH_REQUIRED` 401, `FORBIDDEN` 403, `NOT_FOUND` 404, `CONFIRM_REQUIRED`·`LIMIT_EXCEEDED`·`CLOSED`·`OWN_POLL`·`NOT_DECIDED`·`NOT_REPLACEABLE` 409, `RATE_LIMITED` 429(`Retry-After`), `CONFIG_MISSING` 500, `SEARCH_FAILED` 502, `SERVICE_UNAVAILABLE` 503.
@@ -356,20 +365,20 @@
 타입:
 - `PollKind` = `"meal" | "cafe" | "sight" | "bar"`
 - `Conditions` = `{ region: string | null, date: "YYYY-MM-DD" | null, kind: PollKind | null, keyword: string | null }`. `region` 20자 이하(한글·영문·숫자·공백·`·`), `keyword` 15자 이하.
-- `Candidate` = `{ source: "saved" | "suggested", place_id: uuid | null, place_name, address: string | null, category: string | null, lat: number | null, lng: number | null, naver_map_url, kakao_map_url, reason: string, manual: boolean, sig?: string }`. `sig` = 검색 결과 후보의 서명(회원·제목 지역별, 24시간). `manual` = 직접 추가하거나 고친 장소. `reason`은 앱에서만 보여 주고 투표 링크에는 넣지 않는다.
+- `Candidate` = `{ source: "saved" | "suggested", place_id: uuid | null, place_name, address: string | null, category: string | null, lat: number | null, lng: number | null, naver_map_url, kakao_map_url, reason: string, manual: boolean, outside?: true, sig?: string }`. `outside` = 시·군·구나 시·도를 골랐을 때 주소가 그 지역이 아닌 후보(2026-12-04 추가). 동네·역을 골랐거나 주소를 모르면 없다. `sig` = 검색 결과 후보의 서명(회원·제목 지역별, 24시간). `manual` = 직접 추가하거나 고친 장소. `reason`은 앱에서만 보여 주고 투표 링크에는 넣지 않는다.
 - `SignedRegion` = `{ label: string, sig: string }`. 서버가 확인한 투표 제목의 지역과 서명(회원별, 24시간).
 - `PollOption` = `{ position: 0~4, place_name, address, category, lat, lng, naver_map_url, kakao_map_url, votes: number | null }`
 
 회원 액션:
 - `parse` `{ text }`(1~200자) → `{ ok: true, conditions, understood: boolean, reason: null | "unclear" | "limit" | "failed" | "off", dateMissed: boolean, dateRange: boolean, ignored: string[] }`. `dateMissed` = 날짜로 보이는 말이 있는데 찾지 못했거나 지났음, `dateRange` = 여러 날을 적어 첫날을 `date`에 넣었음, `ignored` = 추천에 반영하지 않는 말(최대 4개). Claude Haiku 5.5로 조건만 추출한다. `region`(덩어리별)·`keyword`는 문장에 있는 글자일 때만 받는다. 연도 없는 월·일은 올해로 해석하고 지났으면 내년 날짜가 오늘(KST)부터 90일 이내일 때만 내년으로 해석한다. 더 멀면 null이다. 문장에 적힌 연도는 그대로 사용하고 지난 날짜는 null로 바꾼다. 날짜는 모델이 고른 요일 코드로 서버가 한국 날짜를 계산한다. 문장과 맞지 않는 코드(지난 날, "내후년", "다다음 주", "3일 뒤", 문장에 없는 월·일)는 null로 바꾼다. 호출 실패·한도·이해 실패는 200에 `understood: false`와 빈 조건으로 답한다. 문장은 저장하거나 로그로 남기지 않는다.
-- `recommend` `{ conditions }`(`region` 필수) → `{ ok: true, candidates: Candidate[], spares: Candidate[], kakao: "ok" | "partial" | "fail" | "off", area: string | null, region: SignedRegion }`. `area` = 서버가 해석한 지역. `region.label`은 카카오에서 같은 이름의 지역·역·장소를 찾았으면 `conditions.region`, 찾지 못했으면 저장 장소 주소의 시·도, 시·도도 없으면 "우리 동네"다. `candidates`는 최대 5곳, `spares`는 바꾸기용 최대 10곳. 저장 장소는 가 보지 않은 곳만 넣는다. 카카오로 지역 위치를 찾지 못하면 주소에 지역 이름이 있는 저장 장소만 고른다.
+- `recommend` `{ conditions }`(`region` 필수) → `{ ok: true, candidates: Candidate[], spares: Candidate[], kakao: "ok" | "partial" | "fail" | "off", area: string | null, region: SignedRegion }`. `area` = 서버가 해석한 지역. `region.label`은 카카오에서 같은 이름의 지역·역·장소를 찾았으면 `conditions.region`, 찾지 못했으면 저장 장소 주소의 시·도, 시·도도 없으면 "우리 동네"다. `candidates`는 최대 5곳, `spares`는 바꾸기용 최대 10곳. 저장 장소는 가 보지 않은 곳만 넣는다. 시·군·구 이상을 고르면 그 지역의 저장 장소, 그 지역의 검색 결과를 먼저 넣고, 네 곳이 안 될 때만 지역 밖의 저장 장소와 검색 결과를 각각 가까운 순으로 넣는다. `spares`도 지역 안이 앞이고 그 뒤에 지역 밖을 같은 순서로 붙인다(2026-12-04 변경). 카카오로 지역 위치를 찾지 못하면 주소에 지역 이름이 있는 저장 장소만 고른다.
 - `create` `{ region, conditions, options, confirmedPlaceIds, requestId }` → `{ ok: true, poll: OwnerPoll }`. `region` = `recommend`가 준 `SignedRegion` 그대로(후보가 모두 저장 장소여도 필요). `conditions.region`은 사용하지 않는다. `options` 2~5개, 각각 `{ place_id }` 또는 `{ place_name, address, category, lat, lng, sig }`(`recommend`가 준 값 그대로, 다르거나 하루가 지났으면 `BAD_REQUEST`). 같은 `requestId`(uuid)로 다시 보내면 먼저 만든 투표를 돌려준다. 약속 날짜가 끝나는 한국 자정과 7일 뒤 중 이른 때에 마감한다. 저장 장소 정보는 서버가 DB에서 복사한다. `manual` 장소의 id가 `confirmedPlaceIds`(공개해도 된다고 확인한 저장 장소 id)에 없으면 `CONFIRM_REQUIRED`. 한국 날짜로 하루 10개(지워도 줄지 않음)·보관 중 30개를 넘으면 `LIMIT_EXCEEDED`.
-- `OwnerPoll` = `{ id, title, share_url, region, date, kind, created_at, closes_at, purge_at, closed, decided: position | null, hidden, can_reopen, removed, voters, options: (PollOption & { place_id })[], course_id?: uuid | null, decided_title: string | null, plan_date?: "YYYY-MM-DD" | null, plan_date_max?: "YYYY-MM-DD", sent_pair_ids?: uuid[] }`. `course_id`는 아래 "투표에 코스 붙이기", `sent_pair_ids`는 "친구에게 약속 보내기", 나머지는 "약속 날짜"
+- `OwnerPoll` = `{ id, title, share_url, region, date, kind, created_at, closes_at, purge_at, closed, decided: position | null, hidden, can_reopen, removed, voters, options: (PollOption & { place_id })[], course_id?: uuid | null, linked_course_id?: uuid | null, decided_title: string | null, plan_date?: "YYYY-MM-DD" | null, plan_date_max?: "YYYY-MM-DD", sent_pair_ids?: uuid[], vote_pair_ids?: uuid[], plan_time?, direct?, cancelled_at?, cancelled_position? }`. `course_id`는 아래 "투표에 코스 붙이기", `sent_pair_ids`는 "친구에게 약속 보내기", 나머지는 "약속 날짜"
 - `mine` → `{ ok: true, polls: OwnerPoll[] }`(최근 순). `close` `{ pollId, position | null }` → `{ ok: true, poll }`(다시 부르면 정해진 곳만 바꾼다). `delete` `{ pollId }` → `{ ok: true }`. `reopen` `{ pollId }` → 신고로 닫힌 링크를 한 번 다시 연다(두 번째는 `LIMIT_EXCEEDED`). `reset` `{ pollId }` → 받은 표를 모두 지운다(마감 뒤 `CLOSED`).
 - 저장 장소를 지우거나 이름·주소·위치를 고치면 그 후보와 표가 투표에서 빠지고 `removed`가 늘어난다. 후보가 한 곳 남으면 투표를 마감하고 없으면 투표를 지운다. 종류(`category`)만 고치면 후보와 표는 남기고 사본의 종류를 비운다.
 
 공개 액션 (`token` = 링크의 32자 hex, `voterId` = 브라우저가 만든 무작위 uuid):
-- `view` `{ token, voterId }` → `{ ok: true, poll: PublicPoll }`. `PublicPoll` = `{ title, date, closes_at, closed, decided, my_votes: position[], removed: number, voters: number | null, options: PollOption[], course: PublicCourse | null, decided_title: string | null, plan_date?: "YYYY-MM-DD" | null }`. `voters`·`votes`는 투표했거나 마감된 뒤에만 숫자이고 그 전에는 null이다.
+- `view` `{ token, voterId }` → `{ ok: true, poll: PublicPoll }`. `PublicPoll` = `{ title, date, closes_at, closed, decided, my_votes: position[], removed: number, voters: number | null, options: PollOption[], course: PublicCourse | null, decided_title: string | null, plan_date?: "YYYY-MM-DD" | null, plan_time?, direct?, cancelled? }`. 뒤의 세 값은 아래 "바로 약속, 약속 시간, 약속 취소"에 있다. `voters`·`votes`는 투표했거나 마감된 뒤에만 숫자이고 그 전에는 null이다.
 - `vote` `{ token, voterId, positions }`(1~5개) → `{ ok: true, poll: PublicPoll }`. 같은 브라우저가 다시 보내면 이전 선택을 바꾼다. 마감 뒤에는 `CLOSED`, 투표 하나에 100명이나 같은 IP 8명을 넘으면 `LIMIT_EXCEEDED`로 거절한다.
 - `report` `{ token, voterId, reason: "privacy" | "spam" | "other" }` → `{ ok: true, counted: boolean }`. 투표한 브라우저의 신고를 집계한다(`counted`). `privacy`는 한 건, 나머지는 서로 다른 IP 3곳이면 링크가 `NOT_FOUND`가 된다. 마감된 투표에서는 투표하지 않은 브라우저의 `privacy`도 집계하고 서로 다른 IP 3곳이면 링크를 닫는다. 링크를 다시 연 뒤에는 `privacy`도 3곳을 채워야 닫는다. 한 번 집계한 신고는 투표 초기화 뒤 다시 신고해도 집계에 남는다.
 - `view`·`mine`·`create`는 삭제 시점이 지난 투표를 함께 지운다. 익명 로그인 계정은 회원 액션에서, 정지·탈퇴 계정은 `create`에서도 `AUTH_REQUIRED`로 거절한다. 공개 액션의 IP는 `cf-connecting-ip`, 없으면 `x-forwarded-for` 마지막 항목이다.
@@ -384,6 +393,9 @@
   - `CONFIRM_REQUIRED` 409: 직접 추가하거나 고친 장소(`places.origin = 'user'`)가 있는데 `confirmedPlaceIds`에 없음. 투표 만들기와 같은 기준이며, 이 투표의 후보로 이미 공개했고 이름·주소가 후보와 같은 장소는 다시 묻지 않는다. 앱은 `course_stops.place_id`로 이름을 찾아 묻고 확인받은 id를 넣어 다시 보낸다.
   - `CONFIG_MISSING` 500: 마이그레이션 전.
 - `OwnerPoll.course_id`: 지금 친구에게 보이는 코스의 id. 붙이지 않았거나 붙인 뒤 아래 이유로 보이지 않으면 null이다. 마이그레이션 전 서버는 값을 보내지 않는다. 앱은 값이 없으면 코스 붙이기를 보여 주지 않는다.
+- `OwnerPoll.linked_course_id` (2026-12-04 추가, 마이그레이션 `20261204020000`): 이 약속에서 만든 내 코스의 id. 이 마이그레이션 뒤에는 항상 있고 없으면 null이다. 앱은 이름이나 장소로 코스를 추정하지 않고 이 값으로 짝짓는다. `course`로 붙이면 저절로 기록하고, 링크에서 떼거나 보이지 않게 되어도 남는다. 정한 곳이 바뀌거나 비거나(`cancel` 포함) 신고로 닫힌 링크를 다시 열거나 코스를 지우면 null이다. 공개 응답에는 없다.
+- 회원 액션 `link` `{ pollId, courseId: uuid | null }` → `{ ok: true, poll: OwnerPoll }`: 나만 저장한 코스를 `linked_course_id`에 기록한다. 친구에게 보이지 않고 날짜도 함께 바뀌지 않는다. null이면 붙인 코스(`course_id`)로 되돌리고, 붙인 코스가 없으면 비운다. 같은 값을 다시 보내도 성공한다. 본인의 투표나 코스가 아니거나 담은 코스면 `NOT_FOUND`, 정하지 않았거나 다른 코스를 붙였거나 다른 투표와 짝지은 코스면 `BAD_REQUEST`다. 액션이 없는 서버는 `BAD_REQUEST`, 마이그레이션 전은 `CONFIG_MISSING`이다. `rpc/link_poll_course(p_poll_id, p_course_id)`(`authenticated`만).
+- 약속 날짜가 다른 투표에 이미 붙은 코스를 붙이면 `BAD_REQUEST`다(2026-12-04 추가). 날짜가 같거나 한쪽이 비어 있으면 붙이고, 이후 날짜는 함께 바뀐다.
 - `PublicCourse` = `{ date: "YYYY-MM-DD" | null, transport: "walk" | "transit" | "car", total_distance_m: number, stops: [{ slot: "lunch" | "sight" | "cafe" | "dinner", place_name, category: string | null, address: string | null, naver_map_url, kakao_map_url, leg_distance_m: number | null }] }`. 지도 링크는 저장된 값을 사용하지 않고 이름·주소·좌표로 다시 만든다. 좌표는 따로 보내지 않지만 지도 링크에 들어 있다. 회원 id·`place_id`·`source`·인원·메모·후기·코스 제목·동네·코스 id는 없다.
 - 코스를 바꾸면 다음 `view`에 반영된다. 코스를 지우거나, `close`로 정한 곳을 바꾸거나, 정한 곳의 저장 장소를 지우거나 고치거나, `reopen`하면 연결이 풀린다. `reset`은 마감 전에만 되므로 붙은 코스가 없다.
 - 코스에 든 저장 장소를 지우거나 이름·주소·위치를 고치면 코스 전체가 `null`이 된다(`course_id`도 null). 다시 붙이면 공개 확인을 다시 받는다. 종류만 고치면 그 칸의 `category`가 null이 된다. 코스에 확인하지 않은 직접 추가 장소가 들어오거나 관리자가 코스를 숨겨도 null이다.
@@ -430,8 +442,68 @@
 - 열기는 `token`으로 공개 `view`, 담기는 `receive { token }`을 그대로 사용한다.
 - 회원 액션 `dismiss` `{ shareId }` → `{ ok: true }`. 받은 사람만 할 수 있다(아니면 `NOT_FOUND`). 같은 투표는 다시 보내거나 취소하고 보내거나 다시 연결해도 나타나지 않는다. 보낸 사람의 응답은 바뀌지 않는다.
 - 투표가 지워지거나 만료되거나 숨겨지거나 정한 곳을 취소하거나, 연결을 끊거나 차단하거나, 어느 쪽이 정지되거나 탈퇴하면 받은 목록에서 바로 사라진다. 다시 연 투표와 다시 이은 연결에는 다시 보내야 나타난다. 담은 코스는 모두 남는다.
-- 알림: 보낸 직후 한 번 "친구가 약속을 보냈어요."를 보낸다. 이름과 장소는 없고 `data.url`은 `lifecuration://poll/received`다. 한국 시간 8시부터 22시 전까지만, 같은 친구에게 하루 2번, 받는 회원마다 하루 5번까지 보낸다. 알림을 끈 연결, 잠시 숨기는 중인 회원, 등록한 기기가 없는 회원에게는 보내지 않는다. 밤에 보낸 약속은 아침에도 알리지 않는다. 응답은 알림을 기다리지 않으며 `EXPO_ACCESS_TOKEN`이 없으면 알림만 생략한다.
+- 알림: 보낸 직후 한 번 "친구가 약속을 보냈어요."를 보낸다. `data.url`은 `lifecuration://poll/received`다. 친구 이름, 장소, 날짜와 시간은 넣지 않는다. 한국 시간 8시부터 22시 전까지만, 같은 친구에게 하루 2번, 받는 회원마다 하루 5번까지 보낸다. 알림을 끈 연결, 잠시 숨기는 중인 회원, 등록한 기기가 없는 회원에게는 보내지 않는다. 밤에 보낸 약속은 아침에도 알리지 않는다. 응답은 알림을 기다리지 않으며 `EXPO_ACCESS_TOKEN`이 없으면 알림만 생략한다.
 - DB: `rpc/plan_send`·`plan_unsend`·`plan_inbox`·`plan_dismiss`(`authenticated`만), `plan_push_claim`·`plan_push_gone`(`service_role`만). 테이블 `plan_shares`는 어떤 API 역할도 직접 접근할 수 없다.
+
+### 친구에게 투표 보내기 (2026-12-04 추가, 마이그레이션 `20261204010000_vote_shares.sql`)
+정하기 전의 투표도 연결된 친구의 앱에 보낸다. 같은 행이 정한 뒤에는 약속이 된다.
+- `send`는 열려 있는(`closed`가 아니고 숨기지 않은) 정하지 않은 투표도 받는다. 요청, 응답, 한도, 오류는 같다. 마감했지만 정하지 않은 투표와 마이그레이션 전 서버는 `NOT_DECIDED`이며, 앱은 그때 공유 창을 연다. 지난 날짜 검사는 투표 중이면 `poll_date`로 한다.
+- 투표 중에 보낸 행은 정한 뒤 다시 보내지 않아도 친구의 `shares`에 새 약속(`is_new: true`)으로 나타난다. 정한 뒤 만든 사람이 다시 `send`하면 투표 중에 보낸 행을 약속으로 보낸 것으로 바꾸고 한도를 한 번 쓰고 약속 알림을 보낸다. 투표 중에 `is_new`를 본 것은 약속의 `is_new`에 영향을 주지 않는다.
+- `OwnerPoll.vote_pair_ids`: 투표 중에 보냈고 정한 뒤 다시 보내지 않은 살아 있는 연결 id. 이 값과 `sent_pair_ids`는 겹치지 않는다. 마이그레이션 전 서버는 값을 보내지 않으며 앱은 값이 있을 때만 투표를 친구에게 바로 보낸다. `unsend`는 둘 다 취소한다.
+- `received` 응답에 `votes?: SharedVote[]`를 추가한다. 투표 중이거나, 마감했지만 정하지 않은 투표다. 최근에 보낸 순서로 100개까지이고 `seen: true`면 투표도 본 것으로 기록한다. `SharedVote` = `{ share_id, pair_id, nickname, token, share_url, title, date, option_names: string[], closes_at, closed: boolean, is_new: boolean }`. `title`은 공개 `view`의 제목과 같고 `share_url`은 웹 투표 주소다. 기존 `shares`·`summary`에는 넣지 않는다. 득표, 투표한 사람 수, 내가 투표했는지는 넣지 않는다.
+- `dismiss`로 투표도 닫는다. 닫은 투표는 정한 뒤에도 나타나지 않는다.
+- 투표는 앱도 공개 `view`·`vote`를 로그인 토큰 없이 호출한다. `voterId`는 기기에 투표와 회원마다 저장한 무작위 uuid다. 서버는 회원과 표를 연결하지 않는다.
+- 알림: 투표 중에 보낸 직후 한 번 "친구가 투표를 보냈어요."를 보낸다. 주소는 약속 알림과 같고 시간, 횟수 한도도 함께 센다. `plan_push_claim`의 항목에 `voting: boolean`을 추가한다.
+
+### 바로 약속, 약속 시간, 약속 취소 (2026-12-04 추가, 마이그레이션 `20261204020000_plan_lifecycle.sql`)
+마이그레이션 전 서버는 아래의 새 필드를 보내지 않고 새 액션에 `CONFIG_MISSING`으로 답한다. 앱은 `OwnerPoll.plan_time`이 응답에 있을 때(값은 null일 수 있다)만 시간, 취소, 바로 약속을 보여 준다. 목록이 비어 값을 확인할 수 없으면 `plan`을 호출하고 `CONFIG_MISSING`을 처리한다. 새 오류 코드는 없다.
+
+타입: `PlanTime` = `"HH:MM"`(00:00~23:55, 5분 단위, 한국 시각).
+
+**바로 약속**
+- 회원 액션 `plan` `{ requestId: uuid, placeId: uuid } | { requestId, courseId: uuid }`에 `date?: "YYYY-MM-DD" | null`, `time?: PlanTime | null`, `confirmedPlaceIds?: uuid[]`를 더해 → `{ ok: true, poll: OwnerPoll }`. `placeId`와 `courseId` 중 하나만 보낸다. 투표 없이 이미 정한 투표를 만든다(`closed: true`, 후보 1개, `decided: 0`, `direct: true`). 링크, `send`, `date`, `course`, `delete`는 정한 투표와 같다.
+  - `placeId`: 내 장소 한 곳. 이름, 주소, 종류, 위치는 서버가 복사한다. 위치가 없는 장소도 만들 수 있지만 친구가 담을 수 없다.
+  - `courseId`: 계획 상태의 내 코스. 첫 칸이 정한 곳이 되고 코스를 함께 붙인다(`course_id`). `date`를 보내면 코스 날짜도 바꾼다. `date`가 없거나 null이면 코스 날짜를 사용하고, 코스 날짜를 사용할 수 없으면(없음, 지남, 90일 뒤보다 늦음) 날짜가 없는 약속이 된다. 담은 코스와 관리자가 숨긴 코스는 사용할 수 없다.
+  - 지역("성동구 약속"의 성동구)은 주소의 구·군, 없으면 시이며("대구", "홍대입구" 같은 낱말은 구가 아니다) 주소에 없으면 "우리 동네"다. 코스 제목과 동네 이름은 사용하지 않는다.
+  - 같은 `requestId`로 다시 보내면 먼저 만든 투표를 돌려준다. 하루 10개와 보관 30개는 `create`와 함께 센다.
+  - 오류: `CONFIRM_REQUIRED` 409(직접 추가하거나 고친 장소의 id가 `confirmedPlaceIds`에 없음. 코스면 모든 칸), `OWN_POLL` 409(그 코스를 붙인 약속이 이미 있음. `error.pollId`로 `/poll/[id]`를 연다), `NOT_FOUND` 404(본인 장소·코스가 아님), `BAD_REQUEST` 400(형식, 지난 날짜, 90일 뒤보다 늦은 날짜, 계획 상태가 아닌 코스, 공개할 수 없는 코스), `LIMIT_EXCEEDED` 409, `AUTH_REQUIRED` 401, `CONFIG_MISSING` 500.
+- `OwnerPoll.direct?: boolean`, `PublicPoll.direct?: boolean`. 바로 약속은 `title`도 "성동구 약속"이다. `close`에 `position: null`을 보내면 `BAD_REQUEST`다(취소는 `cancel`).
+- 바로 약속의 장소(코스면 첫 칸)를 내 장소에서 지우거나 이름·주소·위치를 고치면 후보가 남지 않아 투표가 지워진다. 받은 친구에게는 장소 이름이 없는 취소 표시가 남고 알림은 보내지 않는다. 고친 값은 공개 확인을 받지 않았고 고치기 전 주소는 공개하지 않으므로 주소만 고쳐도 똑같이 처리한다.
+
+**약속 시간**
+- 회원 액션 `date`에 선택 값 `time?: PlanTime | null`을 추가한다. `{ pollId, date, time }`이면 날짜와 시간을 함께 저장하고 `time`이 없으면 시간은 그대로다(빌드 8과 같다). `date`가 null이면 `time`을 무시하고 시간도 비운다. 형식이 다르면 `BAD_REQUEST`다. 시간만 바꿀 때는 지금 `plan_date`를 함께 보낸다.
+- 날짜를 바꾸면 시간은 남고, 날짜가 비면(`date`, `set_course_date`) 시간도 빈다. 정한 곳만 바꾸면 시간은 그대로다. 정한 곳을 취소하면 링크와 받은 목록에 시간을 보이지 않고, 다시 정하면 다시 보인다. 같은 코스를 붙인 투표끼리 날짜는 함께 바뀌지만 시간은 투표마다 따로다.
+- `OwnerPoll.plan_time?: PlanTime | null`, `PublicPoll.plan_time?: PlanTime | null`(정한 투표만 값이 있다), `SharedPlan.time?: PlanTime | null`, `ReceivedPlan.time?: PlanTime | null`(담은 시간, 내 코스의 날짜를 비웠으면 null).
+- 시간이 바뀌어도 `changed`가 true다. 시간이 없는 약속의 변경 판정은 마이그레이션 전과 같다.
+- 내 코스에는 시간을 저장하지 않는다. 내 약속의 시간은 `mine`에서 `course_id`가 같은 투표의 `plan_time`으로 읽는다.
+
+**담을 당시의 날짜와 보낸 사람**
+- `ReceivedPlan`에 추가: `saved_date?`, `saved_time?`(마지막으로 담은 때 링크의 날짜와 시간. 내가 코스 날짜를 바꿔도 그대로), `link_date?`, `link_time?`(지금 링크의 날짜와 시간. `link`가 `open`이 아니면 null), `pair_id?: uuid | null`, `nickname?: string | null`. `changed`일 때 `saved_date` → `link_date`로 보여 준다. 이 마이그레이션 전에 담은 코스의 `saved_date`는 적용할 때의 코스 날짜다.
+- `ReceivedPlan.nickname`은 지금 연결된 친구가 그 약속을 나에게 보냈을 때만 있고, 링크로만 받은 약속은 null이다. `SharedPlan.nickname`, `SharedVote.nickname`은 전과 같다.
+- `SharedPlan`에 `saved_date?`, `saved_time?`를 추가한다(담지 않았으면 null).
+
+**약속 취소**
+- 회원 액션 `cancel` `{ pollId }` → `{ ok: true, poll: OwnerPoll }`. 사유는 받지 않는다. 정한 약속만 취소하고 되돌릴 수 없다. 이미 취소했으면 같은 응답이다.
+  - `NOT_FOUND` 404: 본인 투표가 아니거나 없거나 기간이 지남. `BAD_REQUEST` 400: 정하지 않은 투표, 지난 약속(약속 날짜가 오늘보다 앞섬), 신고로 숨긴 약속(`hidden: true`. 다시 열고 취소하거나 `delete`한다). `AUTH_REQUIRED` 401. `CONFIG_MISSING` 500.
+- 취소하면 `decided`와 `course_id`가 null이 되고 `sent_pair_ids`, `vote_pair_ids`는 빈 배열이다. `OwnerPoll.cancelled_at?: string | null`, `OwnerPoll.cancelled_position?: number | null`(취소할 때 정한 곳)로 구분한다. `decided_title`과 `plan_date`, `plan_time`은 남는다. 내 코스는 지우지 않는다. 투표는 14일 식(위 표의 "정한 곳을 취소함")으로 만료된다.
+- 취소한 투표에 `close`를 보내면 `CLOSED`, `date`·`course`는 `BAD_REQUEST`, `send`는 `NOT_DECIDED`다. `delete`는 할 수 있고 취소 표시는 남는다.
+- 공개 `view`는 200에 `PublicPoll.cancelled: true`, `title: "취소된 약속이에요"`, `closed: true`, `decided: null`, `options: []`, `course: null`, `date`·`plan_date`·`plan_time`·`closes_at`·`decided_title`·`voters` null, `my_votes: []`, `removed: 0`이다. 장소, 지역, 날짜가 없다. 취소하지 않은 투표는 `cancelled: false`다. `vote`는 `CLOSED`, 새로 담거나 다시 담는 `receive`는 `CLOSED`(이미 담은 코스를 `replace` 없이 다시 담으면 기존 코스 id)다. 투표를 지우면 전과 같이 `NOT_FOUND`다.
+- 정한 투표를 `delete`해도 받은 친구에게 같은 취소 표시가 남는다. 약속 날짜가 지났거나, 만든 사람이 붙인 코스를 다녀왔거나, 신고로 숨겼거나, 기간이 지난 투표를 지울 때는 남기지 않는다. 약속 날짜가 오늘이거나 없을 때는 만든 사람이 붙인 코스를 시작했거나, 정한 곳(코스를 붙였으면 코스의 장소 중 하나)을 투표를 만든 뒤에 가 본 곳으로 기록했으면 정리로 보고 남기지 않으며 알림도 보내지 않는다(바로 약속의 장소를 지우거나 고쳐 끝난 것도 같다). `cancel`은 이 기록과 관계없이 취소 표시를 남긴다. 정하지 않은 투표를 지우면 전과 같이 사라지기만 한다.
+- `received` 응답에 `cancelled?: CancelledPlan[]`를 추가한다(최근 순 100개). `CancelledPlan` = `{ cancel_id: uuid, pair_id: uuid | null, nickname: string | null, title: "성수 약속", place_name: string | null, date: "YYYY-MM-DD" | null, time: PlanTime | null, course_id: uuid | null, is_new: boolean }`. `course_id`는 내가 담은 코스다. 링크로만 담은 약속은 `pair_id`와 `nickname`이 null이다. `seen: true`면 본 것으로 기록한다. 취소된 약속은 `shares`, `votes`, `summary`에 없다.
+- `place_name`은 만든 사람이 그 장소(코스면 첫 칸)를 내 장소에서 지우거나 이름·주소·위치를 고치면 null이 된다. 취소하거나 지운 뒤에 고쳐도 같다. 저장된 이름도 지우며 장소의 식별자는 응답에 없다.
+- 받는 대상은 취소하거나 지울 때 그 약속이 보이던 친구와, 그 약속을 담은 회원이다. 닫은 약속을 담지 않았거나, 보내기를 취소해 사라진 약속을 담지 않았거나, 담은 코스를 이미 다녀왔으면 남기지 않는다.
+- `ReceivedPlan.link`에 `"cancelled"`를 추가한다. `changed`와 `replaceable`은 false다. 앱은 `link === "cancelled"`인 코스와 `cancelled[].course_id`의 예약 알림을 지운다. `received`를 한 번 호출하면 담은 코스에 기록하므로(`courses.received_cancelled_at`, 본인 조회) 취소 표시가 사라진 뒤에도 `cancelled`다. 친구의 코스는 서버가 지우지 않는다.
+- `dismiss` `{ shareId: cancel_id }` → 목록에서 뺀다("목록에서 빼기"). 담은 코스의 `link`는 그대로 `cancelled`다.
+- 보존: 약속 날짜 3일 뒤가 끝날 때와 취소한 때 + 30일 중 이른 때까지(날짜가 없으면 30일). 연결을 끊거나 차단하거나 어느 쪽이 탈퇴하면 지운다. 그 뒤에도 투표가 남아 있으면 담은 코스의 `link`는 `cancelled`다.
+- 보낸 사람의 응답에는 친구가 취소 표시를 봤는지, 담았는지, 몇 명에게 남았는지가 없다.
+
+**알림 문구** (조건, 시각은 위 "친구에게 약속 보내기"와 같다)
+- 약속: "친구가 약속을 보냈어요." 투표: "친구가 투표를 보냈어요." 취소: "친구가 약속을 취소했어요." 잠금 화면과 Expo, Apple에 친구 이름, 장소, 날짜와 시간을 보내지 않으며 `plan_push_claim`과 `plan_cancel_push_claim`도 돌려주지 않는다. 앱은 `received` 응답으로 이름과 날짜, 시간을 보여 준다. 변경된 약속만 따로 알리는 푸시는 없다.
+- 취소 알림은 `cancel`과 `delete` 직후 한 번, 연결된 친구에게만 보낸다. 하루 한도(같은 친구 2번, 받는 회원 5번)는 약속 알림과 따로 센다. `data.url`은 같다.
+
+- 코스가 없는 약속의 정한 곳 칸(`poll_stop_slot`, 담은 코스의 `slot`): 종류가 카페, 볼거리, 술집이면 `cafe`, `sight`, `dinner`다. 그 밖에는 투표의 `kind`를 따르고 모르면 `lunch`다(2026-12-04 변경). 종류 판정은 코스 짜기와 같다. 이미 담은 코스의 칸은 바꾸지 않는다.
+
+DB: `rpc/cancel_plan(p_poll_id)`·`create_plan(p_request_id, p_place_id, p_course_id, p_date, p_time, p_confirmed)`·`set_poll_when(p_poll_id, p_date, p_time)`(`authenticated`만), `plan_cancel_push_claim`(`service_role`만). 테이블 `plan_cancels`는 어떤 API 역할도 직접 접근할 수 없다. `courses`에 `received_date`·`received_time`·`received_cancelled_at`을 추가한다.
 
 ## 서랍 (2026-12-02 추가, 마이그레이션 `20261202210000_bookmark_drawer.sql`, 설계 `docs/product/bookmark-drawer.md`)
 
@@ -445,6 +517,8 @@
 | `set_place_later(p_place_id, p_later)` | 장소 id, 여부 | `[{id, fade_from, later_at, drawer_on}]`. 장소가 없으면 P0002 `NOT_FOUND` |
 
 `places`에 `fade_from`, `later_at`, `drawer_on`이 추가됐고 조회 권한은 기존과 같다(본인 행). `drawer_on`은 서랍으로 내려갈 예정일(한국 날짜)이며 null이면 예정이 없다. 지금 서랍에 있는지는 앱이 예정일, 마감일, 약속으로 계산한다(`app/src/lib/fading.ts` `placeFadeStage`). 코스나 투표를 지우거나 투표 약속이 짧아져도 `drawer_on`은 그대로이며, `drawer_holds()`의 `ended`로 7일 여유를 준다. `set_place_visit` 응답 행의 `drawer_on`과 `fade_from`을 화면에 반영한다.
+
+가 봤어요를 되돌리면 방문 전 `drawer_on`으로 돌아가고 `fade_from`은 바뀌지 않는다(2026-12-04 변경, 마이그레이션 `20261204030000_visit_undo_drawer.sql`). 그 날짜가 다섯 곳으로 찼으면 다음 빈 날이다. 다녀온 곳으로 둔 동안 예정일이 지났으면 오늘부터 8일 뒤다. 방문 전 예정일 기록이 없으면 저장하거나 꺼낸 날부터 38일, 서랍을 시작한 날부터 14일, 오늘부터 8일 중 가장 늦은 날이다. `places.drawer_before_visit`은 이 계산에만 사용하므로 앱은 읽지 않는다.
 
 ## 친구 (2026-12-02 추가, 마이그레이션 `20261202220000_friends_overlap.sql`·`20261202230000_friend_alerts.sql`·`20261203120000_friend_direct_invite.sql`·`20261203140000_friend_invite_places.sql`, 설계 `docs/product/friends-overlap.md`)
 앱이 supabase-js로 직접 부른다. 모두 security definer이며 `authenticated`만 실행한다. 다른 회원의 `places`·`posts` 원본은 계속 읽을 수 없다.

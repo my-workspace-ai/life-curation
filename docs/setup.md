@@ -91,8 +91,11 @@ supabase secrets set KAKAO_REST_API_KEY=<REST API 키>
 | `20261203140000_friend_invite_places.sql` | 초대에 붙이는 장소와 수락하면서 저장하기. `20261203120000` 다음에 적용한다 |
 | `20261203150000_feedback.sql` | 의견 보내기와 관리자 의견 탭 |
 | `20261203160000_plan_shares.sql` | 친구에게 약속 보내기. `20261203030000`과 `20261203140000` 다음에 적용한다 |
+| `20261204010000_vote_shares.sql` | 정하기 전의 투표를 친구에게 보내기. `20261203160000` 다음에 적용한다 |
+| `20261204020000_plan_lifecycle.sql` | 바로 약속, 약속 시간, 약속 취소. `20261204010000` 다음에 적용한다 |
+| `20261204030000_visit_undo_drawer.sql` | 가 봤어요를 되돌리면 방문 전 서랍 예정일로 돌아간다. 서랍(`20261202210000`)이 있어야 한다 |
 
-빌드 9의 일곱 개(`20261203010000` → `20261203020000` → `20261203030000` → `20261203120000` → `20261203140000` → `20261203150000` → `20261203160000`)를 반영하는 순서는 6-6절에 있다.
+빌드 9의 열 개(`20261203010000` → `20261203020000` → `20261203030000` → `20261203120000` → `20261203140000` → `20261203150000` → `20261203160000` → `20261204010000` → `20261204020000` → `20261204030000`)를 반영하는 순서는 6-6절에 있다.
 
 Project ref와 publishable 키 위치는 스크립트가 안내한다. **secret / service_role 키는 앱에 넣지 않는다.**
 
@@ -319,7 +322,7 @@ APNs 키가 없거나 잘못되면 스위치는 켜지지만 알림이 도착하
 
 ## 6-6. 빌드 9 반영과 되돌리기 (사용자가 직접)
 
-1. `supabase db push --linked`로 아래 일곱 개를 차례로 적용한다. 파일 번호 순서와 같다. `docs/privacy.md`를 함께 게시한다.
+1. `supabase db push --linked`로 아래 열 개를 차례로 적용한다. 파일 번호 순서와 같다. `docs/privacy.md`를 함께 게시한다.
 
    | 순서 | 파일 | 앞서 필요한 것 |
    | --- | --- | --- |
@@ -330,20 +333,43 @@ APNs 키가 없거나 잘못되면 스위치는 켜지지만 알림이 도착하
    | 5 | `20261203140000_friend_invite_places.sql` | 4번 |
    | 6 | `20261203150000_feedback.sql` | 관리자 역할 |
    | 7 | `20261203160000_plan_shares.sql` | 3번, 5번 |
+   | 8 | `20261204010000_vote_shares.sql` | 7번 |
+   | 9 | `20261204020000_plan_lifecycle.sql` | 8번 |
+   | 10 | `20261204030000_visit_undo_drawer.sql` | 서랍 |
 
-2. 함수를 배포한다. `friend-alerts`는 CI에 없으므로 직접 배포한다. `places`는 약속 장소 주변 코스, `friend-alerts`는 `polls`와 함께 사용하는 발송 코드 때문에 다시 배포한다.
+2. 마이그레이션에 이어 바로 함수를 배포한다. 예전 `polls`는 투표를 보낸 알림에도 약속 알림 문구를 사용하고, 시간, 바로 약속, 취소를 받지 않는다. 마이그레이션만 적용했거나 함수만 예전 것으로 되돌린 동안 취소된 약속의 링크를 열면 예전 `polls`가 지역과 날짜 없이 제목을 만들어 " 어디로 갈까요?"로 보인다. 장소, 지역, 날짜는 보이지 않고 투표와 담기도 할 수 없으며 새 `polls`를 배포하면 "취소된 약속이에요"로 보인다. `friend-alerts`는 CI에 없으므로 직접 배포한다. `places`는 약속 장소 주변 코스와 업종 판정, `analyze`는 좌표와 마감일 판정, `admin`은 요청 본문 상한, `friend-alerts`는 `polls`와 함께 사용하는 발송 코드 때문에 다시 배포한다.
 
    ```bash
    supabase functions deploy polls --no-verify-jwt
    supabase functions deploy places --no-verify-jwt
+   supabase functions deploy analyze --no-verify-jwt
+   supabase functions deploy admin --no-verify-jwt
    supabase functions deploy friend-invite --no-verify-jwt
    supabase functions deploy friend-alerts --no-verify-jwt
    ```
 
 3. 빌드 9를 올리고 받은 약속 화면(`/poll/received`)과 초대 수락 화면이 열리는지 확인한다. 빌드 8은 1번과 2번 뒤에도 전과 같이 동작한다.
-4. `web/poll`을 배포한다(6-3절 2번). 정한 약속 페이지의 "앱에서 열기"는 받은 약속 화면이 있는 앱에서만 동작하므로 앱 다음에 게시한다.
+4. `web/poll`을 배포한다(6-3절 2번). 정한 약속 페이지의 "앱에서 열기"는 받은 약속 화면이 있는 앱에서만 동작하므로 앱 다음에 게시한다. 게시하기 전의 페이지는 취소한 약속을 후보 없이 끝난 투표로, 바로 약속을 투표 결과가 있는 약속으로 보여 준다.
 
 ### 되돌리기
+
+0-0. 가 봤어요를 되돌릴 때의 서랍 예정일: 다른 되돌리기와 순서를 맞추지 않아도 된다. SQL Editor에서 `set lc.rollback = 'visit_undo_drawer';`를 첫 줄에 적고 `scripts/rollback/visit_undo_drawer_down.sql`을 이어 붙여 한 번에 실행한다. 이미 정한 예정일은 남고, 그 뒤에 되돌리는 곳은 되돌린 날부터 38일을 센다.
+
+   ```bash
+   supabase migration repair --linked --status reverted 20261204030000
+   ```
+
+0-1. 바로 약속, 약속 시간, 약속 취소: 가장 먼저 되돌린다. 순서를 바꾸면 `vote_shares_down.sql`이 멈춘다. SQL Editor에서 `set lc.rollback = 'plan_lifecycle';`을 첫 줄에 적고 `scripts/rollback/plan_lifecycle_down.sql`을 이어 붙여 한 번에 실행한다. 시간과 취소 표시가 지워진다. 취소한 약속은 정하지 않고 마감한 투표로, 바로 약속은 후보가 하나인 투표로 남는다. 되돌린 뒤 마이그레이션을 다시 적용해도 그 전에 만든 바로 약속은 `direct = false`로 남아 투표로 만든 약속처럼 보이고(앱과 링크에 투표 결과가 보인다), 정한 곳을 비울 수 있으며, 장소를 지우거나 고쳐 끝나도 취소 표시가 남지 않는다. 취소했던 약속은 다시 적용해도 취소로 돌아가지 않는다. 이어서 마이그레이션 기록을 되돌린다.
+
+   ```bash
+   supabase migration repair --linked --status reverted 20261204020000
+   ```
+
+0-2. 투표를 친구에게 보내기: 1번보다 먼저 되돌린다. 순서를 바꾸면 `plan_shares_down.sql`이 멈추고 아무것도 바꾸지 않는다. SQL Editor에서 `set lc.rollback = 'vote_shares';`를 첫 줄에 적고 `scripts/rollback/vote_shares_down.sql`을 이어 붙여 한 번에 실행한다. 이어서 마이그레이션 기록을 되돌린다.
+
+   ```bash
+   supabase migration repair --linked --status reverted 20261204010000
+   ```
 
 1. 친구에게 약속 보내기: SQL Editor에서 `set lc.rollback = 'plan_shares';`를 첫 줄에 적고 `scripts/rollback/plan_shares_down.sql`을 이어 붙여 한 번에 실행한다. 보낸 기록이 모두 지워지며 투표와 담은 코스는 남는다. 이어서 마이그레이션 기록을 되돌린다.
 

@@ -1,11 +1,12 @@
 // 조건 → 투표 후보. 설계 docs/product/prompt-poll.md 4절. 규칙으로만 고른다 (AI 없음).
-// 가 보지 않은 저장 장소를 먼저 넣고 3곳이 안 되면 카카오 검색 결과로 4곳까지 채운다.
-import { kindOfCategory } from "./course.ts";
-import { KAKAO_KEYWORD_URL, KAKAO_SEARCH_TIMEOUT_MS, KakaoError, kakaoDocuments, matchKey, normalizeSido, toSearchResult } from "./kakao.ts";
+// 고른 지역 안의 가 보지 않은 저장 장소를 먼저 넣고 3곳이 안 되면 지역 안의 카카오 검색 결과로 4곳까지 채운다.
+// 그래도 모자라면 지역 밖의 저장 장소, 검색 결과를 가까운 순으로 넣는다.
+import { BAR_WORDS, kindOfCategory } from "./course.ts";
+import { KAKAO_KEYWORD_URL, KAKAO_SEARCH_TIMEOUT_MS, KakaoError, kakaoDocuments, matchKey, sameArea, sidoOf, toSearchResult } from "./kakao.ts";
 import type { SearchResult } from "./kakao.ts";
 import { buildMapLinks } from "./maps.ts";
 import { haversineMeters } from "./nearby.ts";
-import { BAR_WORDS, KIND_LABEL, cleanRegion, kstToday } from "./pollPrompt.ts";
+import { KIND_LABEL, cleanRegion, kstToday } from "./pollPrompt.ts";
 import type { Conditions, PollKind } from "./pollPrompt.ts";
 import { cleanText, isUnsafeText } from "./pollText.ts";
 import { errorName, safeDetail } from "./types.ts";
@@ -49,6 +50,8 @@ export interface Candidate {
   kakao_map_url: string;
   reason: string;
   manual: boolean;
+  /** 고른 구·시·도 밖이라고 주소로 확인한 후보에만 있다 */
+  outside?: true;
   /** 추천 검색 결과가 서버 응답과 같음을 증명하는 서명 (polls 함수가 추가한다) */
   sig?: string;
 }
@@ -92,8 +95,7 @@ export function toSavedRow(raw: unknown): SavedRow | null {
 export function kindMatches(category: string | null, kind: PollKind | null): boolean {
   if (kind === null) return true;
   if (category === null) return false;
-  if (BAR_WORDS.test(category)) return kind === "bar";
-  return kind !== "bar" && kindOfCategory(category) === kind;
+  return kind === "bar" ? BAR_WORDS.test(category) : kindOfCategory(category) === kind;
 }
 
 function keywordMatches(r: SavedRow, keyword: string | null): boolean {
@@ -106,9 +108,6 @@ function keywordMatches(r: SavedRow, keyword: string | null): boolean {
 /** 비교용 덩어리: NFC, 앞뒤 문장부호 제거 */
 const words = (s: string): string[] => s.normalize("NFC").trim().split(/\s+/).map((t) => matchKey(t)).filter((t) => t !== "");
 
-/** 시·도 덩어리. "광주시"·"제주시"는 시·도가 아니라 경기 광주시·제주도 제주시다 */
-const sidoOf = (t: string): string | null => (t === "광주시" || t === "제주시" ? null : normalizeSido(t));
-
 interface Address {
   sido: string | null;
   rest: string[];
@@ -116,23 +115,11 @@ interface Address {
 
 function parseAddress(address: string): Address {
   const t = words(address);
-  const sido = t.length > 0 ? sidoOf(t[0]) : null;
+  const sido = t.length > 0 ? sidoOf(t[0], t[1]) : null;
   return { sido, rest: sido === null ? t : t.slice(1) };
 }
 
 export const addressSido = (address: string | null): string | null => (address === null ? null : parseAddress(address).sido);
-
-/** "성수동1가" → "성수동", "역삼1동" → "역삼동", "을지로3가" → "을지로" */
-const baseName = (t: string) => t.replace(/(?<=.)\d+가$/, "").replace(/(?<=.)제?\d+동$/, "동");
-const AREA_SUFFIX = ["시", "군", "구", "읍", "면", "동", "리"];
-
-/** 주소 덩어리와 지역 덩어리가 같은 곳인지. 접미사를 뺀 이름("성수", "강릉")은 두 글자부터 */
-function sameArea(token: string, region: string): boolean {
-  if (token === region) return true;
-  const base = baseName(token);
-  if (base === region || token === baseName(region)) return true;
-  return region.length >= 2 && AREA_SUFFIX.some((s) => base === region + s);
-}
 
 const regionParts = (region: string): Address => parseAddress(region.trim().replace(/(?<=\S)역$/, ""));
 
@@ -167,6 +154,19 @@ function inRegion(r: SavedRow, region: string, center: Center | null): boolean {
   return sameSido && addressHas(r.address, region);
 }
 
+/**
+ * 시·군·구 이상을 고르면 반경 안에 다른 구가 섞인다. 주소로 고른 지역인지 확인하며 주소를 모르면 null 이다.
+ * 동네·역은 경계를 넘어도 1.5km 안이므로 모두 같은 지역이다
+ */
+function inChosenArea(address: string | null, region: string, center: Center | null): boolean | null {
+  if (center === null || center.radiusM < RADIUS_WIDE_M) return true;
+  if (address === null) return null;
+  return addressHas(address, center.label ?? region);
+}
+
+const distanceFrom = (center: Center | null, p: { lat: number | null; lng: number | null }): number =>
+  center === null || p.lat === null || p.lng === null ? Number.MAX_VALUE : haversineMeters(center.lat, center.lng, p.lat, p.lng);
+
 /** 중심도 시·도도 모르면("중구") 여러 도시의 장소가 섞이므로 가장 많이 저장한 시·도만 남긴다 (같으면 가장 최근에 저장한 시·도, 그것도 같으면 이름순) */
 function oneSido(rows: SavedRow[], region: string, center: Center | null): SavedRow[] {
   if (center !== null || regionParts(region).sido !== null) return rows;
@@ -191,13 +191,17 @@ export function savedReason(r: Pick<SavedRow, "created_at" | "ends_on">, now: Da
   return `${when} 저장하고 아직 안 간 곳`;
 }
 
-/** 약속 날짜(없으면 오늘)에 이미 끝난 곳을 빼고 마감이 가까운 순, 저장한 지 오래된 순으로 고른다. 같은 이름은 한 번만 */
+/** 약속 날짜(없으면 오늘)에 이미 끝난 곳을 빼고 고른 지역 안을 먼저, 마감이 가까운 순, 저장한 지 오래된 순으로 고른다. 지역 밖은 가까운 순이다. 같은 이름은 한 번만 */
 export function pickSaved(rows: readonly SavedRow[], c: Conditions & { region: string }, center: Center | null, now: Date): SavedRow[] {
   const day = c.date ?? new Date(now.getTime() + KST).toISOString().slice(0, 10);
   const seen = new Set<string>();
   const matched = rows.filter((r) => (r.ends_on === null || r.ends_on >= day) && kindMatches(r.category, c.kind) && keywordMatches(r, c.keyword) && inRegion(r, c.region, center));
+  const inside = (r: SavedRow) => inChosenArea(r.address, c.region, center) === true;
   return oneSido(matched, c.region, center)
     .sort((a, b) => {
+      if (inside(a) !== inside(b)) return inside(a) ? -1 : 1;
+      const d = inside(a) ? 0 : distanceFrom(center, a) - distanceFrom(center, b);
+      if (d !== 0) return d;
       if (a.ends_on !== b.ends_on) return a.ends_on === null ? 1 : b.ends_on === null ? -1 : a.ends_on < b.ends_on ? -1 : 1;
       return Date.parse(a.created_at) - Date.parse(b.created_at) || (a.id < b.id ? -1 : 1);
     })
@@ -307,13 +311,20 @@ export async function findCenter(region: string, o: KakaoOpts): Promise<{ center
 
 const KIND_CODES: Record<PollKind, string[]> = { meal: ["FD6"], cafe: ["CE7"], sight: ["CT1", "AT4"], bar: ["FD6"] };
 
-/** 카카오 후보: 키워드(없으면 종류 이름)로 중심 반경 검색. 종류가 없으면 맛집으로 찾는다 */
+/**
+ * 카카오 후보: 키워드(없으면 종류 이름)로 중심 반경 검색. 종류가 없으면 맛집으로 찾는다.
+ * 시·군·구는 반경(10km)이 여러 구에 걸쳐 15곳이 다른 구로 채워진다. 종류 이름은 지역 이름과 함께 찾고,
+ * 드물 수 있는 키워드는 결과가 사라지지 않게 거리순으로 찾는다
+ */
 export function suggestUrls(c: Conditions, center: Center): string[] {
   const kind = c.kind ?? (c.keyword ? null : "meal");
-  const query = c.keyword ?? (kind === "sight" ? "가볼만한곳" : KIND_LABEL[kind ?? "meal"]);
+  const district = center.radiusM >= RADIUS_WIDE_M && center.radiusM < RADIUS_SIDO_M;
+  const label = kind === "sight" ? "가볼만한곳" : KIND_LABEL[kind ?? "meal"];
+  const query = c.keyword ?? (district && center.label ? `${center.label} ${label}` : label);
   const codes: Array<string | null> = kind === null ? [null] : KIND_CODES[kind];
   return codes.map((code) => {
     const p = new URLSearchParams({ query, x: String(center.lng), y: String(center.lat), radius: String(center.radiusM), size: "15" });
+    if (district && c.keyword !== null) p.set("sort", "distance");
     if (code) p.set("category_group_code", code);
     return `${KAKAO_KEYWORD_URL}?${p}`;
   });
@@ -349,26 +360,40 @@ export function buildCandidates(
   now: Date,
   /** 이미 저장했거나 다녀온 곳의 이름 (카카오 결과에서 뺀다) */
   knownNames: readonly string[],
+  center: Center | null = null,
 ): { candidates: Candidate[]; spares: Candidate[] } {
-  const savedC: Candidate[] = saved.map((r) => ({
-    source: "saved", place_id: r.id, place_name: r.place_name, address: r.address, category: r.category, lat: r.lat, lng: r.lng,
-    ...buildMapLinks(r.place_name, r.address, r.lat, r.lng), reason: savedReason(r, now), manual: r.origin === "user",
-  }));
+  const near: Candidate[] = [];
+  const nearNew: Candidate[] = [];
+  const far: Candidate[] = [];
+  const farNew: Candidate[] = [];
+  const add = (c: Candidate, inside: Candidate[], outside: Candidate[]) => {
+    const area = inChosenArea(c.address, region, center);
+    (area === true ? inside : outside).push(area === false ? { ...c, outside: true } : c);
+  };
+  for (const r of saved) {
+    add({
+      source: "saved", place_id: r.id, place_name: r.place_name, address: r.address, category: r.category, lat: r.lat, lng: r.lng,
+      ...buildMapLinks(r.place_name, r.address, r.lat, r.lng), reason: savedReason(r, now), manual: r.origin === "user",
+    }, near, far);
+  }
   const used = new Set([...knownNames, ...saved.map((r) => r.place_name)].map(matchKey));
-  const suggestedC: Candidate[] = [];
   for (const r of suggested) {
     const k = matchKey(r.place_name);
     if (used.has(k)) continue;
     used.add(k);
-    suggestedC.push({
+    add({
       source: "suggested", place_id: null, place_name: r.place_name, address: r.address, category: r.category, lat: r.lat, lng: r.lng,
       ...buildMapLinks(r.place_name, r.address, r.lat, r.lng), reason: `카카오맵에서 찾은 ${region} 근처 새로운 곳`, manual: false,
-    });
+    }, nearNew, farNew);
   }
-  const take = savedC.slice(0, CANDIDATES_MAX);
+  const byDistance = (a: Candidate, b: Candidate) => distanceFrom(center, a) - distanceFrom(center, b);
+  const wider = [...far, ...farNew.sort(byDistance)];
+  const take = near.slice(0, CANDIDATES_MAX);
   const fill = take.length >= SAVED_ENOUGH ? 0 : FILL_TO - take.length;
+  const inside = [...take, ...nearNew.slice(0, fill)];
+  const widen = take.length >= SAVED_ENOUGH ? 0 : FILL_TO - inside.length;
   return {
-    candidates: [...take, ...suggestedC.slice(0, fill)],
-    spares: [...savedC.slice(CANDIDATES_MAX), ...suggestedC.slice(fill)].slice(0, SPARES_MAX),
+    candidates: [...inside, ...wider.slice(0, widen)],
+    spares: [...near.slice(CANDIDATES_MAX), ...nearNew.slice(fill), ...wider.slice(widen)].slice(0, SPARES_MAX),
   };
 }

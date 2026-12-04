@@ -1,10 +1,11 @@
 // 코스 자동 추천: 순수 로직(_shared/course.ts) + places 함수 course action (계약 "코스 만들기 — course action")
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { handlePlaces } from "../../places/handler.ts";
 import type { PlacesDeps } from "../../places/handler.ts";
 import {
-  TRANSPORT_RULES, arrangeSaved, backtrackMeters, centroid, fillAnchor, kindOfCategory, legDistances, normalizeSlots, pickFill,
+  TRANSPORT_RULES, arrangeSaved, backtrackMeters, centroid, fillAnchor, isBarCategory, kindOfCategory, legDistances, normalizeSlots, pickFill,
 } from "../course.ts";
 import type { CourseCandidate } from "../course.ts";
 import type { SearchResult } from "../kakao.ts";
@@ -23,13 +24,53 @@ const cand = (id: string, name: string, category: string | null, m: number): Cou
 
 // ---- 장소 종류 ----
 
+test("kindOfCategory: 술집은 식사가 아니고 카페 브랜드, 볼거리, 갈 곳이 아닌 업종을 구분한다", () => {
+  const want: Record<string, readonly string[]> = {
+    null: ["이자카야", "일식 > 이자카야", "펍", "맥주", "수제맥주", "실내포장마차", "포장마차", "와인", "하이볼", "소주", "요리주점", "칵테일 바", "오뎅바", "양식 > 바",
+      "미용실", "네일", "네일샵", "헤어샵", "옷가게", "의류", "패션", "헬스장", "필라테스", "병원", "치과", "약국", "찜질방", "사진관", "편의점", "대형마트", "주차장",
+      "숙소", "한옥스테이", "글램핑", "호텔 레스토랑"],
+    cafe: ["스타벅스", "투썸플레이스", "커피전문점 > 스타벅스", "메가MGC커피", "공차", "배스킨라빈스", "빵집", "소금빵", "베이글", "아이스크림", "도너츠", "전통찻집", "북카페", "케이크"],
+    sight: ["수목원", "사찰", "산", "섬", "영화관", "캠핑장", "캠핑,야영장", "도서관", "식물원", "전통시장", "시장", "먹자골목 거리", "볼거리", "테마파크", "숲", "문화센터", "팝업스토어", "해수욕장", "온천", "편집샵", "소품샵", "수산시장, 명소"],
+    meal: ["먹거리 식당", "시장통닭", "한식", "브런치", "바베큐", "스테이크", "스파게티", "생태탕", "국밥", "산채비빔밥", "섬진강재첩", "음식점", "삼겹살"],
+  };
+  for (const [kind, list] of Object.entries(want)) for (const c of list) assert.equal(String(kindOfCategory(c)), kind, c);
+});
+
+test("kindOfCategory: 함께 적힌 종류와 낱말 일부를 잘못 읽지 않는다 (독립 검증 회귀)", () => {
+  const want: Record<string, readonly string[]> = {
+    meal: ["치킨/맥주", "치킨,맥주", "피자/맥주", "양식/와인바", "일식/이자카야", "한식/막걸리", "전/막걸리", "와인숙성 삼겹살", "스파이시 치킨", "브런치/와인", "이탈리안 와인", "와인 레스토랑", "와인 다이닝",
+      "와인&다이닝", "패션후르츠", "찐빵", "한식/스테이", "사찰음식", "정원식당"],
+    cafe: ["카페/펍", "카페, 와인바", "카페, 칵테일", "베이커리/와인", "북카페/와인", "카페/스테이", "빵집"],
+    sight: ["전통시장·먹거리", "시장(먹거리)", "카페거리", "전시/와인", "극장", "공연장", "정원", "한옥마을", "자연휴양림", "축제", "맥주 축제"],
+    null: ["이자카야/일식", "와인", "수제맥주", "맥주집", "막걸리집", "와인 바", "음식점 > 술집 > 호프,요리주점", "양식 > 바", "호텔/레스토랑", "패션"],
+  };
+  for (const [kind, list] of Object.entries(want)) for (const c of list) assert.equal(String(kindOfCategory(c)), kind, c);
+  for (const c of ["이자카야/일식", "와인", "맥주집"]) assert.ok(isBarCategory(c), c);
+  for (const c of ["일식/이자카야", "치킨/맥주", "호텔 바"]) assert.ok(!isBarCategory(c), c);
+});
+
+test("arrangeSaved: 술집을 식사 칸에 놓지 않는다", () => {
+  const cs = ["이자카야", "펍", "와인", "포장마차"].map((c, i) => cand(`b${i}`, `가게${i}`, c, i * 10));
+  assert.deepEqual(arrangeSaved(cs, ["lunch", "dinner"], 1500), [null, null]);
+});
+
+test("poll_category_kind(SQL)의 정규식은 코스 짜기와 같다", () => {
+  const ts = readFileSync(new URL("../course.ts", import.meta.url), "utf8");
+  const sql = readFileSync(new URL("../../../migrations/20261204020000_plan_lifecycle.sql", import.meta.url), "utf8");
+  const names = ["BAR_STRONG", "BAR_WEAK", "DRINK_ONLY", "MEAL_WORDS", "LODGING_WORDS", "CAFE_BRANDS", "CAFE_WORDS", "SIGHT_WORDS", "SIGHT_WORD_END", "ERRAND_WORDS", "KIND_SEPARATOR"];
+  for (const n of names) {
+    const source = new RegExp(`^const ${n} = /(.+)/i?;$`, "m").exec(ts)?.[1];
+    assert.ok(source && sql.includes(`  ${n.toLowerCase()} constant text := '${source}';`), n);
+  }
+});
+
 test("kindOfCategory: 카페·볼거리·식사·제외·알 수 없음", () => {
   assert.equal(kindOfCategory("카페"), "cafe");
   assert.equal(kindOfCategory("커피전문점"), "cafe");
   assert.equal(kindOfCategory("제과,베이커리"), "cafe");
   assert.equal(kindOfCategory("디저트"), "cafe");
   assert.equal(kindOfCategory("관광지"), "sight");
-  assert.equal(kindOfCategory("미술관"), "sight");
+  for (const c of ["미술관", "뮤지엄", "아트센터", "공연장 > 아트센터"]) assert.equal(kindOfCategory(c), "sight");
   assert.equal(kindOfCategory("공원"), "sight");
   assert.equal(kindOfCategory("데이트"), "sight");
   assert.equal(kindOfCategory("한식"), "meal");
@@ -319,6 +360,16 @@ test("course 성공: 저장 장소 배치 + 빈 칸 카카오 채우기 + 거리
   assert.ok(lines.every((l) => !l.includes(KAKAO_KEY)));
 });
 
+test("course: 빈 식사 칸을 술집으로 채우지 않는다", async () => {
+  const run = async (docs: unknown[]) => {
+    const { fetch } = fakeFetch(routes({ places: () => jsonResponse([row(P1, "성수 카페", "카페", 0)]), fd6: () => jsonResponse({ documents: docs }) }));
+    return (await (await handlePlaces(req(courseBody({ placeIds: [P1], slots: ["cafe", "dinner"] })), deps(fetch).d)).json()).course;
+  };
+  const bars = [kdoc("역전할머니맥주 성수점", 10, "음식점 > 술집 > 호프,요리주점"), kdoc("어느 가게", 20, "음식점 > 술집"), kdoc("성수 이자카야", 30, "음식점 > 일식")];
+  assert.deepEqual((await run(bars)).missing, ["dinner"]);
+  assert.equal((await run([...bars, kdoc("저녁 식당", 500, "음식점 > 한식")])).stops[1].place_name, "저녁 식당");
+});
+
 test("course: AT4 결과가 없으면 CT1, 카카오 실패 칸은 missing으로 200", async () => {
   const { fetch } = fakeFetch(routes({
     places: () => jsonResponse([row(P1, "성수 국밥", "한식", 0)]),
@@ -517,4 +568,15 @@ test("course: 카카오 추천도 앞앞 칸까지 보고 되돌아가지 않는
   const body = await res.json();
   assert.deepEqual(body.course.stops.map((s: { place_name: string }) => s.place_name), ["공원", "카페", "앞쪽 식당"]);
   assert.deepEqual(body.course.stops.map((s: { leg_distance_m: number | null }) => s.leg_distance_m), [null, 600, 450]);
+});
+
+test("kindOfCategory: 술 이름, 펍, 사찰과 생태 음식, 스테이 카페", () => {
+  const CASES = {
+    meal: ["양꼬치/맥주", "물회/소주", "파전/막걸리", "우동/하이볼", "타파스/와인", "양식/와인", "와인/파스타", "수제버거 펍", "브런치 펍", "사찰요리", "사찰정식", "생태전골", "생태 매운탕", "식당/정원", "극장식 식당", "콘도그"],
+    cafe: ["스테이, 카페", "한옥스테이 카페", "카페/맥주"],
+    sight: ["사찰", "생태공원", "소극장", "정원", "수산시장/횟집"],
+  };
+  const NONE = ["맥주", "맥주/소주", "안주/맥주", "사케/하이볼", "가스트로펍", "음식점 > 펍", "펍/버거", "스테이", "숙소/카페", "콘도"];
+  for (const [kind, list] of Object.entries(CASES)) for (const c of list) assert.equal(kindOfCategory(c), kind, c);
+  for (const c of NONE) assert.equal(kindOfCategory(c), null, c);
 });

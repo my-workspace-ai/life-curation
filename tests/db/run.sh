@@ -14,4 +14,7 @@ run < tests/db/polls.sql | grep -v '^ *t\{0,1\} *$' | tail -3
 run < tests/db/poll_course.sql | grep -v '^ *t\{0,1\} *$' | tail -3
 run < tests/db/plan_date.sql | grep -v '^ *t\{0,1\} *$' | tail -3
 run < tests/db/plan_shares.sql | grep -v '^ *t\{0,1\} *$' | tail -3
+run < tests/db/vote_shares.sql | grep -v '^ *t\{0,1\} *$' | tail -3
+run < tests/db/plan_lifecycle.sql | grep -v '^ *t\{0,1\} *$' | tail -3
+run < tests/db/plan_links.sql | grep -v '^ *t\{0,1\} *$' | tail -3
 run < tests/db/feedback.sql | grep -v '^ *t\{0,1\} *$' | tail -3

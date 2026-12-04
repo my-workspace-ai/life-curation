@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 
 const webUrl = (f: string) => new URL(`../../web/poll/public/${f}`, import.meta.url);
 const web = (f: string) => readFileSync(webUrl(f), "utf8");
-const { courseView, dateText, distanceText, planView, today } = await import(webUrl("course.js").href);
+const { courseView, dateText, distanceText, planView, timeText, today } = await import(webUrl("course.js").href);
 
 const stop = (o: object = {}) => ({ slot: "lunch", place_name: "파스타집", category: "양식", address: "서울", naver_map_url: "https://map.naver.com/a", kakao_map_url: "https://map.kakao.com/a", leg_distance_m: null, ...o });
 const poll = (course: unknown, o: object = {}) => ({ closed: true, decided: 0, course, ...o });
@@ -59,4 +59,16 @@ test("웹: 코스도 textContent로만 그리고 펼친 결과를 유지하며 �
   assert.match(web("app.js"), /querySelector\('details'\)\?\.open/);
   assert.ok(!/https?:\/\//.test(web("course.js")));
   assert.match(web("privacy.html"), /코스를 붙이면/);
+});
+
+test("약속: 시간과 바로 약속, 취소", () => {
+  const opt = { position: 0, place_name: "파스타집" };
+  const at = (o: object) => planView({ closed: true, decided: 0, options: [opt], decided_title: "성동구 약속", plan_date: "2026-12-05", ...o }, "2026-12-04");
+  assert.deepEqual([at({ plan_time: "18:30" }).date, at({ plan_time: null }).date, at({}).date, at({ plan_time: "x" }).date], ["12월 5일 (토) 18:30", ...Array(3).fill("12월 5일 (토)")]);
+  assert.deepEqual([at({ plan_date: null, plan_time: "18:30" }).date, at({ direct: true }).direct, at({}).direct], ["날짜는 아직 정하지 않았어요", true, false]);
+  assert.deepEqual(["00:00", "00:05", "09:30", "12:00", "23:55", "24:00", "18:31", null].map(timeText), ["00:00", "00:05", "09:30", "12:00", "23:55", null, null, null]);
+  const js = web("app.js");
+  assert.match(js, /if \(poll\.cancelled === true\) return problem\('취소된 약속이에요'/);
+  assert.match(js, /plan\.direct \? null : el\('details'/);
+  for (const f of ["privacy.html"]) assert.match(web(f), /취소/);
 });

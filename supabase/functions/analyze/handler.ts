@@ -1,5 +1,6 @@
 // analyze 핸들러 본체. Deno 의존 없음 → Node에서 테스트 가능.
 // 계약: docs/api-contract.md
+import { readBodyText } from "../_shared/body.ts";
 import { detectPlatform } from "../_shared/platform.ts";
 import type { PlatformInfo } from "../_shared/platform.ts";
 import { fetchYoutubePost } from "../_shared/collectors/youtube.ts";
@@ -53,6 +54,8 @@ export interface AnalyzeDeps {
 
 /** 로그에 남기는 사용자 입력 url·캡션 최대 길이 */
 export const LOG_TEXT_MAX = 300;
+/** 요청 본문 상한. 정상 본문은 url 하나다 */
+export const ANALYZE_BODY_MAX_BYTES = 8 * 1024;
 /** 저장분 응답(X-Analyze-Cache: saved)의 places 최대 개수 = 게시물당 장소 상한 (add_place). 새 분석은 MAX_PLACES(10) */
 export const SAVED_PLACES_MAX = 20;
 
@@ -184,7 +187,8 @@ async function runAnalyze(
   // 1. 요청 검증
   let body: unknown;
   try {
-    const text = await req.text();
+    const text = await readBodyText(req, ANALYZE_BODY_MAX_BYTES);
+    if (text === null) return fail("BAD_REQUEST", "요청 body가 너무 큽니다");
     if (!text.trim()) return fail("BAD_REQUEST", "요청 body가 비어 있습니다");
     body = JSON.parse(text);
   } catch {

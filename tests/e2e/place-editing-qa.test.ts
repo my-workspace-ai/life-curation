@@ -10,7 +10,7 @@ import type { LocatedPlace } from "../../supabase/functions/_shared/types.ts";
 import { fakeStore } from "../../supabase/functions/_shared/__tests__/fake-store.ts";
 import { createPlacesClient, describePlacesFailure, draftFromPlace, placeInputFromDraft } from "../../app/src/lib/placesClient.ts";
 import { isMissingColumnError, selectPostsWithFallback, POSTS_SELECT, POSTS_SELECT_LEGACY } from "../../app/src/lib/myPosts.ts";
-import { filterPosts, regionOf } from "../../app/src/lib/postFilter.ts";
+import { filterPlaces, regionOf } from "../../app/src/lib/postFilter.ts";
 import type { SavedPost } from "../../app/src/lib/myPosts.ts";
 import { SUPABASE_ANON, SUPABASE_HOST, SUPABASE_URL, YT_ID, json, shareToAnalyze } from "./helpers.ts";
 
@@ -243,10 +243,10 @@ test("My Page 필터: 카테고리·지역은 한 장소가 함께 만족, 검�
     savedPost("b", "Cafe Tour", [{ place_name: "카페 C", address: "서울특별시 성동구 2", category: "카페" }]),
     savedPost("c", "없음", []),
   ];
-  assert.deepEqual(filterPosts(posts, { category: "카페", region: "서울 성동구" }).map((p) => p.id), ["b"]);
-  assert.deepEqual(filterPosts(posts, { query: "cafetour" }).map((p) => p.id), ["b"]);
-  assert.deepEqual(filterPosts(posts, { query: "송파구백제" }).map((p) => p.id), ["a"]);
-  assert.deepEqual(filterPosts(posts, { category: "카페" }).map((p) => p.id), ["a", "b"]);
+  assert.deepEqual(filterPlaces(posts, { category: "카페", region: "서울 성동구" }).map((h) => h.post.id), ["b"]);
+  assert.deepEqual(filterPlaces(posts, { query: "cafetour" }).map((h) => h.post.id), ["b"]);
+  assert.deepEqual(filterPlaces(posts, { query: "송파구백제" }).map((h) => h.post.id), ["a"]);
+  assert.deepEqual(filterPlaces(posts, { category: "카페" }).map((h) => h.post.id), ["a", "b"]);
   assert.equal(regionOf("경기 광주시 오포읍"), "경기 광주시");
   assert.equal(regionOf("성수동"), null);
 });

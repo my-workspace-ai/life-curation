@@ -128,7 +128,11 @@ test("anchorKind·anchorSlots: 종류에 맞는 칸, 모르면 점심, 술집은
   assert.equal(anchorKind("궁"), "sight");
   for (const c of ["도서관", "국립도서관", "문화,예술 > 도서관"]) assert.equal(anchorKind(c), "sight");
   assert.equal(anchorKind("호프,요리주점"), "bar");
+  for (const c of ["이자카야", "펍", "와인", "포장마차"]) assert.equal(anchorKind(c), "bar", c);
+  assert.equal(anchorKind("캠핑장"), "sight");
   assert.equal(anchorKind("호텔"), null);
+  assert.equal(anchorKind("호텔 바"), null);
+  assert.equal(anchorKind("미용실"), null);
   assert.equal(anchorKind(null), null);
   const all = ["lunch", "sight", "cafe", "dinner"] as const;
   assert.deepEqual(anchorSlots("meal", all), ["lunch", "dinner"]);

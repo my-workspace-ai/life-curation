@@ -1,10 +1,14 @@
--- 친구에게 약속 보내기(20261203160000)를 되돌린다. friends_down.sql 보다 먼저 실행한다 (반대로 실행하면 friends_down.sql 이 의존 오류로 멈춘다).
+-- 친구에게 약속 보내기(20261203160000)를 되돌린다. 20261204010000 을 적용했으면 vote_shares_down.sql 을 먼저 실행한다 (아니면 멈춘다).
+-- friends_down.sql 보다 먼저 실행한다 (반대로 실행하면 friends_down.sql 이 의존 오류로 멈춘다).
 -- 보낸 기록이 모두 지워지며 복구할 수 없다. 투표와 담은 코스는 남는다. polls 함수와 앱은 이 마이그레이션이 없는 서버로 동작한다.
 -- 확인 값을 같은 세션에서 먼저 설정해야 실행된다: set lc.rollback = 'plan_shares';
 begin;
 do $$ begin
   if current_setting('lc.rollback', true) is distinct from 'plan_shares' then
     raise exception '되돌리기를 확인하지 않았다. 같은 세션에서 set lc.rollback = ''plan_shares''; 를 먼저 실행한다';
+  end if;
+  if to_regprocedure('public.plan_vote_items(uuid)') is not null then
+    raise exception 'vote_shares_down.sql 을 먼저 실행한다';
   end if;
 end $$;
 set local lock_timeout = '5s';

@@ -18,6 +18,12 @@ export function dateText(iso) {
   return d && d.toISOString().slice(0, 10) === iso ? `${d.getUTCMonth() + 1}월 ${d.getUTCDate()}일 (${WEEK[d.getUTCDay()]})` : null;
 }
 
+/** 24시간제 "18:30" (앱과 같다). 모양이 다르면 null */
+export function timeText(v) {
+  const m = /^([01][0-9]|2[0-3]):([0-5][05])$/.exec(v ?? '');
+  return m ? m[0] : null;
+}
+
 /** 오늘(한국 날짜) "2026-12-05" */
 export const today = (now = Date.now()) => new Date(now + 9 * 3600e3).toISOString().slice(0, 10);
 
@@ -34,7 +40,9 @@ export function planView(poll, on) {
   const day = !date ? null : iso < on ? 'past' : iso === on ? 'today' : iso === next ? 'tomorrow' : null;
   return {
     title: text(poll.decided_title) ?? '그럼, 같이 가요', place, day,
-    date: date ?? '날짜는 아직 정하지 않았어요',
+    date: date ? [date, timeText(poll.plan_time)].filter(Boolean).join(' ') : '날짜는 아직 정하지 않았어요',
+    // 투표 없이 만든 약속은 투표 결과가 없다
+    direct: poll.direct === true,
     dayText: { past: '지난 약속이에요', today: '오늘이에요', tomorrow: '내일이에요' }[day] ?? null,
     // 담기를 지원하는 서버이고 지나지 않은 약속일 때만
     canOpenApp: 'plan_date' in poll && day !== 'past',

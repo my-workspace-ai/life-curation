@@ -3,10 +3,13 @@
 // 권한: 사용자 토큰으로 PostgREST rpc/is_super_admin 을 불러 true일 때만 진행한다 (토큰 검증도 PostgREST가 한다).
 // HikerAPI 키는 x-access-key 헤더로만 보내고 응답·로그에는 남기지 않는다.
 import { bearerToken } from "../_shared/auth.ts";
+import { readBodyText } from "../_shared/body.ts";
 import type { FetchLike } from "../_shared/types.ts";
 import { safeDetail } from "../_shared/types.ts";
 
 export const HIKERAPI_BALANCE_ENDPOINT = "https://api.hikerapi.com/sys/balance";
+/** 요청 본문 상한. 정상 본문은 action 하나다 */
+export const ADMIN_BODY_MAX_BYTES = 1024;
 export const ADMIN_TIMEOUT_MS = 5_000;
 
 export type AdminErrorCode = "BAD_REQUEST" | "AUTH_REQUIRED" | "FORBIDDEN" | "CONFIG_MISSING" | "UPSTREAM_FAILED";
@@ -89,7 +92,7 @@ export async function handleAdmin(req: Request, deps: AdminDeps): Promise<Respon
 
   let body: unknown;
   try {
-    body = await req.json();
+    body = JSON.parse((await readBodyText(req, ADMIN_BODY_MAX_BYTES)) ?? "");
   } catch {
     return fail("BAD_REQUEST");
   }

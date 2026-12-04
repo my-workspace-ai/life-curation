@@ -593,6 +593,85 @@ X12
 done
 rm -r "$tmp"
 echo "ok 저녁 대상·결과·탈퇴 경합 (교착 0, 외래 키 오류 0)"
+# 10-8. 약속 취소·삭제·바로 약속이 담기, 끊기, 탈퇴, 장소 삭제, 날짜 변경과 동시에 실행되어도 교착이 없고 취소 표시가 한 사람에 하나다
+tmp=$(mktemp -d)
+sql >/dev/null <<'X13'
+create function t.plan_setup(out pid uuid, out tok text, out cid uuid, out plc uuid, out pair uuid) language plpgsql as $f$
+begin
+  delete from auth.users; delete from public.plan_cancels; delete from public.plan_shares; delete from public.analyze_rate_limits;
+  perform t.member(1); perform t.member(2);
+  insert into public.friend_profiles (user_id, nickname) values (t.uid(1), '가'), (t.uid(2), '나');
+  insert into public.friend_pairs (user_a, user_b, requested_at, accepted_at, connected_at) values (t.uid(1), t.uid(2), now(), now(), now() - interval '1 day') returning id into pair;
+  plc := t.save(1, '파스타집', 37.5, 127, '1 day'); perform t.save(2, '파스타집', 37.5, 127, '1 day');
+  perform t.login(1);
+  cid := public.save_course('코스', null, public.drawer_today() + 5, 'walk', null, jsonb_build_array(jsonb_build_object('slot', 'lunch', 'source', 'saved', 'place_id', plc, 'place_name', '파스타집', 'lat', 37.5, 'lng', 127, 'naver_map_url', 'https://map.naver.com/x', 'kakao_map_url', 'https://map.kakao.com/x')));
+  pid := (public.create_plan(gen_random_uuid(), null, cid, null, '18:30') ->> 'id')::uuid;
+  select token into tok from public.polls where id = pid;
+  perform public.plan_send(pid, array[pair]);
+end $f$;
+X13
+plan_race() { # 이름, 회원과 문장, 회원과 문장
+  local k ids
+  for k in $(seq 1 20); do
+    ids=$(q "select pid || ' ' || tok || ' ' || cid || ' ' || plc || ' ' || pair from t.plan_setup()")
+    read -r pid tok crs plc pair <<<"$ids"
+    fill() { local x="${1//POLL/$pid}"; x="${x//TOKEN/$tok}"; x="${x//COURSE/$crs}"; x="${x//PLACE/$plc}"; echo "${x//PAIR/$pair}"; }
+    [ $((k % 2)) = 0 ] || all_lines "$(login 2) select public.save_received_course('$tok')" >/dev/null
+    all_lines "set deadlock_timeout = '100ms'; $(login "$2") $(fill "$3")" >"$tmp/w1" & all_lines "set deadlock_timeout = '100ms'; $(login "$4") $(fill "$5")" >"$tmp/w2" & wait
+    if grep -E 'deadlock|duplicate key|foreign key|check constraint|tuple' "$tmp/w1" "$tmp/w2"; then echo "$1: 실패"; exit 1; fi
+    got=$(q "select (select count(*) from public.plan_cancels) <= 1 and not exists (select 1 from public.polls where cancelled_at is not null and decided_position is not null)")
+    [ "$got" = t ] || { echo "$1: 취소 표시가 다름 $got"; cat "$tmp/w1" "$tmp/w2"; exit 1; }
+    # 장소를 지우거나 고쳤으면 이름이 바로 보이지 않고 정리한 뒤에는 저장되어 있지 않다
+    got=$(q "select not exists (select 1 from public.plan_cancel_items(t.uid(2)) i where i.item ->> 'place_name' = '파스타집') or exists (select 1 from public.places where id = '$plc' and place_name = '파스타집')")
+    q "select public.plan_share_sweep()" >/dev/null
+    got="$got$(q "select not exists (select 1 from public.plan_cancels where place_name = '파스타집') or exists (select 1 from public.places where id = '$plc' and place_name = '파스타집')")"
+    [ "$got" = tt ] || { echo "$1: 지운 장소의 이름이 남음 $got"; exit 1; }
+  done
+  echo "ok $1 20회"
+}
+cancel="do \$\$ begin perform public.cancel_plan('POLL'); exception when sqlstate 'P0002' or sqlstate '22023' or insufficient_privilege then null; end \$\$"
+drop="do \$\$ begin perform public.delete_poll('POLL'); exception when sqlstate 'P0002' then null; end \$\$"
+plan_race "취소 + 취소" 1 "$cancel" 1 "$cancel"
+plan_race "취소 + 삭제" 1 "$cancel" 1 "$drop"
+for what in "취소:$cancel" "삭제:$drop"; do
+  n=${what%%:*}; w=${what#*:}
+  plan_race "$n + 담기" 1 "$w" 2 "select public.save_received_course('TOKEN', true)"
+  plan_race "$n + 받은 목록" 1 "$w" 2 "select public.plan_inbox(true); select public.plan_inbox(true)"
+  plan_race "$n + 끊기" 1 "$w" 2 "select public.friend_disconnect('PAIR')"
+  plan_race "$n + 차단" 1 "$w" 2 "select public.friend_block('PAIR', null)"
+  plan_race "$n + 받은 회원 탈퇴" 1 "$w" 2 "delete from auth.users where id = t.uid(2)"
+  plan_race "$n + 만든 회원 탈퇴" 1 "$w" 2 "delete from auth.users where id = t.uid(1)"
+  plan_race "$n + 장소 삭제" 1 "$w" 1 "delete from public.places where id = 'PLACE'"
+  plan_race "$n + 게시물 전체 삭제" 1 "$w" 1 "delete from public.posts where user_id = t.uid(1)"
+  plan_race "$n + 날짜와 시간" 1 "$w" 1 "select public.set_poll_when('POLL', public.drawer_today() + 9, '10:00'); select public.set_course_date('COURSE', public.drawer_today() + 10)"
+  plan_race "$n + 코스 삭제" 1 "$w" 1 "delete from public.courses where id = 'COURSE'"
+  plan_race "$n + 보내기 취소와 다시 보내기" 1 "$w" 1 "select public.plan_unsend('POLL', array['PAIR']::uuid[]); select public.plan_send('POLL', array['PAIR']::uuid[])"
+done
+edit="update public.places set place_name = '고친 이름' where id = 'PLACE'"
+for what in "취소:$cancel" "삭제:$drop"; do
+  n=${what%%:*}; w=${what#*:}
+  plan_race "$n + 장소 이름 고침" 1 "$w" 1 "$edit"
+  # 코스 첫 칸이 후보가 아니면 장소를 지우거나 고칠 때 투표 행을 잠그지 않는다
+  apart="update public.poll_options set place_id = null, place_name = '후보' where poll_id = 'POLL';"
+  plan_race "$n + 후보가 아닌 첫 칸 고침" 1 "$apart $w" 1 "$apart $edit"
+  plan_race "$n + 후보가 아닌 첫 칸 삭제" 1 "$apart $w" 1 "$apart delete from public.places where id = 'PLACE'"
+done
+plan_race "장소 삭제 + 목록에서 빼기" 1 "$cancel; delete from public.places where id = 'PLACE'" 2 "select public.plan_inbox(true); select public.plan_dismiss((x ->> 'cancel_id')::uuid) from jsonb_array_elements(public.plan_inbox() -> 'cancelled') x"
+plan_race "장소 고침 + 끊기" 1 "$cancel; $edit" 2 "select public.friend_disconnect('PAIR')"
+plan_race "장소 고침 + 정리" 1 "$cancel; $edit" 2 "reset role; select public.plan_share_sweep()"
+plan_race "장소 고침 + 두 회원 탈퇴" 1 "$cancel; $edit" 2 "delete from auth.users where id = t.uid(1); delete from auth.users where id = t.uid(2)"
+plan_race "받은 목록 + 받은 회원 탈퇴" 2 "select public.plan_inbox(true)" 1 "select public.cancel_plan('POLL'); delete from auth.users where id = t.uid(2)"
+plan_race "바로 약속 + 장소 삭제" 1 "select public.create_plan(gen_random_uuid(), 'PLACE', null, null, null)" 1 "delete from public.places where id = 'PLACE'"
+plan_race "바로 약속 + 탈퇴" 1 "select public.create_plan(gen_random_uuid(), 'PLACE', null, null, null)" 1 "delete from auth.users where id = t.uid(1)"
+plan_race "취소한 뒤 바로 약속 + 코스 삭제" 1 "select public.cancel_plan('POLL'); select public.create_plan(gen_random_uuid(), null, 'COURSE', null, null)" 1 "delete from public.courses where id = 'COURSE'"
+# 같은 요청과 같은 코스를 동시에 보내도 하나만 만든다
+for k in 1 2 3 4 5; do
+  read -r pid tok crs plc pair <<<"$(q "select pid || ' ' || tok || ' ' || cid || ' ' || plc || ' ' || pair from t.plan_setup()")"
+  for n in 1 2 3 4; do all_lines "$(login 1) select public.create_plan('99999999-0000-4000-8000-00000000000$k', '$plc', null, null, null); select public.create_plan(gen_random_uuid(), null, '$crs', null, null)" >"$tmp/c$n" & done; wait
+  [ "$(q "select count(*) from public.polls")" = 2 ] || { echo "바로 약속 중복"; cat "$tmp"/c*; exit 1; }
+done
+echo "ok 바로 약속의 중복 요청"
+rm -r "$tmp"
 # 11. 오류를 삼키는 함수 안에서도 교착·시간 초과·중복 키가 없었다 (서버 로그로 확인)
 if docker logs "$cid" 2>&1 | grep -E 'deadlock detected|friend_compare_saves:|friend_run_batch:|friend_place_changed:|friend_alert_compare:'; then echo "삼킨 오류가 있음"; exit 1; fi
 echo "ok 삼킨 오류 없음"

@@ -1,6 +1,6 @@
 // polls 핸들러 본체 (문장 추천·투표). Deno 의존 없음 → Node에서 테스트 가능.
-// API 문서: docs/api-contract.md "문장 추천과 투표 — polls 함수". 마이그레이션: 20261202200000_prompt_polls.sql, 20261203010000_poll_course.sql, 20261203020000_plan_date.sql, 20261203030000_received_plans.sql, 20261203160000_plan_shares.sql
-// 회원 액션은 사용자 토큰으로 RPC·PostgREST(RLS)를 호출한다. service_role은 공개 액션(view·vote·report)의 전용 RPC와 create_poll(서명을 확인한 값만 넣는다), 약속 알림(plan_push_*)을 호출할 때만 사용한다.
+// API 문서: docs/api-contract.md "문장 추천과 투표 — polls 함수". 마이그레이션: 20261202200000_prompt_polls.sql, 20261203010000_poll_course.sql, 20261203020000_plan_date.sql, 20261203030000_received_plans.sql, 20261203160000_plan_shares.sql, 20261204010000_vote_shares.sql, 20261204020000_plan_lifecycle.sql
+// 회원 액션은 사용자 토큰으로 RPC·PostgREST(RLS)를 호출한다. service_role은 공개 액션(view·vote·report)의 전용 RPC와 create_poll(서명을 확인한 값만 넣는다), 약속 알림(plan_push_*, plan_cancel_push_claim)을 호출할 때만 사용한다.
 // 로그에는 추천 문장·지역·장소 이름·링크 토큰·브라우저 식별자를 남기지 않는다.
 import { readBodyText } from "../_shared/body.ts";
 import { AUTH_TIMEOUT_MS, INVALID_TOKEN_CODES, isUuid, userTokenCandidate, verifyUser } from "../_shared/auth.ts";
@@ -130,16 +130,26 @@ export function publicIp(req: Request): string | null {
 
 const WEEKDAY = ["일", "월", "화", "수", "목", "금", "토"];
 
+/** "2026-12-05" → "12월 5일 (토)" */
+function dayText(date: string | null): string | null {
+  const m = date?.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return m ? `${Number(m[2])}월 ${Number(m[3])}일 (${WEEKDAY[new Date(`${date}T00:00:00Z`).getUTCDay()]})` : null;
+}
+
+/** 약속 시간 "HH:MM" (5분 단위, 한국 시각) */
+const isPlanTime = (v: unknown): v is string => typeof v === "string" && /^([01][0-9]|2[0-3]):[0-5][05]$/.test(v);
+const timeOrNull = (v: unknown): string | null => (isPlanTime(v) ? v : null);
+
 /** "성수 맛집, 12월 5일 (토) 어디로 갈까요?" */
 export function pollTitle(region: string, date: string | null, kind: string | null): string {
   const what = isPollKind(kind) ? ` ${KIND_LABEL[kind]}` : "";
-  const m = date?.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  const when = m ? `, ${Number(m[2])}월 ${Number(m[3])}일 (${WEEKDAY[new Date(`${date}T00:00:00Z`).getUTCDay()]})` : "";
+  const day = dayText(date);
+  const when = day ? `, ${day}` : "";
   return `${region}${what}${when} 어디로 갈까요?`;
 }
 
-/** 정한 투표의 제목 "성수 약속". 정하기 전이면 null */
-const decidedTitle = (raw: Obj): string | null => (raw.closed === true && numOrNull(raw.decided) !== null ? `${raw.region} 약속` : null);
+/** 정했거나 만든 사람이 보는 취소한 투표의 제목 "성수 약속". 아니면 null */
+const decidedTitle = (raw: Obj): string | null => (raw.closed === true && (numOrNull(raw.decided) !== null || typeof raw.cancelled_at === "string") ? `${raw.region} 약속` : null);
 
 // ---------------------------------------------------------------- 응답 모양 (필요한 값만 포함)
 
@@ -180,13 +190,21 @@ export function toPublicCourse(raw: unknown): Obj | null {
 
 export function toPublicPoll(raw: unknown): Obj | null {
   if (!isObject(raw) || typeof raw.region !== "string") return null;
+  if (raw.cancelled === true) {
+    return {
+      title: "취소된 약속이에요", date: null, closes_at: null, closed: true, decided: null, my_votes: [], removed: 0, voters: null, options: [],
+      course: null, decided_title: null, plan_date: null, plan_time: null, direct: raw.direct === true, cancelled: true,
+    };
+  }
   const date = strOrNull(raw.date);
   return {
-    title: pollTitle(raw.region, date, strOrNull(raw.kind)), date, closes_at: strOrNull(raw.closes_at), closed: raw.closed === true,
+    title: (raw.direct === true ? decidedTitle(raw) : null) ?? pollTitle(raw.region, date, strOrNull(raw.kind)), date, closes_at: strOrNull(raw.closes_at), closed: raw.closed === true,
     decided: numOrNull(raw.decided), my_votes: positions(raw.my_votes), removed: numOrNull(raw.removed) ?? 0, voters: numOrNull(raw.voters), options: toOptions(raw.options, false),
     course: toPublicCourse(raw.course), decided_title: decidedTitle(raw),
     // 마이그레이션 20261203020000 전이면 값 자체가 없다
     ...("plan_date" in raw ? { plan_date: strOrNull(raw.plan_date) } : {}),
+    // 마이그레이션 20261204020000 전이면 값 자체가 없다
+    ...("plan_time" in raw ? { plan_time: timeOrNull(raw.plan_time), direct: raw.direct === true, cancelled: false } : {}),
   };
 }
 
@@ -195,18 +213,24 @@ export function toOwnerPoll(raw: unknown, webBase: string | null): Obj | null {
   const date = strOrNull(raw.date);
   const kind = strOrNull(raw.kind);
   return {
-    id: raw.id, title: pollTitle(raw.region, date, kind), share_url: webBase ? `${webBase}/p/${raw.token}` : null,
+    id: raw.id, title: (raw.direct === true ? decidedTitle(raw) : null) ?? pollTitle(raw.region, date, kind), share_url: webBase ? `${webBase}/p/${raw.token}` : null,
     region: raw.region, date, kind, created_at: strOrNull(raw.created_at), closes_at: strOrNull(raw.closes_at), purge_at: strOrNull(raw.purge_at),
     closed: raw.closed === true, decided: numOrNull(raw.decided), hidden: raw.hidden === true,
     can_reopen: raw.can_reopen === true, removed: numOrNull(raw.removed) ?? 0, voters: numOrNull(raw.voters) ?? 0,
     options: toOptions(raw.options, true),
     // 마이그레이션 20261203010000 전이면 값 자체가 없다. 앱은 course_id 가 있을 때만 코스 붙이기를 보여 준다
     ...("course_id" in raw ? { course_id: strOrNull(raw.course_id) } : {}),
+    // 마이그레이션 20261204020000 전이면 값 자체가 없다
+    ...("linked_course_id" in raw ? { linked_course_id: strOrNull(raw.linked_course_id) } : {}),
     decided_title: decidedTitle(raw),
     // 마이그레이션 20261203160000 전이면 값 자체가 없다. 앱은 값이 있을 때만 친구에게 보내기를 보여 준다
     ...("sent_pair_ids" in raw ? { sent_pair_ids: (Array.isArray(raw.sent_pair_ids) ? raw.sent_pair_ids : []).filter(isUuid) } : {}),
+    // 마이그레이션 20261204010000 전이면 값 자체가 없다. 앱은 값이 있을 때만 정하지 않은 투표를 친구에게 바로 보낸다
+    ...("vote_pair_ids" in raw ? { vote_pair_ids: (Array.isArray(raw.vote_pair_ids) ? raw.vote_pair_ids : []).filter(isUuid) } : {}),
     // 마이그레이션 20261203020000 전이면 값 자체가 없다. 앱은 plan_date 가 있을 때만 날짜를 서버에 저장한다
     ...("plan_date" in raw ? { plan_date: strOrNull(raw.plan_date), plan_date_max: strOrNull(raw.plan_date_max) } : {}),
+    // 마이그레이션 20261204020000 전이면 값 자체가 없다. 앱은 plan_time 이 있을 때만 시간, 취소, 바로 약속을 보여 준다
+    ...("plan_time" in raw ? { plan_time: timeOrNull(raw.plan_time), direct: raw.direct === true, cancelled_at: strOrNull(raw.cancelled_at), cancelled_position: numOrNull(raw.cancelled_position) } : {}),
   };
 }
 
@@ -332,7 +356,7 @@ export async function handlePolls(req: Request, deps: PollsDeps): Promise<Respon
 }
 
 const PUBLIC_ACTIONS = new Set(["view", "vote", "report"]);
-const MEMBER_ACTIONS = new Set(["parse", "recommend", "create", "mine", "close", "reopen", "reset", "delete", "course", "date", "received", "receive", "send", "unsend", "dismiss"]);
+const MEMBER_ACTIONS = new Set(["parse", "recommend", "create", "mine", "close", "reopen", "reset", "delete", "course", "link", "date", "received", "receive", "send", "unsend", "dismiss", "plan", "cancel"]);
 
 async function run(req: Request, deps: PollsDeps, log: (l: string) => void, secrets: Array<string | undefined>): Promise<Response> {
   if (req.method !== "POST") throw new PollsFailure("BAD_REQUEST", "POST만 지원합니다");
@@ -364,7 +388,7 @@ async function run(req: Request, deps: PollsDeps, log: (l: string) => void, secr
   // 익명 로그인 계정을 늘려 회원별 한도를 피하지 못하게 한다
   if (v.isAnonymous) throw new PollsFailure("AUTH_REQUIRED", "로그인이 필요합니다");
   // 비용이 드는 단계는 투표를 보낼 수 있을 때만 실행한다
-  if ((action === "parse" || action === "recommend" || action === "create") && !(await isReady(ctx))) throw notReady();
+  if ((action === "parse" || action === "recommend" || action === "create" || action === "plan") && !(await isReady(ctx))) throw notReady();
   log(`[polls] action=${action} user=${v.userId}`);
   return await runMember(ctx, action, v.userId, authHeaders({ anonKey, token: candidate.token }));
 }
@@ -478,6 +502,10 @@ async function runMember(ctx: Ctx, action: string, userId: string, headers: Reco
       return json({
         ok: true, plans: list(raw.plans, toReceivedPlan), shares: list(raw.shares, toSharedPlan),
         summary: { new_count: numOrNull(summary.new_count) ?? 0, next: toSharedPlan(summary.next, base) },
+        // 마이그레이션 20261204010000 전이면 값 자체가 없다
+        ...("votes" in raw ? { votes: list(raw.votes, toSharedVote) } : {}),
+        // 마이그레이션 20261204020000 전이면 값 자체가 없다
+        ...("cancelled" in raw ? { cancelled: list(raw.cancelled, toCancelledPlan) } : {}),
       });
     }
     case "dismiss": {
@@ -486,6 +514,8 @@ async function runMember(ctx: Ctx, action: string, userId: string, headers: Reco
       await newRpc(ctx, "plan_dismiss", headers, { p_share_id: shareId }, { NOT_FOUND: "받은 약속을 찾을 수 없어요" });
       return json({ ok: true });
     }
+    case "plan":
+      return await createPlan(ctx, headers);
     case "receive":
       return await receive(ctx, headers);
     default: {
@@ -493,13 +523,22 @@ async function runMember(ctx: Ctx, action: string, userId: string, headers: Reco
       if (!isUuid(id)) throw new PollsFailure("BAD_REQUEST", "pollId(uuid)가 필요합니다");
       if (action === "delete") {
         await rest(ctx, "delete_poll", "rpc/delete_poll", headers, { p_poll_id: id });
+        pushCancel(ctx, userId, id);
         return json({ ok: true });
+      }
+      if (action === "cancel") {
+        const raw = await newRpc(ctx, "cancel_plan", headers, { p_poll_id: id }, {
+          BAD_REQUEST: "취소할 수 없어요. 갈 곳을 정한 약속인지, 날짜가 지나지 않았는지 확인해 주세요",
+        });
+        pushCancel(ctx, userId, id);
+        return ownerResponse(ctx, raw);
       }
       if (action === "reopen" || action === "reset") {
         const rpc = action === "reopen" ? "reopen_poll" : "reset_poll_votes";
         return ownerResponse(ctx, await rest(ctx, rpc, `rpc/${rpc}`, headers, { p_poll_id: id }));
       }
       if (action === "course") return await setCourse(ctx, id, headers);
+      if (action === "link") return await linkCourse(ctx, id, headers);
       if (action === "date") return await setDate(ctx, id, headers);
       if (action === "send" || action === "unsend") return await sendPlan(ctx, action, id, userId, headers);
       const pos = ctx.body.position ?? null;
@@ -523,24 +562,56 @@ async function newRpc(ctx: Ctx, name: string, headers: Record<string, string>, b
 
 const isDate = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && new Date(`${v}T00:00:00Z`).toJSON()?.slice(0, 10) === v;
 
-/** 정한 약속의 날짜를 저장하거나(YYYY-MM-DD) 비운다(null) */
+/** 정한 약속의 날짜를 저장하거나(YYYY-MM-DD) 비운다(null). time 이 있으면 시간도 함께 저장한다 */
 async function setDate(ctx: Ctx, pollId: string, headers: Record<string, string>): Promise<Response> {
   const date = ctx.body.date;
   if (date !== null && !isDate(date)) throw new PollsFailure("BAD_REQUEST", "date(YYYY-MM-DD 또는 null)가 필요합니다");
-  return ownerResponse(ctx, await newRpc(ctx, "set_poll_date", headers, { p_poll_id: pollId, p_date: date }, {
+  const time = ctx.body.time;
+  if (time !== undefined && time !== null && !isPlanTime(time)) throw new PollsFailure("BAD_REQUEST", TIME_FORMAT);
+  const [rpc, extra] = time === undefined ? ["set_poll_date", {}] : ["set_poll_when", { p_time: date === null ? null : time }];
+  return ownerResponse(ctx, await newRpc(ctx, rpc as string, headers, { p_poll_id: pollId, p_date: date, ...(extra as Obj) }, {
     BAD_REQUEST: "날짜를 저장할 수 없어요. 장소를 정한 투표인지, 고를 수 있는 날짜인지 확인해 주세요",
   }));
 }
 
-/** 본인이 담은 약속 하나. 만든 사람의 정보는 원래 없다 */
+const TIME_FORMAT = "time(HH:MM, 5분 단위 또는 null)이 올바르지 않습니다";
+
+/** 투표 없이 정해진 약속을 만든다. 내 장소 한 곳이나 내 코스로만 만든다 */
+async function createPlan(ctx: Ctx, headers: Record<string, string>): Promise<Response> {
+  const { requestId, placeId = null, courseId = null, date = null, time = null } = ctx.body;
+  if (!isUuid(requestId)) throw new PollsFailure("BAD_REQUEST", "requestId(uuid)가 필요합니다");
+  if ((placeId === null) === (courseId === null) || !isUuid(placeId ?? courseId)) throw new PollsFailure("BAD_REQUEST", "placeId나 courseId(uuid) 중 하나가 필요합니다");
+  if (date !== null && !isDate(date)) throw new PollsFailure("BAD_REQUEST", "date(YYYY-MM-DD 또는 null)가 올바르지 않습니다");
+  if (time !== null && !isPlanTime(time)) throw new PollsFailure("BAD_REQUEST", TIME_FORMAT);
+  const raw = await newRpc(ctx, "create_plan", headers, {
+    p_request_id: requestId, p_place_id: placeId, p_course_id: courseId, p_date: date, p_time: time, p_confirmed: ids(ctx.body.confirmedPlaceIds),
+  }, {
+    BAD_REQUEST: courseId === null ? "약속을 만들 수 없어요. 날짜를 확인해 주세요" : "이 코스로 약속을 만들 수 없어요. 날짜와 시작 전인 코스인지, 지운 장소나 특수한 글자가 있는지 확인해 주세요",
+    NOT_FOUND: "장소나 코스를 찾을 수 없어요. 이미 지웠을 수 있어요",
+    LIMIT_EXCEEDED: "약속을 더 만들 수 없어요. 하루 10개, 모두 30개까지 만들 수 있어요",
+  });
+  if (isObject(raw) && isUuid(raw.own_poll_id)) {
+    const own = new PollsFailure("OWN_POLL", "이미 이 코스로 만든 약속이 있어요");
+    own.extra = { pollId: raw.own_poll_id };
+    throw own;
+  }
+  return ownerResponse(ctx, raw);
+}
+
+/** 본인이 담은 약속 하나. 이름은 연결된 친구가 보낸 약속에만 있다 */
 export function toReceivedPlan(raw: unknown, webBase: string | null): Obj | null {
   if (!isObject(raw) || !isUuid(raw.course_id) || typeof raw.token !== "string" || !TOKEN_RE.test(raw.token)) return null;
   return {
     course_id: raw.course_id, token: raw.token, share_url: webBase ? `${webBase}/p/${raw.token}` : null,
     title: strOrNull(raw.title), date: strOrNull(raw.date), status: strOrNull(raw.status), created_at: strOrNull(raw.created_at),
     place_name: strOrNull(raw.place_name), stop_count: numOrNull(raw.stop_count) ?? 0,
-    link: raw.link === "open" || raw.link === "undecided" ? raw.link : "closed",
+    link: raw.link === "open" || raw.link === "undecided" || raw.link === "cancelled" ? raw.link : "closed",
     changed: raw.changed === true, replaceable: raw.replaceable === true,
+    // 마이그레이션 20261204020000 전이면 값 자체가 없다
+    ...("saved_date" in raw ? {
+      time: timeOrNull(raw.time), saved_date: strOrNull(raw.saved_date), saved_time: timeOrNull(raw.saved_time), link_date: strOrNull(raw.link_date), link_time: timeOrNull(raw.link_time),
+      pair_id: strOrNull(raw.pair_id), nickname: strOrNull(raw.nickname),
+    } : {}),
   };
 }
 
@@ -551,6 +622,28 @@ export function toSharedPlan(raw: unknown, webBase: string | null): Obj | null {
     share_id: raw.share_id, pair_id: strOrNull(raw.pair_id), nickname: strOrNull(raw.nickname), token: raw.token, share_url: webBase ? `${webBase}/p/${raw.token}` : null,
     title: strOrNull(raw.title), date: strOrNull(raw.date), place_name: strOrNull(raw.place_name), stop_count: numOrNull(raw.stop_count) ?? 0,
     course_id: strOrNull(raw.course_id), is_new: raw.is_new === true, changed: raw.changed === true,
+    ...("time" in raw ? { time: timeOrNull(raw.time), saved_date: strOrNull(raw.saved_date), saved_time: timeOrNull(raw.saved_time) } : {}),
+  };
+}
+
+/** 받았거나 담은 뒤 만든 사람이 취소한 약속 하나 */
+export function toCancelledPlan(raw: unknown): Obj | null {
+  if (!isObject(raw) || !isUuid(raw.cancel_id)) return null;
+  return {
+    cancel_id: raw.cancel_id, pair_id: strOrNull(raw.pair_id), nickname: strOrNull(raw.nickname), title: strOrNull(raw.title), place_name: strOrNull(raw.place_name),
+    date: strOrNull(raw.date), time: timeOrNull(raw.time), course_id: strOrNull(raw.course_id), is_new: raw.is_new === true,
+  };
+}
+
+/** 친구가 보낸 정하지 않은 투표 하나. 제목은 공개 view 와 같은 값으로 만들고 득표와 투표한 사람 수는 넣지 않는다 */
+export function toSharedVote(raw: unknown, webBase: string | null): Obj | null {
+  if (!isObject(raw) || !isUuid(raw.share_id) || typeof raw.token !== "string" || !TOKEN_RE.test(raw.token) || typeof raw.region !== "string") return null;
+  const date = strOrNull(raw.date);
+  return {
+    share_id: raw.share_id, pair_id: strOrNull(raw.pair_id), nickname: strOrNull(raw.nickname), token: raw.token, share_url: webBase ? `${webBase}/p/${raw.token}` : null,
+    title: pollTitle(raw.region, date, strOrNull(raw.kind)), date,
+    option_names: (Array.isArray(raw.option_names) ? raw.option_names : []).filter((n): n is string => typeof n === "string"),
+    closes_at: strOrNull(raw.closes_at), closed: raw.closed === true, is_new: raw.is_new === true,
   };
 }
 
@@ -564,7 +657,7 @@ async function inbox(ctx: Ctx, headers: Record<string, string>): Promise<unknown
   }
 }
 
-/** 정한 약속을 연결된 친구에게 보내거나 취소한다. 친구의 상태(닫기·잠시 숨기기·알림 설정)는 응답과 걸린 시간에 나타나지 않는다 */
+/** 정한 약속이나 열려 있는 투표를 연결된 친구에게 보내거나 취소한다. 친구의 상태(닫기·잠시 숨기기·알림 설정)는 응답과 걸린 시간에 나타나지 않는다 */
 async function sendPlan(ctx: Ctx, action: "send" | "unsend", pollId: string, userId: string, headers: Record<string, string>): Promise<Response> {
   const raw = ctx.body.pairIds;
   if (!Array.isArray(raw) || raw.length < 1 || raw.length > 10 || !raw.every(isUuid)) throw new PollsFailure("BAD_REQUEST", "pairIds(uuid 1~10개)가 필요합니다");
@@ -576,7 +669,7 @@ async function sendPlan(ctx: Ctx, action: "send" | "unsend", pollId: string, use
   }
   const sent = await newRpc(ctx, "plan_send", headers, body, {
     NOT_DECIDED: "갈 곳을 정한 뒤에 보낼 수 있어요",
-    BAD_REQUEST: "보낼 수 없는 약속이에요. 날짜가 지났거나 링크가 닫혔는지 확인해 주세요",
+    BAD_REQUEST: "보낼 수 없어요. 날짜가 지났거나 링크가 닫혔는지 확인해 주세요",
     LIMIT_EXCEEDED: "더 보낼 수 없어요. 한 약속은 친구 10명까지, 같은 친구에게는 하루 5번까지 보낼 수 있어요",
   });
   const ids = Array.isArray(sent) ? sent.filter(isUuid) : [];
@@ -588,27 +681,51 @@ async function sendPlan(ctx: Ctx, action: "send" | "unsend", pollId: string, use
 /** 한 번의 보내기에서 Expo 발송 요청 상한 (나눠 보내기 포함) */
 const PLAN_PUSH_REQUESTS = 12;
 
-/** 잠금 화면에 친구 이름과 장소 이름을 넣지 않는다 */
-export const planPushMessage = (t: { token: string; ttl: number }): Obj => ({
-  to: t.token, body: "친구가 약속을 보냈어요.", data: { url: "lifecuration://poll/received" }, ttl: t.ttl, collapseId: "friend-plan",
+export interface PushItem {
+  token: string;
+  ttl: number;
+  at: string;
+  voting: boolean;
+}
+
+const PUSH_URL = "lifecuration://poll/received";
+
+/** 잠금 화면과 Expo, Apple에 친구 이름, 장소, 날짜와 시간을 보내지 않는다 */
+export const planPushMessage = (t: { token: string; ttl: number; voting?: boolean }): Obj => ({
+  to: t.token, body: t.voting ? "친구가 투표를 보냈어요." : "친구가 약속을 보냈어요.", data: { url: PUSH_URL }, ttl: t.ttl, collapseId: t.voting ? "friend-vote" : "friend-plan",
+});
+
+export const cancelPushMessage = (t: { token: string; ttl: number }): Obj => ({
+  to: t.token, body: "친구가 약속을 취소했어요.", data: { url: PUSH_URL }, ttl: t.ttl, collapseId: "friend-cancel",
 });
 
 /** 보낸 직후 한 번만 알린다. 누구에게 보낼지는 DB(plan_push_claim)가 판단하고, 실패해도 다시 보내지 않으며 보내기 결과에 영향이 없다 */
-async function pushPlan(ctx: Ctx, userId: string, pollId: string, pairIds: string[]): Promise<void> {
+const pushPlan = (ctx: Ctx, userId: string, pollId: string, pairIds: string[]): Promise<void> =>
+  pushClaimed(ctx, "plan_push_claim", { p_user: userId, p_poll_id: pollId, p_pair_ids: pairIds }, planPushMessage);
+
+/** 취소하거나 지운 직후 한 번 알린다. 정한 약속이 아니면 DB가 빈 목록을 돌려준다 */
+function pushCancel(ctx: Ctx, userId: string, pollId: string): void {
+  if (!ctx.deps.serviceRoleKey || !ctx.deps.expoAccessToken) return;
+  (ctx.deps.background ?? defaultBackground(ctx.log))(pushClaimed(ctx, "plan_cancel_push_claim", { p_user: userId, p_poll_id: pollId }, cancelPushMessage));
+}
+
+async function pushClaimed(ctx: Ctx, rpc: string, body: Obj, message: (t: PushItem) => Obj): Promise<void> {
   const { serviceRoleKey, expoAccessToken } = ctx.deps;
   if (!serviceRoleKey || !expoAccessToken) return;
   try {
     const headers = serviceHeaders(serviceRoleKey);
-    const raw = await rest(ctx, "plan_push_claim", "rpc/plan_push_claim", headers, { p_user: userId, p_poll_id: pollId, p_pair_ids: pairIds });
-    const items = (Array.isArray(raw) ? raw : []).flatMap((x) =>
-      isObject(x) && typeof x.token === "string" && typeof x.at === "string" ? [{ token: x.token, at: x.at, ttl: Math.max(1, Math.min(numOrNull(x.ttl) ?? 0, PUSH_TTL_SECONDS)) }] : []);
+    const raw = await rest(ctx, rpc, `rpc/${rpc}`, headers, body);
+    const items: PushItem[] = (Array.isArray(raw) ? raw : []).flatMap((x) =>
+      isObject(x) && typeof x.token === "string" && typeof x.at === "string"
+        ? [{ token: x.token, at: x.at, voting: x.voting === true, ttl: Math.max(1, Math.min(numOrNull(x.ttl) ?? 0, PUSH_TTL_SECONDS)) }]
+        : []);
     if (items.length === 0) return;
     let requests = 0;
     const count: Record<string, number> = {};
     const gone: string[] = [];
-    await createExpoSender<(typeof items)[number]>({
+    await createExpoSender<PushItem>({
       post: (messages) => postExpo(ctx.deps.fetch, expoAccessToken, EXPO_SEND_ENDPOINT, messages),
-      message: planPushMessage,
+      message,
       take: () => ++requests <= PLAN_PUSH_REQUESTS,
       report: async (outcomes) => {
         for (const o of outcomes) {
@@ -632,6 +749,7 @@ async function receive(ctx: Ctx, headers: Record<string, string>): Promise<Respo
   const raw = await newRpc(ctx, "save_received_course", headers, { p_token: token, p_replace: ctx.body.replace === true }, {
     NOT_FOUND: RECEIVE_CLOSED,
     NOT_DECIDED: "아직 갈 곳을 정하지 않은 투표예요",
+    CLOSED: "취소된 약속이라 담을 수 없어요",
     BAD_REQUEST: "위치를 찾지 못한 장소라 담을 수 없어요",
     NOT_REPLACEABLE: "이미 시작했거나 후기를 쓴 약속이라 다시 담을 수 없어요",
     LIMIT_EXCEEDED: "더 담을 수 없어요. 하루에 담을 수 있는 횟수나 보관할 수 있는 코스 수를 넘었어요",
@@ -646,7 +764,7 @@ async function receive(ctx: Ctx, headers: Record<string, string>): Promise<Respo
 }
 
 const RECEIVE_CLOSED = "볼 수 없는 약속이에요. 기간이 지났거나 만든 사람이 지웠을 수 있어요";
-const COURSE_REJECTED = "이 코스는 링크에 보여 줄 수 없어요. 장소를 정한 투표인지, 코스에 지운 장소나 특수한 글자가 있는지 확인해 주세요";
+const COURSE_REJECTED = "이 코스는 링크에 보여 줄 수 없어요. 장소를 정한 투표인지, 다른 날의 약속에 붙인 코스이거나 지운 장소나 특수한 글자가 있는지 확인해 주세요";
 
 /** 정한 장소로 만든 코스를 투표 링크에 붙이거나(uuid) 뗀다(null) */
 async function setCourse(ctx: Ctx, pollId: string, headers: Record<string, string>): Promise<Response> {
@@ -661,6 +779,16 @@ async function setCourse(ctx: Ctx, pollId: string, headers: Record<string, strin
     throw e;
   });
   return ownerResponse(ctx, raw);
+}
+
+/** 나만 저장한 코스를 이 약속에서 만든 코스로 기억한다(uuid, null 이면 해제). 링크에 공개하지 않는다 */
+async function linkCourse(ctx: Ctx, pollId: string, headers: Record<string, string>): Promise<Response> {
+  const courseId = ctx.body.courseId;
+  if (courseId !== null && !isUuid(courseId)) throw new PollsFailure("BAD_REQUEST", "courseId(uuid 또는 null)가 필요합니다");
+  return ownerResponse(ctx, await newRpc(ctx, "link_poll_course", headers, { p_poll_id: pollId, p_course_id: courseId }, {
+    BAD_REQUEST: "이 코스는 이 약속에 연결할 수 없어요",
+    NOT_FOUND: "약속이나 코스를 찾을 수 없어요. 기간이 지났거나 삭제됐을 수 있어요",
+  }));
 }
 
 async function recommend(ctx: Ctx, userId: string, headers: Record<string, string>): Promise<Response> {
@@ -689,7 +817,7 @@ async function recommend(ctx: Ctx, userId: string, headers: Record<string, strin
     : { results: [], failures: [] as string[] };
   const failures = [...located.failures, ...found.failures];
   const kakao = !apiKey ? "off" : failures.length === 0 ? "ok" : located.center ? "partial" : "fail";
-  const { candidates, spares } = buildCandidates(saved, found.results, c.region, ctx.now, all.map((x) => x.row.place_name));
+  const { candidates, spares } = buildCandidates(saved, found.results, c.region, ctx.now, all.map((x) => x.row.place_name), located.center);
   ctx.log(`[polls] recommend saved=${saved.length} candidates=${candidates.length} kakao=${kakao}${failures.length ? ` detail=${JSON.stringify(redact(failures.join(" / "), ctx.secrets))}` : ""}`);
   if (candidates.length === 0 && failures.length > 0) throw new PollsFailure("SEARCH_FAILED", "장소를 찾지 못했어요. 잠시 후 다시 시도해 주세요");
   const salt = ctx.deps.ipSalt as string; // isReady가 확인했다

@@ -2,6 +2,7 @@
 // 계약: docs/api-contract.md "장소 편집 — places 함수". 마이그레이션: supabase/migrations/20261202110000_place_editing.sql
 // 사용자 확인은 토큰 서명 검증(_shared/auth.ts, 판단할 수 없으면 GET /auth/v1/user), RPC는 사용자 토큰으로 호출한다 (service_role 미사용).
 // nearby 조회도 사용자 토큰으로 PostgREST(RLS)를 부른다. 검색 호출 한도(search·nearby 공통)만 analyze와 같은 카운터 저장소(_shared/store.ts, service_role)를 키 접두사를 달리해 쓴다.
+import { readBodyText } from "../_shared/body.ts";
 import { AUTH_TIMEOUT_MS, INVALID_TOKEN_CODES, isUuid, userTokenCandidate, verifyUser } from "../_shared/auth.ts";
 import type { JwksSource } from "../_shared/jwt.ts";
 import { kstWindows } from "../_shared/guard.ts";
@@ -12,7 +13,7 @@ import { NEARBY_SAVED_RADIUS_M, boundingBox, haversineMeters, mergeSuggestions, 
 import type { NearbyCenter, NearbySaved, PlaceRow } from "../_shared/nearby.ts";
 import { buildMapLinks } from "../_shared/maps.ts";
 import {
-  COURSE_CANDIDATES_MAX, SLOT_FILL_CODES, TRANSPORTS, TRANSPORT_RULES,
+  BAR_WORDS, COURSE_CANDIDATES_MAX, SLOT_FILL_CODES, SLOT_KIND, TRANSPORTS, TRANSPORT_RULES,
   arrangeSaved, centroid, fillAnchor, legDistances, normalizeSlots, pickFill,
 } from "../_shared/course.ts";
 import type { CourseCandidate, CourseSlot, LatLng, StopKind, Transport } from "../_shared/course.ts";
@@ -72,6 +73,8 @@ export const DEFAULT_COURSE_LIMITS: SearchLimits = { perHour: 10, perDay: 30 };
 export const COURSE_QUOTA_PREFIX = "places-course:user:";
 
 export const QUERY_MAX = 100;
+/** 요청 본문 상한. 가장 큰 정상 본문은 장소 추가·수정(글자 수 상한을 4바이트 글자로 채우면 약 11KB)이다 */
+export const PLACES_BODY_MAX_BYTES = 16 * 1024;
 const LOG_TEXT_MAX = 300;
 
 export interface PlacesDeps {
@@ -500,12 +503,14 @@ async function runPlaces(req: Request, deps: PlacesDeps, log: (l: string) => voi
 
   // 2. 요청 본문
   let body: unknown;
+  let text: string | null;
   try {
-    const text = await req.text();
-    body = JSON.parse(text);
+    text = await readBodyText(req, PLACES_BODY_MAX_BYTES);
+    body = text === null ? null : JSON.parse(text);
   } catch {
     throw new PlacesFailure("BAD_REQUEST", "요청 body가 올바른 JSON이 아닙니다");
   }
+  if (text === null) throw new PlacesFailure("BAD_REQUEST", "요청 body가 너무 큽니다");
   if (!isObject(body)) throw new PlacesFailure("BAD_REQUEST", "요청 body는 객체여야 합니다");
   const action = body.action;
   log(`[places] action=${typeof action === "string" ? JSON.stringify(truncate(action, 20)) : "null"} user=${userId}`);
@@ -718,13 +723,17 @@ export function parseCourseRequest(body: Record<string, unknown>): CourseRequest
 
 type FillOutcome = { ok: true; results: SearchResult[] } | { ok: false; detail: string };
 
+const isBarDoc = (doc: unknown): boolean => isObject(doc) && [doc.category_name, doc.place_name].some((v) => typeof v === "string" && BAR_WORDS.test(v));
+
 /** 빈 칸 하나의 카카오 후보: 코드 순서대로 시도해 결과가 있는 첫 코드 (실패는 detail만 남기고 다음 코드) */
 async function fillCandidates(slot: CourseSlot, anchor: LatLng, radiusM: number, apiKey: string, fetch: FetchLike): Promise<FillOutcome> {
   const details: string[] = [];
   for (const code of SLOT_FILL_CODES[slot]) {
     try {
       const docs = await searchCategory(code, anchor, { apiKey, fetch, timeoutMs: KAKAO_SEARCH_TIMEOUT_MS }, radiusM);
-      const results = docs.map(toSearchResult).filter((r): r is SearchResult => r !== null);
+      // 술집은 식사 칸에 넣지 않는다 (카테고리 전체와 이름을 본다)
+      const usable = SLOT_KIND[slot] === "meal" ? docs.filter((d) => !isBarDoc(d)) : docs;
+      const results = usable.map(toSearchResult).filter((r): r is SearchResult => r !== null);
       if (results.length > 0) return { ok: true, results };
     } catch (e) {
       const detail = e instanceof KakaoError ? `${e.message}${e.detail ? `: ${e.detail}` : ""}` : safeDetail(e, [apiKey]);

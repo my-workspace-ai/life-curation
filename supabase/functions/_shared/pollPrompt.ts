@@ -3,6 +3,7 @@
 // 문장 원문과 입력이 섞일 수 있는 Claude 오류 본문은 저장하거나 로그·오류 detail에 넣지 않는다.
 import { CLAUDE_MODEL, parseJsonFromText, readUsage } from "./claude.ts";
 import type { ClaudeUsage } from "./claude.ts";
+import { BAR_WORDS } from "./course.ts";
 import { kstWindows } from "./guard.ts";
 import type { AnalyzeStore, QuotaRequest } from "./guard.ts";
 import { charLength, errorName, safeDetail } from "./types.ts";
@@ -288,9 +289,6 @@ export function parseConditions(raw: unknown, now: Date): { ok: true; conditions
 }
 
 const GENERIC = new Set(["맛집", "카페", "술집", "볼거리", "추천", "식당", "밥집"]);
-
-/** 술집으로 분류할 말 (키워드·카테고리) */
-export const BAR_WORDS = /술집|주점|포차|포장마차|호프|와인|칵테일|위스키|하이볼|이자카야|맥주|펍|소주|막걸리|(?:오뎅|사케|재즈|라운지|LP|엘피)\s*바|(?:^|[\s,>/])바(?:$|[\s,>/])/i;
 
 const REGION_SUFFIX = /(?:특별시|광역시|동|역|구|시|군|읍|면)$/;
 
