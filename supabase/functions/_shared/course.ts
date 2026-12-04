@@ -31,6 +31,27 @@ export const TRANSPORT_RULES: Record<Transport, { legMaxM: number; fillRadiusM: 
   car: { legMaxM: 15_000, fillRadiusM: 5_000 },
 };
 
+/**
+ * 차로 다니는 코스에서 걸어서 묶는 구간 상한 (직선 m). 넘으면 차로 이동한다고 본다. 앱 WALKABLE_M과 같은 값 (설계 4-5)
+ */
+export const WALK_GROUP_M = 1_000;
+/** 차로 다니는 코스의 빈 칸 첫 검색 반경 (m). 쓸 곳이 없으면 TRANSPORT_RULES.car.fillRadiusM 으로 넓힌다 */
+export const CAR_FIRST_RADIUS_M = 1_000;
+/** 빈 칸 채우기의 코스당 카카오 호출 상한 (anchor 없는 코스) */
+export const COURSE_FILL_CALLS_MAX = 5;
+
+/** 이동수단별 걸어서 묶는 구간 상한. car만 쓴다 (walk·transit은 null = 차 구간을 세지 않는다) */
+export function walkGroupFor(transport: Transport): number | null {
+  return transport === "car" ? WALK_GROUP_M : null;
+}
+
+/** 순서대로 도는 길에서 walkGroupM을 넘는 구간 수 (차로 이동하는 구간) */
+export function driveLegCount(path: readonly LatLng[], walkGroupM: number): number {
+  let n = 0;
+  for (let i = 1; i < path.length; i++) if (dist(path[i - 1], path[i]) > walkGroupM) n++;
+  return n;
+}
+
 /** 후보 장소 최대 개수 (조합 수 상한) */
 export const COURSE_CANDIDATES_MAX = 30;
 
@@ -179,6 +200,8 @@ interface Score {
   over: number;
   filled: number;
   preferred: number;
+  /** 차로 이동하는 구간 수 (car만, 나머지는 0) */
+  drives: number;
   /** 총 거리 + 되돌아가는 거리 × BACKTRACK_WEIGHT */
   cost: number;
   key: string;
@@ -188,6 +211,7 @@ function better(a: Score, b: Score): boolean {
   if (a.over !== b.over) return a.over < b.over;
   if (a.filled !== b.filled) return a.filled > b.filled;
   if (a.preferred !== b.preferred) return a.preferred > b.preferred;
+  if (a.drives !== b.drives) return a.drives < b.drives;
   if (Math.abs(a.cost - b.cost) > 1e-6) return a.cost < b.cost;
   return a.key < b.key;
 }
@@ -195,7 +219,8 @@ function better(a: Score, b: Score): boolean {
 /**
  * 저장 장소를 칸에 배치한다 (설계 4-2). 칸마다 그 종류의 후보 또는 빈 칸 중에서 모든 조합을 따져
  * ① 구간 상한을 넘는 구간 수 적은 순 ② 채운 칸 많은 순 ③ 취향에 맞는 장소(preferred) 많은 순
- * ④ 채운 칸 사이 총 거리에 되돌아가는 거리를 더한 비용이 적은 순 ⑤ id 순으로 고른다.
+ * ④ (opts.walkGroupM이 있으면) 그보다 긴 구간 = 차로 이동하는 구간 수 적은 순
+ * ⑤ 채운 칸 사이 총 거리에 되돌아가는 거리를 더한 비용이 적은 순 ⑥ id 순으로 고른다.
  * 결과는 slots와 같은 길이 (빈 칸 = null). 한 장소는 한 칸에만 놓는다.
  * fixed는 자리를 미리 정한 장소(약속 장소)로, 그 칸은 다른 조합을 따지지 않는다.
  */
@@ -205,7 +230,9 @@ export function arrangeSaved(
   legMaxM: number,
   preferred: ReadonlySet<string> = new Set(),
   fixed: { index: number; stop: CourseCandidate } | null = null,
+  opts: { walkGroupM?: number | null } = {},
 ): Array<CourseCandidate | null> {
+  const walkGroupM = opts.walkGroupM ?? null;
   const pool = [...candidates].slice(0, COURSE_CANDIDATES_MAX).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const byKind: Record<StopKind, CourseCandidate[]> = { meal: [], cafe: [], sight: [] };
   for (const c of pool) {
@@ -221,6 +248,7 @@ export function arrangeSaved(
     let filled = 0;
     let pref = 0;
     let distance = 0;
+    let drives = 0;
     let prev: CourseCandidate | null = null;
     const path: CourseCandidate[] = [];
     for (const p of pick) {
@@ -232,10 +260,11 @@ export function arrangeSaved(
         const d = dist(prev, p);
         distance += d;
         if (d > legMaxM) over++;
+        if (walkGroupM !== null && d > walkGroupM) drives++;
       }
       prev = p;
     }
-    const score: Score = { over, filled, preferred: pref, cost: distance + BACKTRACK_WEIGHT * backtrackMeters(path), key: pick.map((p) => p?.id ?? "~").join("|") };
+    const score: Score = { over, filled, preferred: pref, drives, cost: distance + BACKTRACK_WEIGHT * backtrackMeters(path), key: pick.map((p) => p?.id ?? "~").join("|") };
     if (!best || better(score, best.score)) best = { pick: [...pick], score };
   };
 

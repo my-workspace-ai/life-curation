@@ -390,6 +390,50 @@ APNs 키가 없거나 잘못되면 스위치는 켜지지만 알림이 도착하
 4. 의견 보내기: `revoke execute on function public.send_feedback(uuid, text, text, text, text, text, text) from authenticated;`를 실행하면 앱에서 보낼 수 없다.
 5. 코스 붙이기, 약속 날짜, 담기(`20261203010000`~`20261203030000`)와 의견 테이블을 되돌리는 스크립트는 없다. 투표와 코스 테이블을 바꾸는 마이그레이션이므로 되돌려야 하면 데이터를 백업한 뒤 새 마이그레이션으로 고친다.
 
+## 6-7. 주차장 요금 표 (차로 다니는 코스, 사용자가 직접)
+차로 다니는 코스에서 장소 근처 주차장을 보여 줄 때 공영주차장 요금을 함께 보이려면 공공데이터를 들여온다. 아래를 마치기 전에도 `places`의 `parking` 액션은 카카오 주차장 위치만으로 동작한다(요금은 "요금 정보 없음"). 키와 시크릿 값은 대화나 저장소에 적지 않는다.
+
+1. **공공데이터 키**: [공공데이터포털](https://www.data.go.kr)에 가입하고 "전국주차장정보표준데이터"(`https://www.data.go.kr/data/15012896/standard.do`)의 오픈 API를 활용 신청한다(개발계정은 보통 자동 승인). 마이페이지 → 개발계정에서 일반 인증키 중 **Decoding** 값을 복사한다. 승인 직후에는 키가 동작하기까지 1~2시간 걸릴 수 있다.
+2. **마이그레이션**: `supabase db push --linked`로 `20261204050000_parking_lots.sql`을 적용한다. 회원 정보가 없는 새 테이블 하나라 앞선 마이그레이션 외에 필요한 것은 없다.
+3. **함수 시크릿**: 들여오기 함수만 부를 수 있게 전용 시크릿을 만든다. `service_role` 키는 쓰지 않는다.
+   ```bash
+   openssl rand -hex 32          # 출력한 값을 5번에서도 사용한다
+   supabase secrets set DATA_GO_KR_KEY=<1번 Decoding 키> PARKING_SYNC_SECRET=<값>
+   ```
+4. **함수 배포**: `places`(주차장 조회와 차 기준 동선)와 새 함수 `parking-sync`를 배포한다. `parking-sync`는 CI 자동 배포에 넣지 않았다.
+   ```bash
+   supabase functions deploy places --no-verify-jwt
+   supabase functions deploy parking-sync --no-verify-jwt
+   ```
+5. **들여오기 실행**: 함수는 한 번에 최대 20쪽(쪽마다 500행)을 받아 저장하고 다음 쪽 번호(`next_page`)를 돌려준다. `next_page`가 `null`이 될 때까지 이어서 부른다. 첫 응답의 `started_at`을 다음 호출에 넘기면 마지막 호출에서 이번에 받지 않은 예전 행(없어진 주차장)을 지운다. 이번에 받은 행이 전체의 90%보다 적으면 지우지 않는다.
+   ```bash
+   URL=https://<project-ref>.supabase.co/functions/v1/parking-sync
+   read -rs SECRET               # 3번 값을 붙여 넣는다
+   page=1; started=""
+   while [ "$page" != "null" ]; do
+     body=$(jq -nc --argjson p "$page" --arg s "$started" '{page: $p} + (if $s == "" then {} else {started_at: $s} end)')
+     res=$(curl -sS -X POST "$URL" -H "content-type: application/json" -H "x-parking-sync-secret: $SECRET" -d "$body")
+     echo "$res"
+     started=$(echo "$res" | jq -r '.started_at // empty'); page=$(echo "$res" | jq -r '.next_page')
+     [ -n "$started" ] || break
+   done
+   ```
+   응답이 `{"ok":false,...}`이면 멈춘다. 마지막 쪽 전에 빈 쪽이 오면 공공데이터의 일시 오류로 보고 502로 멈춘다(예전 행은 지우지 않는다). 잠시 뒤 멈춘 쪽 번호와 같은 `started_at`으로 다시 부른다. 함수 로그의 `[parking-sync] error=…`에서 원인을 본다. `resultCode=30`이나 JSON이 아니라는 오류는 키가 아직 동작하지 않거나 Encoding 값을 넣은 경우가 많다. 404면 시크릿이 다르거나 등록되지 않았다.
+6. **확인**: SQL Editor에서 `select count(*), count(*) filter (where kind = 'public') as public_lots, count(*) filter (where basic_won is not null) as priced from public.parking_lots;`를 실행한다. 앱에서 차로 다니는 코스를 열어 주차장 줄에 요금이 보이는지 본다.
+7. **매달 다시 들여오기 (가안)**: 공공데이터는 반기마다 갱신된다. 지금은 5번을 한 달에 한 번 직접 실행한다. pg_cron으로 돌리려면 6-4절 4번처럼 vault에 `parking_sync_url`과 `parking_sync_secret`을 넣고, 5번의 첫 응답에서 본 `total_count`를 1만(20쪽 × 500행)으로 나눈 수만큼 쪽 범위를 나눠 시간을 다르게 등록한다. 예를 들어 1쪽과 21쪽에서 시작하는 두 작업이다. 이렇게 부르면 `started_at`이 없어 예전 행은 지우지 않으므로 반기마다 5번을 한 번 실행한다. 한계: 작업은 한 번만 부르고 `next_page`를 따라가지 않으므로, 한 호출이 시간 상한(90초)으로 20쪽 전에 끊기면 그 작업의 남은 쪽을 놓칠 수 있다.
+   ```sql
+   select cron.schedule('parking-sync-1', '0 18 1 * *', $$
+     select net.http_post(
+       url := (select decrypted_secret from vault.decrypted_secrets where name = 'parking_sync_url') || '/functions/v1/parking-sync',
+       headers := jsonb_build_object('Content-Type', 'application/json',
+         'x-parking-sync-secret', (select decrypted_secret from vault.decrypted_secrets where name = 'parking_sync_secret')),
+       body := '{"page": 1}'::jsonb,
+       timeout_milliseconds := 120000)
+   $$);
+   -- 'parking-sync-21' 은 '10 18 1 * *' 와 '{"page": 21}' 로 같은 방법으로 등록한다
+   ```
+8. **멈추기와 되돌리기**: `supabase secrets unset PARKING_SYNC_SECRET`이면 들여오기 함수가 꺼진다. 요금 표시를 멈추려면 `truncate public.parking_lots;`를 실행한다. 표가 비면 `parking`은 위치만 준다. 테이블까지 지우려면 `drop table public.parking_lots;` 뒤 `supabase migration repair --linked --status reverted 20261204050000`을 실행한다.
+
 ## 7. (선택) `redesign/expo-supabase`에 병합되면 자동 배포
 GitHub 저장소 → Settings → Secrets and variables → Actions 에 추가:
 - `SUPABASE_ACCESS_TOKEN`: Supabase 대시보드 → Account → Access Tokens에서 발급

@@ -13,8 +13,8 @@ import { NEARBY_SAVED_RADIUS_M, boundingBox, haversineMeters, mergeSuggestions, 
 import type { NearbyCenter, NearbySaved, PlaceRow } from "../_shared/nearby.ts";
 import { buildMapLinks } from "../_shared/maps.ts";
 import {
-  BAR_WORDS, COURSE_CANDIDATES_MAX, SLOT_FILL_CODES, SLOT_KIND, TRANSPORTS, TRANSPORT_RULES,
-  arrangeSaved, centroid, fillAnchor, legDistances, normalizeSlots, pickFill,
+  BAR_WORDS, CAR_FIRST_RADIUS_M, COURSE_CANDIDATES_MAX, COURSE_FILL_CALLS_MAX, SLOT_FILL_CODES, SLOT_KIND, TRANSPORTS, TRANSPORT_RULES,
+  arrangeSaved, centroid, fillAnchor, legDistances, neighbors, normalizeSlots, pickFill, walkGroupFor,
 } from "../_shared/course.ts";
 import type { CourseCandidate, CourseSlot, LatLng, StopKind, Transport } from "../_shared/course.ts";
 import { DEFAULT_ANCHOR_SLOTS, KIND_CODES, alternativesOf, dedupe, parseAnchor, planAround, usablePlaces } from "../_shared/courseAround.ts";
@@ -22,6 +22,8 @@ import type { AroundInput, AroundPlace, AroundStop, CourseAnchor } from "../_sha
 import { DEFAULT_TASTE_LIMITS, applyTaste, normalizeTaste, withoutAvoided } from "../_shared/courseTaste.ts";
 import { tasteEventRow } from "../_shared/events.ts";
 import type { TasteLimits } from "../_shared/courseTaste.ts";
+import { DEFAULT_PARKING_LIMITS, PARKING_KAKAO_SIZE, PARKING_QUOTA_PREFIX, PARKING_RADIUS_M, parkingCandidates, parseParkingPoints, pickParking, toParkingLotRow } from "../_shared/parking.ts";
+import type { ParkingLotRow, ParkingPoint, ParkingSource, ParkingSpot } from "../_shared/parking.ts";
 import { applySearchSettings, applyTasteSettings, readSettings } from "../_shared/settings.ts";
 import type { SettingsSource } from "../_shared/settings.ts";
 import type { MapLinks } from "../_shared/maps.ts";
@@ -95,6 +97,10 @@ export interface PlacesDeps {
   searchLimits?: SearchLimits;
   /** course 전용 한도 (기본 시간 10회·하루 30회). search 버킷도 함께 1 쓴다 */
   courseLimits?: SearchLimits;
+  /** parking 전용 한도 (기본 시간 30회·하루 120회). search 버킷과 따로 센다 */
+  parkingLimits?: SearchLimits;
+  /** parking_lots 조회 (service_role, _shared/parking.ts). 없거나 실패하면 요금 없이 카카오 위치만 준다 */
+  parkingSource?: ParkingSource | null;
   /** 관리자가 바꾼 한도 (app_settings, _shared/settings.ts). 값이 있으면 위 세 한도보다 우선. 못 읽으면 위 값 그대로 */
   settings?: SettingsSource | null;
   now?: () => Date;
@@ -183,6 +189,7 @@ type Body =
   | CourseBody
   | { ok: true; place: SavedPlace }
   | NearbyBody
+  | { ok: true; spots: ParkingSpot[] }
   | { ok: false; error: { code: PlacesErrorCode; message: string } };
 
 function json(body: Body, status: number, extraHeaders: Record<string, string> = {}): Response {
@@ -391,15 +398,17 @@ async function callPlaceRpc(ctx: SupabaseCtx, fn: "add_place" | "update_place", 
 export interface SearchQuotaItem {
   kind: "hour" | "day";
   /** 어느 한도인지 (안내 문구용). 기본 search */
-  scope?: "search" | "course";
+  scope?: QuotaScope;
   key: string;
   limit: number;
   ttlSeconds: number;
   retryAfterSeconds: number;
 }
 
+type QuotaScope = "search" | "course" | "parking";
+
 /** 사용자 검색 카운터 (KST 고정 창, 하루 → 시간 순). 한도 0 이하는 뺀다 */
-export function searchQuotaPlan(userId: string, limits: SearchLimits, now: Date, prefix = SEARCH_QUOTA_PREFIX, scope: "search" | "course" = "search"): SearchQuotaItem[] {
+export function searchQuotaPlan(userId: string, limits: SearchLimits, now: Date, prefix = SEARCH_QUOTA_PREFIX, scope: QuotaScope = "search"): SearchQuotaItem[] {
   const w = kstWindows(now);
   const subject = `${prefix}${userId}`;
   const plan: SearchQuotaItem[] = [
@@ -417,8 +426,8 @@ export function courseQuotaPlan(userId: string, courseLimits: SearchLimits, sear
   ];
 }
 
-export function searchLimitMessage(kind: "hour" | "day", retryAfterSeconds: number, scope: "search" | "course" = "search"): string {
-  const what = scope === "course" ? "코스 짜기" : "검색";
+export function searchLimitMessage(kind: "hour" | "day", retryAfterSeconds: number, scope: QuotaScope = "search"): string {
+  const what = scope === "course" ? "코스 짜기" : scope === "parking" ? "주차장 찾기" : "검색";
   return kind === "hour"
     ? `${what}가 너무 많아요. ${Math.max(1, Math.ceil(retryAfterSeconds / 60))}분 뒤에 다시 시도해 주세요`
     : `오늘 ${what} 한도를 다 썼어요. 내일 다시 시도해 주세요`;
@@ -462,6 +471,13 @@ async function consumeCourseQuota(deps: PlacesDeps, userId: string, log: (l: str
     now,
   );
   await consumeSearchQuota(deps.store, plan, log);
+}
+
+/** parking 한도: 전용 버킷만 1 쓴다 (search·nearby·course와 따로) */
+async function consumeParkingQuota(deps: PlacesDeps, userId: string, log: (l: string) => void): Promise<void> {
+  if (!deps.store) return;
+  const now = (deps.now ?? (() => new Date()))();
+  await consumeSearchQuota(deps.store, searchQuotaPlan(userId, deps.parkingLimits ?? DEFAULT_PARKING_LIMITS, now, PARKING_QUOTA_PREFIX, "parking"), log);
 }
 
 // ---------------------------------------------------------------- 핸들러
@@ -548,8 +564,10 @@ async function runPlaces(req: Request, deps: PlacesDeps, log: (l: string) => voi
       return await nearby(body, deps, log, userId, ctx);
     case "course":
       return await course(body, deps, log, userId, ctx);
+    case "parking":
+      return await parking(body, deps, log, userId);
     default:
-      throw new PlacesFailure("BAD_REQUEST", "action은 search·add·update·nearby·course 중 하나여야 합니다");
+      throw new PlacesFailure("BAD_REQUEST", "action은 search·add·update·nearby·course·parking 중 하나여야 합니다");
   }
 }
 
@@ -725,15 +743,19 @@ type FillOutcome = { ok: true; results: SearchResult[] } | { ok: false; detail: 
 
 const isBarDoc = (doc: unknown): boolean => isObject(doc) && [doc.category_name, doc.place_name].some((v) => typeof v === "string" && BAR_WORDS.test(v));
 
+/** 카카오 documents → 칸에 넣을 수 있는 결과. 술집은 식사 칸에 넣지 않는다 (카테고리 전체와 이름을 본다) */
+function slotResults(slot: CourseSlot, docs: readonly unknown[]): SearchResult[] {
+  const usable = SLOT_KIND[slot] === "meal" ? docs.filter((d) => !isBarDoc(d)) : docs;
+  return usable.map(toSearchResult).filter((r): r is SearchResult => r !== null);
+}
+
 /** 빈 칸 하나의 카카오 후보: 코드 순서대로 시도해 결과가 있는 첫 코드 (실패는 detail만 남기고 다음 코드) */
 async function fillCandidates(slot: CourseSlot, anchor: LatLng, radiusM: number, apiKey: string, fetch: FetchLike): Promise<FillOutcome> {
   const details: string[] = [];
   for (const code of SLOT_FILL_CODES[slot]) {
     try {
       const docs = await searchCategory(code, anchor, { apiKey, fetch, timeoutMs: KAKAO_SEARCH_TIMEOUT_MS }, radiusM);
-      // 술집은 식사 칸에 넣지 않는다 (카테고리 전체와 이름을 본다)
-      const usable = SLOT_KIND[slot] === "meal" ? docs.filter((d) => !isBarDoc(d)) : docs;
-      const results = usable.map(toSearchResult).filter((r): r is SearchResult => r !== null);
+      const results = slotResults(slot, docs);
       if (results.length > 0) return { ok: true, results };
     } catch (e) {
       const detail = e instanceof KakaoError ? `${e.message}${e.detail ? `: ${e.detail}` : ""}` : safeDetail(e, [apiKey]);
@@ -741,6 +763,78 @@ async function fillCandidates(slot: CourseSlot, anchor: LatLng, radiusM: number,
     }
   }
   return details.length > 0 ? { ok: false, detail: details.join(" / ") } : { ok: true, results: [] };
+}
+
+type FillDraft = LatLng & { place_name: string };
+
+/** i번째 빈 칸에 results 중 하나를 고른다 (앞뒤 채운 칸 기준, 후보·코스 장소 이름은 뺀다). 고르면 true */
+function pickInto(
+  drafts: ReadonlyArray<FillDraft | null>, i: number, results: readonly SearchResult[], fallback: LatLng | null,
+  excludeNames: readonly string[], put: (i: number, r: SearchResult) => void,
+): boolean {
+  const isDraft = (d: FillDraft | null): d is FillDraft => d !== null;
+  const before = drafts.slice(0, i).filter(isDraft);
+  const after = drafts.slice(i + 1).filter(isDraft);
+  const anchor = fillAnchor(drafts, i, fallback) as LatLng;
+  const r = pickFill(results, before, after, anchor, [...excludeNames, ...before.map((d) => d.place_name), ...after.map((d) => d.place_name)]);
+  if (!r) return false;
+  put(i, r);
+  return true;
+}
+
+/**
+ * 차로 다니는 코스의 빈 칸 채우기 (설계 4-5). 저장 장소에 이웃한 빈 칸(앞뒤에 채운 칸이 있음)만 첫 카테고리를 CAR_FIRST_RADIUS_M(1km) 안에서 찾고,
+ * 기준점이 후보 중심점인 칸(채운 칸이 하나도 없음)은 1km 단계를 건너뛴다(그 칸에 1km로 걸어서 묶을 이웃이 없다).
+ * 고를 곳이 없는 칸은 widenRadiusM(5km)으로 넓혀 카테고리 순서대로 다시 찾는다. 넓히는 검색은 칸 순서로 상한 안에서만 한다.
+ * 카카오 호출은 코스당 COURSE_FILL_CALLS_MAX번, 합쳐 KAKAO_SEARCH_TIMEOUT_MS 안이다. 실패한 카테고리는 다시 부르지 않는다.
+ */
+async function fillCar(
+  drafts: ReadonlyArray<FillDraft | null>, slots: readonly CourseSlot[], fallback: LatLng | null, excludeNames: readonly string[],
+  put: (i: number, r: SearchResult) => void, apiKey: string, fetch: FetchLike, widenRadiusM: number,
+): Promise<{ failDetails: string[]; calls: number }> {
+  const startedMs = Date.now();
+  const failed = new Set<KakaoCategoryCode>();
+  const failDetails: string[] = [];
+  let calls = 0;
+  const empty = () => drafts.map((d, i) => (d ? -1 : i)).filter((i) => i >= 0);
+
+  const round = async (jobs: Array<{ i: number; code: KakaoCategoryCode }>, radiusM: number, timeoutMs: number) => {
+    const picked = jobs.slice(0, COURSE_FILL_CALLS_MAX - calls);
+    calls += picked.length;
+    const outcomes = await Promise.all(picked.map(async ({ i, code }) => {
+      const anchor = fillAnchor(drafts, i, fallback) as LatLng;
+      try {
+        return slotResults(slots[i], await searchCategory(code, anchor, { apiKey, fetch, timeoutMs }, radiusM));
+      } catch (e) {
+        failed.add(code);
+        const detail = e instanceof KakaoError ? `${e.message}${e.detail ? `: ${e.detail}` : ""}` : safeDetail(e, [apiKey]);
+        failDetails.push(redact(`${code} ${detail}`, [apiKey]));
+        return null;
+      }
+    }));
+    // 고르기는 칸 순서대로 (앞서 채운 곳을 이웃·제외에 반영)
+    picked.forEach(({ i }, k) => {
+      const results = outcomes[k];
+      if (results && drafts[i] === null) pickInto(drafts, i, results, fallback, excludeNames, put);
+    });
+  };
+
+  const hasNeighbor = (i: number) => {
+    const { prev, next } = neighbors(drafts, i);
+    return prev !== null || next !== null;
+  };
+  const nearJobs = empty().filter(hasNeighbor).map((i) => ({ i, code: SLOT_FILL_CODES[slots[i]][0] }));
+  if (nearJobs.length > 0) await round(nearJobs, CAR_FIRST_RADIUS_M, KAKAO_SEARCH_TIMEOUT_MS);
+  const maxCodes = Math.max(...slots.map((s) => SLOT_FILL_CODES[s].length));
+  for (let k = 0; k < maxCodes; k++) {
+    const left = KAKAO_SEARCH_TIMEOUT_MS - (Date.now() - startedMs);
+    if (calls >= COURSE_FILL_CALLS_MAX || left < WIDEN_MIN_MS) break;
+    const jobs = empty()
+      .map((i) => ({ i, code: SLOT_FILL_CODES[slots[i]][k] }))
+      .filter((j): j is { i: number; code: KakaoCategoryCode } => j.code !== undefined && !failed.has(j.code));
+    if (jobs.length > 0) await round(jobs, widenRadiusM, left);
+  }
+  return { failDetails, calls };
 }
 
 /** 후보 (본인 장소만, RLS + user_id 조건). 남의 id·없는 id는 조용히 빠진다 */
@@ -838,7 +932,7 @@ async function courseAround(
   const pools: Record<StopKind, AroundPlace[]> = { meal: [], cafe: [], sight: [] };
   const input: AroundInput = {
     anchor: target, anchorPlaceId: ownAnchor?.id ?? null, slots: req.slots, saved: pool, preferred, pools,
-    legMaxM: rule.legMaxM, radiusM: rule.fillRadiusM,
+    legMaxM: rule.legMaxM, radiusM: rule.fillRadiusM, walkGroupM: walkGroupFor(req.transport),
   };
   let plan = planAround(input);
 
@@ -905,7 +999,8 @@ async function course(body: Record<string, unknown>, deps: PlacesDeps, log: (l: 
   const { pool, preferred, taste } = await tasteOf(req.taste, candidates, deps, log, userId);
 
   // 3. 저장 장소 배치
-  const arranged = arrangeSaved(pool, req.slots, rule.legMaxM, preferred);
+  const walkGroupM = walkGroupFor(req.transport);
+  const arranged = arrangeSaved(pool, req.slots, rule.legMaxM, preferred, null, { walkGroupM });
   type Draft = Omit<CourseStop, "leg_distance_m" | "naver_map_url" | "kakao_map_url">;
   const drafts: Array<Draft | null> = arranged.map((c, i) =>
     c ? { slot: req.slots[i], source: "saved", place_id: c.id, place_name: c.place_name, address: c.address, category: c.category, lat: c.lat, lng: c.lng } : null
@@ -916,15 +1011,24 @@ async function course(body: Record<string, unknown>, deps: PlacesDeps, log: (l: 
   const fallback = centroid(candidates);
   const emptyIdx = drafts.map((d, i) => (d ? -1 : i)).filter((i) => i >= 0);
   const fetched = new Map<number, FillOutcome>();
-  if (apiKey && emptyIdx.length > 0) {
+  const excludeNames = candidates.map((c) => c.place_name);
+  const failDetails: string[] = [];
+  let kakaoCalls = 0;
+  if (apiKey && emptyIdx.length > 0 && walkGroupM !== null) {
+    // 차: 이미 채운 장소 근처(걸어서 묶일 거리)를 먼저 보고, 쓸 곳이 없는 칸만 넓힌다 (설계 4-5)
+    const put = (i: number, r: SearchResult) => {
+      drafts[i] = { slot: req.slots[i], source: "suggested", place_id: null, place_name: r.place_name, address: r.address, category: r.category, lat: r.lat, lng: r.lng };
+    };
+    const r = await fillCar(drafts, req.slots, fallback, excludeNames, put, apiKey, deps.fetch, rule.fillRadiusM);
+    failDetails.push(...r.failDetails);
+    kakaoCalls = r.calls;
+  } else if (apiKey && emptyIdx.length > 0) {
     const outcomes = await Promise.all(emptyIdx.map((i) => {
       const anchor = fillAnchor(drafts, i, fallback) as LatLng;
       return fillCandidates(req.slots[i], anchor, rule.fillRadiusM, apiKey, deps.fetch);
     }));
     emptyIdx.forEach((i, k) => fetched.set(i, outcomes[k]));
   }
-  const excludeNames = candidates.map((c) => c.place_name);
-  const failDetails: string[] = [];
   for (const i of emptyIdx) {
     const outcome = fetched.get(i);
     if (!outcome) continue;
@@ -954,8 +1058,60 @@ async function course(body: Record<string, unknown>, deps: PlacesDeps, log: (l: 
   log(
     `[places] course candidates=${candidates.length} slots=${req.slots.join(",")} transport=${req.transport} ` +
       `saved=${stops.filter((s) => s.source === "saved").length} suggested=${stops.filter((s) => s.source === "suggested").length} ` +
-      `missing=${missing.length} total_m=${total} kakao=${kakaoState}` +
+      `missing=${missing.length} total_m=${total} kakao=${kakaoState}${apiKey && walkGroupM !== null ? ` kakao_calls=${kakaoCalls}` : ""}` +
       (failDetails.length ? ` detail=${JSON.stringify(truncate(redact(failDetails.join(" / "), [apiKey, ctx.token, ctx.anonKey]), LOG_TEXT_MAX))}` : ""),
   );
   return json({ ok: true, course: { transport: req.transport, stops, missing, total_distance_m: total, taste } }, 200);
+}
+
+// ---------------------------------------------------------------- parking
+
+type PointKakao = { ok: true; docs: unknown[] } | { ok: false; detail: string };
+type PointTable = { ok: true; rows: ParkingLotRow[] } | { ok: false; detail: string };
+
+/**
+ * 장소 근처 주차장 (계약 "주차장 — parking action"). 좌표마다 카카오 PK6(500m, 거리순 15개)와 표(parking_lots)를 함께 읽어
+ * best·cheaper를 고른다. 카카오·표 어느 쪽이 실패해도 남은 것으로 200. 좌표는 로그로 남기지 않는다.
+ */
+async function parking(body: Record<string, unknown>, deps: PlacesDeps, log: (l: string) => void, userId: string): Promise<Response> {
+  const parsed = parseParkingPoints(body.points);
+  if (!parsed.ok) throw new PlacesFailure("BAD_REQUEST", parsed.message);
+  await consumeParkingQuota(deps, userId, log);
+  const apiKey = deps.kakaoRestApiKey;
+  const source = deps.parkingSource ?? null;
+
+  const kakaoOf = async (p: ParkingPoint): Promise<PointKakao> => {
+    if (!apiKey) return { ok: false, detail: "off" };
+    try {
+      return { ok: true, docs: await searchCategory("PK6", p, { apiKey, fetch: deps.fetch, timeoutMs: KAKAO_SEARCH_TIMEOUT_MS, size: PARKING_KAKAO_SIZE }, PARKING_RADIUS_M) };
+    } catch (e) {
+      const detail = e instanceof KakaoError ? `${e.message}${e.detail ? `: ${e.detail}` : ""}` : safeDetail(e, [apiKey]);
+      return { ok: false, detail: redact(detail, [apiKey]) };
+    }
+  };
+  const tableOf = async (p: ParkingPoint): Promise<PointTable> => {
+    if (!source) return { ok: false, detail: "off" };
+    try {
+      const raw = await source.near(boundingBox(p.lat, p.lng, PARKING_RADIUS_M + 100));
+      return { ok: true, rows: raw.map(toParkingLotRow).filter((r): r is ParkingLotRow => r !== null) };
+    } catch (e) {
+      // 메시지에 좌표가 들어가지 않게 이름과 HTTP 상태만
+      return { ok: false, detail: `${errorName(e)} ${e instanceof Error ? truncate(e.message.replace(/[0-9]+\.[0-9]+/g, "#"), 80) : ""}` };
+    }
+  };
+
+  const results = await Promise.all(parsed.points.map((p) => Promise.all([kakaoOf(p), tableOf(p)])));
+  const spots = results.map(([k, t], i) => pickParking(parkingCandidates(parsed.points[i], k.ok ? k.docs : [], t.ok ? t.rows : [])));
+
+  const state = (list: Array<{ ok: boolean; detail?: string }>) =>
+    list.every((x) => x.ok) ? "ok" : list.every((x) => !x.ok && x.detail === "off") ? "off" : list.some((x) => x.ok) ? "partial" : "fail";
+  const kakaoList = results.map(([k]) => k);
+  const tableList = results.map(([, t]) => t);
+  const fails = [...kakaoList, ...tableList].filter((x): x is { ok: false; detail: string } => !x.ok && x.detail !== "off").map((x) => x.detail);
+  log(
+    `[places] parking points=${parsed.points.length} best=${spots.filter((s) => s.best).length} priced=${spots.filter((s) => s.best?.fee).length} ` +
+      `cheaper=${spots.filter((s) => s.cheaper).length} kakao=${state(kakaoList)} table=${state(tableList)}` +
+      (fails.length ? ` detail=${JSON.stringify(truncate(redact(fails.join(" / "), [apiKey]), LOG_TEXT_MAX))}` : ""),
+  );
+  return json({ ok: true, spots }, 200);
 }

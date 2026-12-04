@@ -203,6 +203,8 @@ export interface AroundInput {
   pools: Record<StopKind, readonly AroundPlace[]>;
   legMaxM: number;
   radiusM: number;
+  /** 차(car)면 WALK_GROUP_M: 저장 장소 배치에서 1km 안을 걸어서 묶고 차로 옮기는 구간을 줄인다. walk·transit은 null(생략) */
+  walkGroupM?: number | null;
 }
 
 export interface AroundPlan {
@@ -272,7 +274,7 @@ function solve(input: AroundInput, saved: readonly CourseCandidate[], kind: Anch
     place_name: anchor.place_name, address: anchor.address, category: anchor.category, lat: anchor.lat, lng: anchor.lng,
   };
   const fixed = { index: anchorIdx, stop: { id: "", place_name: anchor.place_name, address: anchor.address, category: anchor.category, lat: anchor.lat, lng: anchor.lng } };
-  const base: Array<Filled | null> = arrangeSaved(saved, slots, legMaxM, preferred, fixed)
+  const base: Array<Filled | null> = arrangeSaved(saved, slots, legMaxM, preferred, fixed, { walkGroupM: input.walkGroupM ?? null })
     .map((c, i) => (i === anchorIdx ? { stop: anchorStop, place: null } : c ? { stop: savedStop(c, slots[i]), place: null } : null));
 
   const shortlist = slots.map((s, i): AroundPlace[] => {

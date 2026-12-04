@@ -95,8 +95,8 @@ export async function kakaoDocuments(url: string, what: string, opts: KakaoSearc
 // ---------------------------------------------------------------- 카테고리 검색 (주변 추천)
 
 export const KAKAO_CATEGORY_URL = "https://dapi.kakao.com/v2/local/search/category.json";
-/** 음식점·카페·관광명소·문화시설 (카카오 category_group_code). AT4·CT1은 코스 볼거리 칸 채우기용 */
-export type KakaoCategoryCode = "FD6" | "CE7" | "AT4" | "CT1";
+/** 음식점·카페·관광명소·문화시설·주차장 (카카오 category_group_code). AT4·CT1은 코스 볼거리 칸 채우기용, PK6은 주차장 조회용 */
+export type KakaoCategoryCode = "FD6" | "CE7" | "AT4" | "CT1" | "PK6";
 /** 주변 추천 카테고리 검색 반경 (m, 계약) */
 export const NEARBY_KAKAO_RADIUS_M = 800;
 

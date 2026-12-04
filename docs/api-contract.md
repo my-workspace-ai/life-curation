@@ -227,7 +227,7 @@
 | `AUTH_REQUIRED` | 401 | 사용자 토큰이 없거나 검증 실패. RPC 401·403은 토큰 오류 코드(GoTrue `bad_jwt`·`session_not_found`·`session_expired`·`user_not_found`, PostgREST `PGRST301`~`PGRST303`)일 때만 |
 | `NOT_FOUND` | 404 | 게시물·장소가 없거나 본인 것이 아님 |
 | `LIMIT_EXCEEDED` | 409 | 게시물당 장소 20개 초과 |
-| `RATE_LIMITED` | 429 | 사용자당 `search`·`nearby`·`course` 합산 시간 60회·하루 300회 초과 (`Retry-After` 헤더). 한도는 요청 형식 검증 뒤, 기준 장소 조회 전에 차감하므로 404·좌표 없음 응답도 1회로 센다 |
+| `RATE_LIMITED` | 429 | 사용자당 `search`·`nearby`·`course` 합산 시간 60회·하루 300회 초과, `parking`은 따로 시간 30회·하루 120회 초과 (`Retry-After` 헤더). 한도는 요청 형식 검증 뒤, 기준 장소 조회 전에 차감하므로 404·좌표 없음 응답도 1회로 센다 |
 | `SEARCH_FAILED` | 502 | 카카오 검색 실패·시간 초과(3초) |
 | `CONFIG_MISSING` | 500 | `KAKAO_REST_API_KEY` 등 서버 설정 없음 |
 | `SERVICE_UNAVAILABLE` | 503 | auth 서버·PostgREST 장애, 게이트웨이 키 오류(`Invalid API key`), RPC 5xx·네트워크 오류. 서버 설정 문제로 앱이 로그아웃하지 않도록 401과 구분한다 |
@@ -284,6 +284,35 @@
 - 카카오 호출: 처음 최대 4번(반경 걷기 800m·대중교통 2km·자동차 5km)이고, 빈 칸이 남거나 동네 시설뿐인 종류만 한 번 넓혀(1.5km·5km·15km) 다시 찾는다. 최대 8번, 합쳐서 3초다. 실패한 카테고리는 다시 부르지 않는다. 카카오 실패·`KAKAO_REST_API_KEY` 없음이면 정한 곳과 저장 장소만으로 200이다.
 - 취향 문장은 저장 장소 후보가 있을 때만 적용한다. 후보가 없으면 Claude를 부르지 않고 `reason: "off"`다.
 - 이 기능이 없는 서버는 `anchor`를 무시한다. `placeIds`가 비면 400 `BAD_REQUEST`를 돌려주고, 있으면 `anchor_slot` 없는 응답을 준다.
+
+#### 차로 다니는 코스 — `transport: "car"` (2026-12-04 변경, 요청·응답 형식은 그대로)
+`walk`·`transit`의 결과는 바뀌지 않는다. `car`일 때만 아래 규칙을 쓴다. 설계는 `docs/product/course-and-review.md` 4-5절에 있다.
+- 구간이 1km(앱 `WALKABLE_M`과 같은 값) 이하면 걸어서, 넘으면 차로 이동한다고 본다.
+- 저장 장소 배치는 ① 상한(15km)을 넘는 구간 수 ② 채운 칸 수 ③ (취향 문장이 있으면) 선호 장소 수 ④ 차로 이동하는 구간 수가 적은 순 ⑤ 지금의 거리 비용 순으로 고른다. 칸 순서(점심 → 볼거리 → 카페 → 저녁)는 그대로다.
+- 빈 칸 채우기는 저장 장소에 이웃한 칸(앞이나 뒤에 채운 칸이 있음)만 첫 카테고리로 기준점 주변 1km를 먼저 찾는다. 저장 장소를 하나도 놓지 못해 기준점이 후보의 중심점인 칸은 1km 단계를 건너뛴다. 1km 안에 쓸 곳이 없거나 건너뛴 칸을 5km로 넓혀 카테고리 순서대로(볼거리는 `AT4` 다음 `CT1`) 다시 찾는다. 넓히는 검색은 칸 순서로 하며 카카오 호출은 처음 검색과 합쳐 코스당 5번, 3초를 넘지 않는다. 실패한 카테고리는 다시 부르지 않는다.
+- `anchor`가 있는 코스(약속 장소 주변, 투표 초안)도 저장 장소 배치에 위 ④(차로 이동하는 구간 수가 적은 순)를 쓴다. 빈 칸은 위 1km·5km 규칙이 아니라 "약속 장소 주변"의 카카오 검색 규칙(자동차 5km, 넓히면 15km) 그대로다.
+
+### 주차장 — `parking` action (2026-12-04 추가, 마이그레이션 `20261204050000_parking_lots.sql`)
+차로 다니는 코스에서 장소 근처 주차장 한 곳과, 더 싼 곳이 있으면 한 곳을 더 알려 준다. 민영 주차장의 실시간 요금은 공개 API가 없어 다루지 않는다.
+
+요청
+```json
+{ "action": "parking", "points": [{ "lat": 37.5445, "lng": 127.0557 }] }
+```
+성공 (`spots`는 `points`와 같은 순서, 같은 길이)
+```json
+{ "ok": true, "spots": [{ "best": ParkingLot | null, "cheaper": ParkingLot | null }] }
+```
+- `points`: 1~4개. `lat` 32.9~38.7, `lng` 124.5~132 범위의 숫자다. 형식이 다르면 400 `BAD_REQUEST`이며 호출 한도를 쓰지 않는다. 좌표는 저장하거나 로그로 남기지 않는다.
+- 로그인 회원만 부른다(익명 로그인 포함, `nearby`와 같다). 호출 한도는 `parking` 전용 사용자당 시간 30회·하루 120회(KST, 저장소 키 `places-parking:user:`)이고 `search`·`nearby`·`course` 버킷과 따로 센다. 넘으면 429 `RATE_LIMITED` + `Retry-After`, message는 "주차장 찾기가 너무 많아요…" 또는 "오늘 주차장 찾기 한도를 다 썼어요…". 한도 저장소 오류는 허용한다(fail-open).
+- `ParkingLot` = `{ "name", "address" (string | null), "lat", "lng", "distance_m" (요청 좌표에서 직선 거리 m 정수), "kind" ("public" | "private" | null), "fee" (ParkingFee | null), "kakao_map_url" }`.
+- `ParkingFee` = `{ "free": boolean, "basic_minutes", "basic_won", "extra_minutes", "extra_won", "day_won" }`. 숫자 필드는 모두 `number | null`이다. 무료면 `free: true`이고 나머지는 null이다. 유료면 2시간 요금을 계산할 수 있을 때만 값을 주고, 계산할 수 없으면 `fee` 자체가 null이다(요금 모름). 유료인데 기본·추가 요금이 모두 0원인 행은 데이터 오류로 보고 요금 모름으로 둔다. `day_won`은 하루 최대(1일 주차권) 요금이다.
+- 후보: 카카오 카테고리 검색(`PK6`, 반경 500m, 거리순, 최대 15개)과 공공데이터 표(`parking_lots`)의 공영주차장을 합친다. 카카오 후보는 표에서 좌표 60m 안이고 이름이 비슷한 행과 맞추어 요금과 구분을 붙인다. 표에만 있는 공영주차장도 500m 안이면 후보다. 이름이나 카카오 카테고리에 "공영"이 있으면 `kind`는 `public`이다. 장애인·전용·거주자·입주민·입주자·관계자·직원·정기권처럼 일반 방문자가 쓸 수 없는 이름은 뺀다.
+- `best`: 300m 안의 후보 중 공영이면서 요금을 아는 곳 → 요금을 아는 곳 → 그 밖의 곳 순서로, 같은 순위면 가까운 곳이다. 300m 안에 없으면 500m 안의 가장 가까운 곳, 그것도 없으면 null이다.
+- `cheaper`: `best`가 아니고 `best`와 이름이 같지 않은(대소문자·공백·기호를 뺀 비교) 500m 안의 후보 중 요금을 알고 2시간 요금이 `best`보다 싼 곳에서 가장 싼 곳(같으면 가까운 곳) 하나다. `best`의 요금을 모르거나 더 싼 곳이 없으면 null이다. 2시간 요금 = 기본 요금 + (120분 - 기본 시간)을 추가 단위 시간으로 나눠 올림한 횟수 × 추가 단위 요금이고, 하루 최대가 있으면 그 금액을 넘지 않는다. 무료는 0원이다.
+- 카카오 호출은 좌표마다 한 번(각 3초, 좌표끼리 동시에)이다. 카카오 실패·`KAKAO_REST_API_KEY` 없음이면 표의 공영주차장만으로 답한다. 표를 읽지 못하거나 아직 비어 있으면 요금은 모두 null이고 카카오 위치만 준다. 어느 쪽이든 200이며, 둘 다 없으면 `best`·`cheaper`가 모두 null이다.
+- 이 액션이 없는 서버는 400 `BAD_REQUEST`를 돌려준다. 앱은 이때와 그 밖의 실패에서 주차장 줄을 조용히 숨긴다.
+- 표 `parking_lots`: RLS를 켜고 정책이 없다. `anon`·`authenticated` 권한은 없고 `service_role`만 읽고 쓴다. 들여오기는 함수 `parking-sync`(전용 시크릿 헤더 `x-parking-sync-secret`, secret `PARKING_SYNC_SECRET`·`DATA_GO_KR_KEY`)가 한다. 절차는 `docs/setup.md` 6-7.
 
 ### 코스 저장·후기 (2026-12-02 추가, 마이그레이션 `20261202130000_courses.sql`)
 - 테이블 `courses`(제목·동네·날짜·이동수단·인원·상태 `planned|active|done`·`is_public`·총 거리), `course_stops`(칸 순서·slot·source·`place_id` (places on delete set null)·이름·주소·카테고리·좌표·지도 링크·구간 거리), `reviews`(칸당 1개: `rating` 1~5, `body` null 또는 1~500자, `visited_at`). RLS 본인 행만. `authenticated` 권한은 `courses`·`reviews` select·delete, `course_stops` select. 코스를 지우면 칸·후기가 cascade로 지워진다.

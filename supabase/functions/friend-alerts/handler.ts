@@ -3,6 +3,7 @@
 // 시크릿이 없거나 다르면 404 (꺼진 것과 구분하지 않는다). 로그에는 수만 기록하고 토큰·회원·장소는 기록하지 않는다.
 import type { FetchLike } from "../_shared/types.ts";
 import { normalizeSupabaseUrl } from "../_shared/supabase.ts";
+import { sameSecret } from "../_shared/secret.ts";
 import { BATCH_SIZE, EXPO_RECEIPTS_ENDPOINT, EXPO_SEND_ENDPOINT, EXPO_TIMEOUT_MS, PUSH_TTL_SECONDS, createExpoSender, errorCode, errorStatus, postExpo } from "../_shared/expoPush.ts";
 import type { PushStatus } from "../_shared/expoPush.ts";
 export { EXPO_PROJECT, EXPO_RECEIPTS_ENDPOINT, EXPO_SEND_ENDPOINT, foreignTokens } from "../_shared/expoPush.ts";
@@ -54,15 +55,6 @@ interface Result {
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
-
-/** 길이와 내용이 다른 시각에 끝나지 않게 해시끼리 비교한다 */
-export async function sameSecret(a: string, b: string): Promise<boolean> {
-  const digest = async (s: string) => new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)));
-  const [x, y] = await Promise.all([digest(a), digest(b)]);
-  let diff = 0;
-  for (let i = 0; i < x.length; i++) diff |= x[i] ^ y[i];
-  return diff === 0;
-}
 
 /** 잠금 화면에 친구 이름과 장소 이름을 넣지 않는다 (수만) */
 export function pushMessage(c: Claimed): Record<string, unknown> {
