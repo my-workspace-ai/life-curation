@@ -18,6 +18,7 @@ function openMap(url: string) {
 /**
  * 코스 상세 목록의 한 칸. 지도 핀과 같은 번호 배지(저장한 곳 = 채움, 근처 추천 = 테두리)를 세로줄로 이어 순서를 보여 준다.
  * 누르면 고른 상태가 되고 지도가 그곳으로 움직이며, 지도 버튼과 후기(children)가 펼쳐진다.
+ * 장소 행 아래에는 접혀 있어도 보이는 한 줄(below, 자동차 코스의 주차장)을 둘 수 있다.
  * 앞 칸과의 사이에는 거리·걷는 시간(경로를 받으면 실제 값, 아니면 직선 거리 어림)과 카카오맵 길찾기를 둔다.
  */
 export function CourseTimelineRow({
@@ -33,6 +34,7 @@ export function CourseTimelineRow({
   onOpenPost,
   onPress,
   onLayout,
+  below,
   children,
 }: {
   stop: SavedCourseStop;
@@ -51,6 +53,8 @@ export function CourseTimelineRow({
   onOpenPost?: () => void;
   onPress: () => void;
   onLayout?: (e: LayoutChangeEvent) => void;
+  /** 접혀 있어도 장소 행 바로 아래에 보이는 줄 */
+  below?: ReactNode;
   children?: ReactNode;
 }) {
   const styles = useThemedStyles(makeStyles);
@@ -111,6 +115,7 @@ export function CourseTimelineRow({
           </Text>
         ) : null}
       </PressableScale>
+      {below ? <View style={styles.below}>{below}</View> : null}
       {selected ? (
         <Animated.View entering={fadeEntering} style={styles.detail}>
           <View style={styles.actions}>
@@ -165,4 +170,5 @@ const makeStyles = (c: Colors) =>
     stars: { fontSize: fontSize.caption, color: c.accentText },
     detail: { gap: spacing.md, paddingTop: spacing.sm, paddingLeft: size.indexBadge + spacing.sm + spacing.md, paddingRight: spacing.sm },
     actions: { flexDirection: 'row', gap: spacing.sm },
+    below: { paddingLeft: size.indexBadge + spacing.sm + spacing.md, paddingRight: spacing.sm },
   });

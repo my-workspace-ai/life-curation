@@ -5,7 +5,7 @@
  */
 import { courseTotalLabel, formatMinutes, haversineMeters, isMappable, isSamePlace, legLabel, legTransport, MAX_WALK_MIN, walkMinutes, type CourseLeg, type LatLng, type MapStop } from './courseMap.ts';
 import type { Transport } from './course.ts';
-import { formatDistance, spokenDistance } from './nearby.ts';
+import { formatDistance, spokenDistance } from './distance.ts';
 
 export interface WalkRoute {
   distanceM: number;

@@ -4,22 +4,8 @@
  */
 import { describePlacesFailure, type NearbySuggestion, type PlacesFailure, type PlacesFailureCode } from './placesClient.ts';
 
-/** 350 → "350m", 1234 → "1.2km", 1000 → "1km", 12345 → "12km". 음수·NaN·null 이면 null (거리 표시를 숨긴다) */
-export function formatDistance(meters: number | null | undefined): string | null {
-  if (typeof meters !== 'number' || !Number.isFinite(meters) || meters < 0) return null;
-  const m = Math.round(meters);
-  if (m < 1000) return `${m}m`;
-  const km = meters / 1000;
-  if (km >= 10) return `${Math.round(km)}km`;
-  return `${km.toFixed(1).replace(/\.0$/, '')}km`;
-}
-
-/** 화면 낭독기용: "350미터", "1.2킬로미터" */
-export function spokenDistance(meters: number | null | undefined): string | null {
-  const d = formatDistance(meters);
-  if (d === null) return null;
-  return d.endsWith('km') ? `${d.slice(0, -2)}킬로미터` : `${d.slice(0, -1)}미터`;
-}
+/** 거리 표시는 distance.ts에 있다 (require cycle 방지). 기존 import 경로 유지용 재수출 */
+export { formatDistance, spokenDistance } from './distance.ts';
 
 /** "주변 보기"를 보여도 되는 장소인지: 저장된 행(id)이고 좌표가 둘 다 있어야 한다 (서버는 좌표 없으면 400) */
 export function canShowNearby(p: { id: string | null; lat: number | null; lng: number | null }): p is { id: string; lat: number; lng: number } {

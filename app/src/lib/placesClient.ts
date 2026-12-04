@@ -5,6 +5,7 @@
 import { parseRetryAfter } from './analyzeClient.ts';
 import { toSavedPlace, type SavedPlace } from './myPosts.ts';
 import { parseCourseBody, type CoursePlan, type CourseSlot, type Transport } from './course.ts';
+import { parseParkingBody, type ParkingPoint, type ParkingSpot } from './parking.ts';
 
 // ---- 계약 타입 ----
 export type PlacesErrorCode =
@@ -91,6 +92,9 @@ export type NearbyOutcome = ({ ok: true } & NearbyResult) | PlacesFailure;
 
 /** course action 결과 (계약 "코스 만들기 — course action") */
 export type CourseOutcome = { ok: true; plan: CoursePlan } | PlacesFailure;
+
+/** parking action 결과 (계약 "주차장 — parking action"). spots 는 points 순서와 같다 */
+export type ParkingOutcome = { ok: true; spots: ParkingSpot[] } | PlacesFailure;
 
 /** 코스에 반드시 넣고 남은 칸을 그 주변에서 채울 곳 (계약 "약속 장소 주변") */
 export interface CourseAnchor {
@@ -346,6 +350,14 @@ export function createPlacesClient(config: PlacesConfig) {
       const plan = parseCourseBody(r.body);
       if (plan === null) return failure('INVALID_RESPONSE', '잠시 후 다시 시도해 주세요.');
       return { ok: true, plan };
+    },
+    /** 주차장 (읽기만 하므로 네트워크 오류는 짧게 다시 보낸다). 받은 개수가 points 와 다르면 INVALID_RESPONSE */
+    async parking(points: ParkingPoint[], accessToken: string | null): Promise<ParkingOutcome> {
+      const r = await call({ action: 'parking', points: points.map((p) => ({ lat: p.lat, lng: p.lng })) }, accessToken, true);
+      if (r.kind === 'fail') return r.failure;
+      const spots = parseParkingBody(r.body);
+      if (spots === null || spots.length !== points.length) return failure('INVALID_RESPONSE', '잠시 후 다시 시도해 주세요.');
+      return { ok: true, spots };
     },
   };
 }

@@ -3,7 +3,7 @@
  * 카메라 영역·곡선·거리·도보 시간·핀 라벨·시트 위치를 계산한다. 지도 라이브러리를 import 하지 않는다.
  */
 import { SLOT_LABEL, type CourseSlot, type Transport } from './course.ts';
-import { formatDistance, spokenDistance } from './nearby.ts';
+import { formatDistance, spokenDistance, WALKABLE_M } from './distance.ts';
 
 export interface LatLng {
   latitude: number;
@@ -317,8 +317,8 @@ const MIN_ARROW_PT = 96;
 export const DETOUR_FACTOR = 1.3;
 /** 걷는 속도 (m/분) */
 export const WALK_M_PER_MIN = 70;
-/** 대중교통·자동차 코스에서도 이 직선 거리 안이면 걷는 시간을 보여 준다 */
-export const WALKABLE_M = 1000;
+/** 대중교통·자동차 코스에서도 이 직선 거리 안이면 걷는 시간을 보여 준다 (값은 distance.ts, 기존 import 경로 유지용 재수출) */
+export { WALKABLE_M };
 
 /** 걸어서 걸리는 시간 어림 (분, 1 이상). 거리를 모르면 null */
 export function walkMinutes(meters: number | null | undefined): number | null {

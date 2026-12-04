@@ -204,7 +204,7 @@ export function PollPlan({ poll, decided, userId, from, changed, pickingDate = f
       },
       save: async () => {
         const abort = new AbortController();
-        const { data, error } = await withTimeout(client.rpc(SAVE_COURSE_RPC, pollCourseArgs(poll, d.stops, day)).abortSignal(abort.signal), CALL_TIMEOUT_MS, () => abort.abort());
+        const { data, error } = await withTimeout(client.rpc(SAVE_COURSE_RPC, pollCourseArgs(poll, d.stops, day, d.transport)).abortSignal(abort.signal), CALL_TIMEOUT_MS, () => abort.abort());
         return !error && typeof data === 'string' ? { id: data } : { error: classifyCourseError(error) };
       },
       same: async () => (await client.auth.getSession()).data.session?.user.id === userId,

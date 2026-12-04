@@ -1,7 +1,7 @@
 import { useCallback, useState, type ReactNode } from 'react';
 import { router, useFocusEffect } from 'expo-router';
 import Constants from 'expo-constants';
-import { ActivityIndicator, Alert, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Platform, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 
 import { BackgroundShareCard } from '@/components/BackgroundShareCard';
 import { Button } from '@/components/Button';
@@ -11,12 +11,13 @@ import { KakaoLoginButton } from '@/components/KakaoLoginButton';
 import { Message } from '@/components/Message';
 import { PressableScale } from '@/components/PressableScale';
 import { useIsSuperAdmin } from '@/lib/admin';
+import { hasCarStore, useHasCar } from '@/lib/carPreferenceStore';
 import { displayNameOf, signInWithKakao, signOut, useSession } from '@/lib/auth';
 import { COLOR_SCHEME_OPTIONS, type ColorSchemePreference } from '@/lib/colorSchemePreference';
 import { feedbackSent } from '@/lib/feedbackApi';
 import { authAvailable } from '@/lib/supabase';
 import { setColorSchemePreference, useColorSchemePreference } from '@/theme/appearance';
-import { fontSize, fontWeight, lineHeight, radius, size, spacing, type Colors } from '@/theme/tokens';
+import { fontSize, fontWeight, lineHeight, radius, segmentControl, size, spacing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
 /** 화면 낭독기에 읽어 줄 선택지 이름 (세그먼트 글자는 짧게 둔다) */
@@ -27,7 +28,7 @@ const SCHEME_A11Y_LABEL: Record<ColorSchemePreference, string> = {
 };
 
 /**
- * 설정 탭 (/settings): 의견 보내기 / 카카오 계정(이름·로그아웃 또는 로그인) / 관리자 링크(최고 관리자만) / 친구(둘 다 찜한 곳) / 더 빠르게 저장하기(앱을 열지 않고 저장 상태 + 안내) / 화면 모드 / 처음 안내 다시 보기 / 앱 버전.
+ * 설정 탭 (/settings): 의견 보내기 / 카카오 계정(이름·로그아웃 또는 로그인) / 관리자 링크(최고 관리자만) / 친구(둘 다 찜한 곳) / 더 빠르게 저장하기(앱을 열지 않고 저장 상태 + 안내) / 코스(차로 다니는지) / 화면 모드 / 처음 안내 다시 보기 / 앱 버전.
  */
 export default function SettingsScreen() {
   const styles = useThemedStyles(makeStyles);
@@ -82,6 +83,7 @@ export default function SettingsScreen() {
           <DrawerNudgeSetting />
         </Section>
       ) : null}
+      {authAvailable ? <CarSection /> : null}
       <SchemeSection />
       <Section title="도움말">
         <PressableScale
@@ -194,30 +196,73 @@ function AccountSection() {
   );
 }
 
+type SegmentOption = { key: string; label: string; a11y: string; active: boolean; onPress: () => void };
+
+/**
+ * 설정의 선택 칸 (라디오 묶음). 글자는 단어 단위로 줄바꿈하고 가운데 맞춘다.
+ * 접근성 큰 글씨(segmentControl.stackFontScale 이상)면 칸을 세로로 쌓아 단어가 끊기지 않게 한다.
+ */
+function Segment({ label, options }: { label: string; options: readonly SegmentOption[] }) {
+  const styles = useThemedStyles(makeStyles);
+  const { fontScale } = useWindowDimensions();
+  const stacked = fontScale >= segmentControl.stackFontScale;
+  return (
+    <View style={[styles.segment, stacked && styles.segmentStacked]} accessibilityRole="radiogroup" accessibilityLabel={label}>
+      {options.map((o) => (
+        <PressableScale
+          feedback="chip"
+          key={o.key}
+          accessibilityRole="radio"
+          accessibilityState={{ checked: o.active }}
+          accessibilityLabel={o.a11y}
+          onPress={o.onPress}
+          style={[styles.segmentItem, stacked && styles.segmentItemStacked, o.active && styles.segmentItemActive]}
+        >
+          <Text style={[styles.segmentText, o.active && styles.segmentTextActive]} lineBreakStrategyIOS="hangul-word">
+            {o.label}
+          </Text>
+        </PressableScale>
+      ))}
+    </View>
+  );
+}
+
+const CAR_OPTIONS: readonly { value: boolean; label: string; a11y: string }[] = [
+  { value: true, label: '차로 다녀요', a11y: '차로 다녀요' },
+  { value: false, label: '차 없이 다녀요', a11y: '차 없이 다녀요' },
+];
+
+/** 코스 만들기에서 한 번 물은 "차로 다니세요?"의 답. 기본 이동수단과 투표 코스 초안을 정한다 */
+function CarSection() {
+  const styles = useThemedStyles(makeStyles);
+  const hasCar = useHasCar();
+  return (
+    <Section title="코스">
+      <Segment
+        label="차로 다니는지"
+        options={CAR_OPTIONS.map((o) => ({ key: String(o.value), label: o.label, a11y: o.a11y, active: hasCar === o.value, onPress: () => void hasCarStore.set(o.value) }))}
+      />
+      <Text style={styles.metaLabel} lineBreakStrategyIOS="hangul-word">차로 다니면 코스를 차 기준으로 짜고 주차장도 함께 보여 줘요.</Text>
+    </Section>
+  );
+}
+
 function SchemeSection() {
   const styles = useThemedStyles(makeStyles);
   const pref = useColorSchemePreference();
   return (
     <Section title="화면 모드">
-      <View style={styles.segment} accessibilityRole="radiogroup" accessibilityLabel="화면 모드">
-        {COLOR_SCHEME_OPTIONS.map((o) => {
-          const active = o.value === pref;
-          return (
-            <PressableScale
-              feedback="chip"
-              key={o.value}
-              accessibilityRole="radio"
-              accessibilityState={{ checked: active }}
-              accessibilityLabel={SCHEME_A11Y_LABEL[o.value]}
-              onPress={() => void setColorSchemePreference(o.value)}
-              style={[styles.segmentItem, active && styles.segmentItemActive]}
-            >
-              <Text style={[styles.segmentText, active && styles.segmentTextActive]}>{o.label}</Text>
-            </PressableScale>
-          );
-        })}
-      </View>
-      <Text style={styles.metaLabel}>시스템을 고르면 기기의 라이트·다크 설정을 따라가요.</Text>
+      <Segment
+        label="화면 모드"
+        options={COLOR_SCHEME_OPTIONS.map((o) => ({
+          key: o.value,
+          label: o.label,
+          a11y: SCHEME_A11Y_LABEL[o.value],
+          active: o.value === pref,
+          onPress: () => void setColorSchemePreference(o.value),
+        }))}
+      />
+      <Text style={styles.metaLabel} lineBreakStrategyIOS="hangul-word">시스템을 고르면 기기의 라이트·다크 설정을 따라가요.</Text>
     </Section>
   );
 }
@@ -264,14 +309,18 @@ const makeStyles = (c: Colors) =>
       padding: spacing.xs,
       gap: spacing.xs,
     },
+    segmentStacked: { flexDirection: 'column' },
     segmentItem: {
       flex: 1,
       minHeight: size.minTouch,
       alignItems: 'center',
       justifyContent: 'center',
       borderRadius: radius.sm,
+      paddingHorizontal: spacing.sm,
+      paddingVertical: spacing.xs,
     },
+    segmentItemStacked: { flex: 0, alignSelf: 'stretch' },
     segmentItemActive: { backgroundColor: c.accentMuted },
-    segmentText: { fontSize: fontSize.body, fontWeight: fontWeight.medium, color: c.textSecondary },
+    segmentText: { fontSize: fontSize.body, fontWeight: fontWeight.medium, color: c.textSecondary, textAlign: 'center' },
     segmentTextActive: { fontWeight: fontWeight.semibold, color: c.accentOnMuted },
   });

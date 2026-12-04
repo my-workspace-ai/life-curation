@@ -14,7 +14,10 @@ import { slotAt, slotFits } from './planTime.ts';
 import { courseStopOf, courseTitleOf, type OwnerPoll, type PollOption, type PollsFailure } from './polls.ts';
 
 // ---- 초안 ----
+/** 차로 다니는지 모를 때 초안의 이동수단 */
 export const DRAFT_TRANSPORT: Transport = 'walk';
+/** 투표 코스 초안의 이동수단. 기기에 기억한 hasCar 가 true 면 자동차, 아니면 걷기 (묻지 않는다) */
+export const draftTransport = (hasCar: boolean | null): Transport => (hasCar === true ? 'car' : DRAFT_TRANSPORT);
 /** 걷기 코스의 구간 상한. 서버(_shared/course.ts TRANSPORT_RULES.walk)와 같아야 정한 곳이 빠지지 않는다 */
 export const DRAFT_RADIUS_M = 1_500;
 /** 서버 후보 상한 30곳 중 한 곳은 정한 곳 */
@@ -43,6 +46,8 @@ export interface CourseDraft {
   notice: string | null;
   /** 코스 짜기가 실패해 나머지를 다시 채울 수 있는지. 저절로 다시 부르지 않는다 */
   retry: boolean;
+  /** 이 초안을 짠 이동수단. 없으면 DRAFT_TRANSPORT */
+  transport?: Transport;
 }
 
 type Obj = Record<string, unknown>;
@@ -277,8 +282,8 @@ export function manualStops(d: CourseDraft): Array<{ id: string; name: string }>
 }
 
 /** save_course 인자 */
-export function pollCourseArgs(p: Pick<OwnerPoll, 'region'>, stops: readonly CourseStop[], date: string | null): Obj {
-  return { p_title: courseTitleOf(p), p_region_label: p.region, p_course_date: date, p_transport: DRAFT_TRANSPORT, p_party_size: null, p_stops: stops };
+export function pollCourseArgs(p: Pick<OwnerPoll, 'region'>, stops: readonly CourseStop[], date: string | null, transport: Transport = DRAFT_TRANSPORT): Obj {
+  return { p_title: courseTitleOf(p), p_region_label: p.region, p_course_date: date, p_transport: transport, p_party_size: null, p_stops: stops };
 }
 
 // ---- 초안 기억 ----

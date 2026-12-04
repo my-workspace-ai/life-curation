@@ -442,3 +442,9 @@ export const tabSwipe = {
 export const keyboardReveal = {
   margin: spacing.md,
 } as const;
+
+/** 설정 화면의 선택 칸(코스·화면 모드). 글자 배율이 stackFontScale 이상이면 칸을 세로로 쌓는다 */
+export const segmentControl = {
+  /** iOS 접근성 큰 글씨(xxxLarge 1.35 이상)부터 한 줄에 둘~셋을 나란히 두면 단어가 끊긴다 */
+  stackFontScale: 1.35,
+} as const;

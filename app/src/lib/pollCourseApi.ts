@@ -1,9 +1,10 @@
 import { authDeps } from './auth';
 import type { PollCourse } from './courseSaver';
-import { classifyCourseError, SET_COURSE_DATE_RPC, type CourseRpcErrorKind, type CourseStop } from './course';
+import { classifyCourseError, SET_COURSE_DATE_RPC, type CourseRpcErrorKind, type CourseStop, type Transport } from './course';
 import { CALL_TIMEOUT_MS, withTimeout } from './friends';
 import { describePlacesFailure, placesClient, withPlacesAuth, type PlacesFailure } from './placesClient';
-import { anchorRequest, DRAFT_PLACE_COLUMNS, DRAFT_TRANSPORT, decidedCategory, draftBounds, draftPool, draftRequest, linkCourse, mergeDraft, unconfirmedPlaces, type CourseDraft, type LinkOutcome } from './pollCourse';
+import { hasCarStore } from './carPreferenceStore';
+import { anchorRequest, DRAFT_PLACE_COLUMNS, decidedCategory, draftBounds, draftPool, draftRequest, draftTransport, linkCourse, mergeDraft, unconfirmedPlaces, type CourseDraft, type LinkOutcome } from './pollCourse';
 import { ownCourseId } from './ownCourses';
 import { ownCoursesReady } from './ownCoursesStore';
 import { courseOfPoll, courseRowStops, POLL_COURSE_COLUMNS, pollsClient, sameCourse, unsentCourse, usedByOther, withPollsAuth, type OwnerPoll, type PollOption } from './polls';
@@ -58,8 +59,14 @@ export async function findSameCourse(p: OwnerPoll, stops: readonly CourseStop[],
 let noAnchorUntil = 0;
 const NO_ANCHOR_MS = 10 * 60_000;
 
-/** 정한 곳이 든 하루 코스 초안. 실패하면 정한 곳 한 칸을 돌려준다 */
+/** 정한 곳이 든 하루 코스 초안. 실패하면 정한 곳 한 칸을 돌려준다. 차로 다닌다고 답했으면 자동차 코스로 짠다 */
 export async function makeCourseDraft(p: OwnerPoll, o: PollOption, userId: string, date: string | null): Promise<CourseDraft | null> {
+  const transport = draftTransport(await hasCarStore.load());
+  const d = await planCourseDraft(p, o, userId, date, transport);
+  return d ? { ...d, transport } : d;
+}
+
+async function planCourseDraft(p: OwnerPoll, o: PollOption, userId: string, date: string | null, transport: Transport): Promise<CourseDraft | null> {
   if (!supabase || o.lat === null || o.lng === null) return null;
   const b = draftBounds({ lat: o.lat, lng: o.lng });
   const near = await rows(
@@ -69,7 +76,7 @@ export async function makeCourseDraft(p: OwnerPoll, o: PollOption, userId: strin
   const category = decidedCategory(near, o);
   const around = Date.now() < noAnchorUntil ? null : anchorRequest(p, o, category, pool, date);
   if (around) {
-    const r = await withPlacesAuth((t) => placesClient.course(around.placeIds, around.slots, DRAFT_TRANSPORT, t, null, around.anchor), authDeps);
+    const r = await withPlacesAuth((t) => placesClient.course(around.placeIds, around.slots, transport, t, null, around.anchor), authDeps);
     if (r.ok && r.plan.anchorSlot) return mergeDraft(p, o, r.plan.stops, pool, null, r.plan);
     // anchor 를 모르는 서버: 후보가 있으면 anchor_slot 없이 답하고 없으면 BAD_REQUEST. 예전 방식으로 짠다
     if (!r.ok && r.error.code !== 'BAD_REQUEST') return mergeDraft(p, o, null, pool, draftFailed(r));
@@ -77,7 +84,7 @@ export async function makeCourseDraft(p: OwnerPoll, o: PollOption, userId: strin
   }
   const req = draftRequest(p, o, category, pool, date);
   if (!req) return mergeDraft(p, o, null, pool, near === null ? '저장한 곳을 불러오지 못해 이곳만 담았어요. 이대로 보내도 돼요.' : null);
-  const r = await withPlacesAuth((t) => placesClient.course(req.placeIds, req.slots, DRAFT_TRANSPORT, t), authDeps);
+  const r = await withPlacesAuth((t) => placesClient.course(req.placeIds, req.slots, transport, t), authDeps);
   if (r.ok) return mergeDraft(p, o, r.plan.stops, pool);
   return mergeDraft(p, o, null, pool, draftFailed(r));
 }

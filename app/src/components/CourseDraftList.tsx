@@ -18,7 +18,7 @@ export function CourseDraftList({ draft, disabled, onChange }: { draft: CourseDr
     <View style={styles.list}>
       {draft.stops.map((s, i) => {
         const pinned = s.slot === draft.pinned;
-        const meta = [SLOT_LABEL[s.slot], pinned ? '같이 정한 곳' : s.source === 'saved' ? '저장한 곳' : '근처 추천', legLabel(s.leg_distance_m, DRAFT_TRANSPORT)].filter(Boolean).join(' · ');
+        const meta = [SLOT_LABEL[s.slot], pinned ? '같이 정한 곳' : s.source === 'saved' ? '저장한 곳' : '근처 추천', legLabel(s.leg_distance_m, draft.transport ?? DRAFT_TRANSPORT)].filter(Boolean).join(' · ');
         return (
           <View key={s.slot} style={[styles.stop, large && styles.stacked]}>
             <View style={large ? null : styles.info}>

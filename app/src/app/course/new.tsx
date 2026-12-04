@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { router, useFocusEffect } from 'expo-router';
-import { AccessibilityInfo, ActivityIndicator, Keyboard, Platform, StyleSheet, Text, TextInput, View, type ScrollViewInstance } from 'react-native';
+import { AccessibilityInfo, ActivityIndicator, Keyboard, Platform, StyleSheet, Text, TextInput, useWindowDimensions, View, type ScrollViewInstance } from 'react-native';
 import { useReducedMotion } from 'react-native-reanimated';
 
 import { Button } from '@/components/Button';
@@ -11,8 +11,11 @@ import { DraftAddLinks, DraftStopLinks } from '@/components/CourseDraftList';
 import { CourseStopRow } from '@/components/CourseStopRow';
 import { KeyboardBlock, KeyboardFormScroll } from '@/components/KeyboardForm';
 import { LoginPrompt } from '@/components/LoginPrompt';
+import { ParkingLine } from '@/components/ParkingLine';
 import { Message } from '@/components/Message';
 import { authDeps, useSession } from '@/lib/auth';
+import { hasCarOfTransport, initialTransport, shouldAskHasCar, type HasCar } from '@/lib/carPreference';
+import { hasCarStore, useHasCar } from '@/lib/carPreferenceStore';
 import {
   classifyCourseError,
   COURSE_TITLE_MAX,
@@ -42,7 +45,8 @@ import { sampleAnalyzePath } from '@/lib/onboarding';
 import { openSlots, type CourseDraft } from '@/lib/pollCourse';
 import { planSaved } from '@/lib/planReminderSync';
 import { SUPABASE_URL, supabase } from '@/lib/supabase';
-import { fontSize, fontWeight, lineHeight, radius, size, spacing, type Colors } from '@/theme/tokens';
+import { useParking } from '@/lib/useParking';
+import { fontSize, fontWeight, lineHeight, radius, segmentControl, size, spacing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
 const PARTY_CHOICES: Choice[] = [
@@ -56,9 +60,12 @@ const PARTY_CHOICES: Choice[] = [
  * → 미리보기(순서·직선 거리·지도, 칸마다 바꾸기·빼기) → 제목 → "이 코스 저장"(rpc/save_course) → /course/[id].
  * 코스는 places 함수 course action 이 규칙 기반으로 짠다 (docs/api-contract.md "코스 만들기 — course action").
  * 입력을 바꾸면 미리보기를 지운다 (다른 입력으로 짠 코스를 저장하지 않게).
+ * 처음 열면 이동수단 위에서 "차로 다니세요?"를 한 번 묻고 기기에 기억한다(lc.hasCar). 칩으로 바꿔도 기억한다.
+ * 자동차 코스면 첫 장소와 차로 오는 장소 아래에 주차장 한 줄을 붙인다 (places 함수 parking action).
  */
 export default function NewCourseScreen() {
   const session = useSession();
+  const hasCar = useHasCar();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const [posts, setPosts] = useState<SavedPost[] | null>(null);
@@ -105,17 +112,17 @@ export default function NewCourseScreen() {
       </View>
     );
   }
-  if (posts === null) {
+  if (posts === null || hasCar === undefined) {
     return (
       <View style={[styles.flex, styles.padded]}>
         <ActivityIndicator color={colors.accent} accessibilityLabel="저장한 장소 불러오는 중" />
       </View>
     );
   }
-  return <CourseForm key={session.user.id} userId={session.user.id} posts={posts} />;
+  return <CourseForm key={session.user.id} userId={session.user.id} posts={posts} hasCar={hasCar} />;
 }
 
-function CourseForm({ userId, posts }: { userId: string; posts: SavedPost[] }) {
+function CourseForm({ userId, posts, hasCar }: { userId: string; posts: SavedPost[]; hasCar: HasCar }) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
 
@@ -132,7 +139,21 @@ function CourseForm({ userId, posts }: { userId: string; posts: SavedPost[] }) {
   const [region, setRegion] = useState<string | null>(draft?.region ?? regions[0]?.region ?? null);
   const [excluded, setExcluded] = useState<ReadonlySet<string>>(() => new Set(draft?.excluded ?? []));
   const [slots, setSlots] = useState<ReadonlySet<CourseSlot>>(() => new Set(draft?.slots ?? SLOT_ORDER));
-  const [transport, setTransport] = useState<Transport>(draft?.transport ?? 'walk');
+  const [transport, setTransport] = useState<Transport>(() => initialTransport(draft?.transport, hasCar));
+  // 처음 한 번만 묻는다. 답하거나 칩을 누르면 닫는다
+  const [askCar, setAskCar] = useState(() => shouldAskHasCar(hasCar, draft !== null));
+  const stackAsk = useWindowDimensions().fontScale >= segmentControl.stackFontScale;
+  const pickTransport = (t: Transport) => {
+    setTransport(t);
+    setAskCar(false);
+    void hasCarStore.set(hasCarOfTransport(t));
+  };
+  const answerCar = (yes: boolean) => {
+    haptic('selection');
+    setTransport(yes ? 'car' : 'walk');
+    setAskCar(false);
+    void hasCarStore.set(yes);
+  };
   const [party, setParty] = useState<string>(draft?.party ?? '');
   const [taste, setTaste] = useState(draft?.taste ?? '');
   const [plan, setPlan] = useState<EditablePlan | null>(draft?.plan ?? null);
@@ -278,6 +299,7 @@ function CourseForm({ userId, posts }: { userId: string; posts: SavedPost[] }) {
   };
   const unfilled = edited ? edited.missing.filter((s) => !openSlots(edited).includes(s)) : [];
 
+  const parking = useParking(plan ? plan.stops : null, plan?.transport ?? 'walk');
   const total = plan ? courseTotalLabel(plan.stops.map((s) => s.leg_distance_m), plan.transport) : null;
   const notice = plan ? previewNotice(plan.stops.length, courseMapVisible(Platform.OS, plan.stops)) : null;
 
@@ -312,11 +334,25 @@ function CourseForm({ userId, posts }: { userId: string; posts: SavedPost[] }) {
           selected={slots}
           onToggle={(v) => setSlots((s) => toggleSet(s, v as CourseSlot))}
         />
+        {askCar ? (
+          <View style={styles.ask} accessibilityRole="summary">
+            <Text style={styles.askTitle} accessibilityRole="header" lineBreakStrategyIOS="hangul-word">차로 다니세요?</Text>
+            <Text style={styles.meta} lineBreakStrategyIOS="hangul-word">답에 맞춰 이동수단을 골라 둘게요. 설정에서 바꿀 수 있어요.</Text>
+            <View style={[styles.askButtons, stackAsk && styles.askButtonsStacked]}>
+              <View style={stackAsk ? null : styles.flex1}>
+                <Button label="예" variant="secondary" accessibilityLabel="예, 차로 다녀요" onPress={() => answerCar(true)} />
+              </View>
+              <View style={stackAsk ? null : styles.flex1}>
+                <Button label="아니요" variant="secondary" accessibilityLabel="아니요, 차 없이 다녀요" onPress={() => answerCar(false)} />
+              </View>
+            </View>
+          </View>
+        ) : null}
         <ChoiceChips
           title="이동수단"
           choices={TRANSPORTS.map((t) => ({ value: t, label: TRANSPORT_LABEL[t] }))}
           selected={new Set([transport])}
-          onToggle={(v) => setTransport(v as Transport)}
+          onToggle={(v) => pickTransport(v as Transport)}
         />
         <DateChips title="날짜" date={date} onPick={setDate} />
         <ChoiceChips title="인원" choices={PARTY_CHOICES} selected={new Set([party])} onToggle={setParty} />
@@ -362,6 +398,7 @@ function CourseForm({ userId, posts }: { userId: string; posts: SavedPost[] }) {
           <Text style={styles.meta}>영업시간은 지도에서 확인해 주세요.</Text>
           {plan.stops.map((s, i) => (
             <CourseStopRow key={`${s.slot}-${s.place_name}`} stop={s} index={i + 1} transport={plan.transport}>
+              <ParkingLine spot={parking.get(i)} />
               {edited ? <DraftStopLinks draft={edited} slot={s.slot} disabled={saving} onChange={edit} /> : null}
             </CourseStopRow>
           ))}
@@ -408,6 +445,11 @@ const makeStyles = (c: Colors) =>
       gap: spacing.lg,
     },
     section: { gap: spacing.md },
+    flex1: { flex: 1 },
+    ask: { gap: spacing.sm, backgroundColor: c.surfaceMuted, borderRadius: radius.md, padding: spacing.md },
+    askTitle: { fontSize: fontSize.body, lineHeight: lineHeight.body, fontWeight: fontWeight.semibold, color: c.textPrimary },
+    askButtons: { flexDirection: 'row', gap: spacing.sm },
+    askButtonsStacked: { flexDirection: 'column' },
     sectionTitle: { fontSize: fontSize.bodyLarge, fontWeight: fontWeight.bold, color: c.textPrimary },
     hint: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textSecondary },
     label: { fontSize: fontSize.caption, fontWeight: fontWeight.semibold, color: c.textSecondary },

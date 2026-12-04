@@ -6,6 +6,7 @@ import { Button } from '@/components/Button';
 import { CourseMap } from '@/components/CourseMap';
 import { CourseSheet } from '@/components/CourseSheet';
 import { CourseTimelineRow } from '@/components/CourseTimelineRow';
+import { ParkingLine } from '@/components/ParkingLine';
 import { KeyboardFormScroll } from '@/components/KeyboardForm';
 import { LoginPrompt } from '@/components/LoginPrompt';
 import { Message } from '@/components/Message';
@@ -73,6 +74,8 @@ import {
 import { afterSelect, draftOf, dropDraft, putDraft, type CourseSelection, type ReviewDrafts } from '@/lib/reviewDraft';
 import { supabase } from '@/lib/supabase';
 import { useForegroundFocus } from '@/lib/useForegroundFocus';
+import { wantsParking } from '@/lib/parking';
+import { useParking } from '@/lib/useParking';
 import { useWalkRoutes } from '@/lib/useWalkRoutes';
 import { routeLoader } from '@/lib/walkingRouteNative';
 import { routeNotice, shortLegCount, totalText, type WalkRoutes } from '@/lib/walkRoute';
@@ -197,6 +200,8 @@ export default function CourseDetailScreen() {
   /** 담은 약속이 취소됐다. 받은 약속을 읽기 전에는 코스 행의 값을 사용한다 */
   const [cancelNotice, setCancelNotice] = useState<{ plan: CancelledPlan | null } | null>(null);
   const cancelled = cancelNotice !== null || course?.receivedCancelled === true;
+  /** 자동차 코스의 주차장. 다녀왔거나 취소된 약속, 날짜가 지난 코스는 부르지 않는다 */
+  const parking = useParking(course && wantsParking(course, cancelled, localDateString(new Date())) ? course.stops : null, course?.transport ?? 'walk');
   /** 늦게 온 앞 결과가 새 결과나 방금 바꾼 상태를 덮어쓰지 않게 한다 */
   const turn = useRef(0);
   /** 코스를 다녀왔다고 할 때 이 화면에서 남긴 곳. 화면을 닫으면 되돌리기도 사라진다 */
@@ -665,6 +670,7 @@ export default function CourseDetailScreen() {
             received={Boolean(course.receivedToken)}
             visited={s.place_id !== null && savedPlaces.get(s.place_id)?.visited === true}
             onOpenPost={s.place_id !== null && savedPlaces.has(s.place_id) ? () => router.push({ pathname: '/post/[id]', params: { id: savedPlaces.get(s.place_id as string)?.postId as string, place: s.place_id as string } }) : undefined}
+            below={parking.has(i) ? <ParkingLine spot={parking.get(i)} /> : null}
             onPress={() => select(selectedId === s.id ? null : s.id, 'list')}
             onLayout={(e) => {
               rowTop.current.set(s.id, e.nativeEvent.layout.y);
