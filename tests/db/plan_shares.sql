@@ -89,7 +89,7 @@ select pg_temp.ok(public.plan_send(:'p', array[:'ab', :'bc']::uuid[]) = jsonb_bu
 select pg_temp.login(2);
 select public.plan_inbox() as i \gset
 reset role;
-select pg_temp.ok((:'i'::jsonb #> '{shares,0}') - array['share_id', 'time', 'saved_date', 'saved_time'] = jsonb_build_object('pair_id', :'ab', 'nickname', '친구1', 'token', :'tok', 'title', '성수 약속', 'date', public.drawer_today() + 5, 'place_name', '파스타집', 'stop_count', 1, 'course_id', null, 'is_new', true, 'changed', false), '받은 약속');
+select pg_temp.ok((:'i'::jsonb #> '{shares,0}') - array['share_id', 'time', 'saved_date', 'saved_time', 'saved_notice'] = jsonb_build_object('pair_id', :'ab', 'nickname', '친구1', 'token', :'tok', 'title', '성수 약속', 'date', public.drawer_today() + 5, 'place_name', '파스타집', 'stop_count', 1, 'course_id', null, 'is_new', true, 'changed', false), '받은 약속');
 select pg_temp.ok(:'i'::jsonb -> 'plans' = '[]' and :'i'::jsonb #>> '{summary,new_count}' = '1' and :'i'::jsonb #> '{summary,next}' = :'i'::jsonb #> '{shares,0}', '홈 요약');
 select pg_temp.ok(:'i' !~ '97777777', '회원 id 없음');
 select pg_temp.ok(pg_temp.got(3) = '' and pg_temp.got(1) = '' and pg_temp.got(2) = :'tok', '고른 친구에게만');

@@ -1,5 +1,5 @@
 // polls 핸들러 본체 (문장 추천·투표). Deno 의존 없음 → Node에서 테스트 가능.
-// API 문서: docs/api-contract.md "문장 추천과 투표 — polls 함수". 마이그레이션: 20261202200000_prompt_polls.sql, 20261203010000_poll_course.sql, 20261203020000_plan_date.sql, 20261203030000_received_plans.sql, 20261203160000_plan_shares.sql, 20261204010000_vote_shares.sql, 20261204020000_plan_lifecycle.sql
+// API 문서: docs/api-contract.md "문장 추천과 투표 — polls 함수". 마이그레이션: 20261202200000_prompt_polls.sql, 20261203010000_poll_course.sql, 20261203020000_plan_date.sql, 20261203030000_received_plans.sql, 20261203160000_plan_shares.sql, 20261204010000_vote_shares.sql, 20261204020000_plan_lifecycle.sql, 20261204040000_saved_mark_connect.sql
 // 회원 액션은 사용자 토큰으로 RPC·PostgREST(RLS)를 호출한다. service_role은 공개 액션(view·vote·report)의 전용 RPC와 create_poll(서명을 확인한 값만 넣는다), 약속 알림(plan_push_*, plan_cancel_push_claim)을 호출할 때만 사용한다.
 // 로그에는 추천 문장·지역·장소 이름·링크 토큰·브라우저 식별자를 남기지 않는다.
 import { readBodyText } from "../_shared/body.ts";
@@ -19,12 +19,12 @@ import type { FetchLike } from "../_shared/types.ts";
 
 export type PollsErrorCode =
   | "BAD_REQUEST" | "AUTH_REQUIRED" | "FORBIDDEN" | "NOT_FOUND" | "CONFIRM_REQUIRED" | "LIMIT_EXCEEDED" | "CLOSED"
-  | "OWN_POLL" | "NOT_DECIDED" | "NOT_REPLACEABLE"
+  | "OWN_POLL" | "NOT_DECIDED" | "NOT_REPLACEABLE" | "NICKNAME_REQUIRED" | "NOT_READY"
   | "RATE_LIMITED" | "CONFIG_MISSING" | "SEARCH_FAILED" | "SERVICE_UNAVAILABLE";
 
 export const POLLS_ERROR_STATUS: Record<PollsErrorCode, number> = {
   BAD_REQUEST: 400, AUTH_REQUIRED: 401, FORBIDDEN: 403, NOT_FOUND: 404, CONFIRM_REQUIRED: 409, LIMIT_EXCEEDED: 409, CLOSED: 409,
-  OWN_POLL: 409, NOT_DECIDED: 409, NOT_REPLACEABLE: 409,
+  OWN_POLL: 409, NOT_DECIDED: 409, NOT_REPLACEABLE: 409, NICKNAME_REQUIRED: 400, NOT_READY: 503,
   RATE_LIMITED: 429, CONFIG_MISSING: 500, SEARCH_FAILED: 502, SERVICE_UNAVAILABLE: 503,
 };
 
@@ -212,6 +212,7 @@ export function toOwnerPoll(raw: unknown, webBase: string | null): Obj | null {
   if (!isObject(raw) || typeof raw.region !== "string" || typeof raw.id !== "string" || typeof raw.token !== "string") return null;
   const date = strOrNull(raw.date);
   const kind = strOrNull(raw.kind);
+  const pairIds = (v: unknown): string[] => (Array.isArray(v) ? v : []).filter(isUuid);
   return {
     id: raw.id, title: (raw.direct === true ? decidedTitle(raw) : null) ?? pollTitle(raw.region, date, kind), share_url: webBase ? `${webBase}/p/${raw.token}` : null,
     region: raw.region, date, kind, created_at: strOrNull(raw.created_at), closes_at: strOrNull(raw.closes_at), purge_at: strOrNull(raw.purge_at),
@@ -224,9 +225,11 @@ export function toOwnerPoll(raw: unknown, webBase: string | null): Obj | null {
     ...("linked_course_id" in raw ? { linked_course_id: strOrNull(raw.linked_course_id) } : {}),
     decided_title: decidedTitle(raw),
     // 마이그레이션 20261203160000 전이면 값 자체가 없다. 앱은 값이 있을 때만 친구에게 보내기를 보여 준다
-    ...("sent_pair_ids" in raw ? { sent_pair_ids: (Array.isArray(raw.sent_pair_ids) ? raw.sent_pair_ids : []).filter(isUuid) } : {}),
+    ...("sent_pair_ids" in raw ? { sent_pair_ids: pairIds(raw.sent_pair_ids) } : {}),
     // 마이그레이션 20261204010000 전이면 값 자체가 없다. 앱은 값이 있을 때만 정하지 않은 투표를 친구에게 바로 보낸다
-    ...("vote_pair_ids" in raw ? { vote_pair_ids: (Array.isArray(raw.vote_pair_ids) ? raw.vote_pair_ids : []).filter(isUuid) } : {}),
+    ...("vote_pair_ids" in raw ? { vote_pair_ids: pairIds(raw.vote_pair_ids) } : {}),
+    // 마이그레이션 20261204040000 전이면 값 자체가 없다. 앱은 값이 있을 때만 담았어요를 보여 준다
+    ...("saved_pair_ids" in raw ? { saved_pair_ids: pairIds(raw.saved_pair_ids).filter((x) => pairIds(raw.sent_pair_ids).includes(x)) } : {}),
     // 마이그레이션 20261203020000 전이면 값 자체가 없다. 앱은 plan_date 가 있을 때만 날짜를 서버에 저장한다
     ...("plan_date" in raw ? { plan_date: strOrNull(raw.plan_date), plan_date_max: strOrNull(raw.plan_date_max) } : {}),
     // 마이그레이션 20261204020000 전이면 값 자체가 없다. 앱은 plan_time 이 있을 때만 시간, 취소, 바로 약속을 보여 준다
@@ -237,7 +240,7 @@ export function toOwnerPoll(raw: unknown, webBase: string | null): Obj | null {
 // ---------------------------------------------------------------- Supabase 호출
 
 const TOKEN_ERRORS: ReadonlySet<string> = new Set([...INVALID_TOKEN_CODES, "PGRST301", "PGRST302", "PGRST303"]);
-const RPC_CODES: readonly PollsErrorCode[] = ["NOT_FOUND", "BAD_REQUEST", "LIMIT_EXCEEDED", "CONFIRM_REQUIRED", "CLOSED", "AUTH_REQUIRED", "NOT_DECIDED", "NOT_REPLACEABLE"];
+const RPC_CODES: readonly PollsErrorCode[] = ["NOT_FOUND", "BAD_REQUEST", "LIMIT_EXCEEDED", "CONFIRM_REQUIRED", "CLOSED", "AUTH_REQUIRED", "NOT_DECIDED", "NOT_REPLACEABLE", "NICKNAME_REQUIRED"];
 const RPC_MESSAGES: Partial<Record<PollsErrorCode, string>> = {
   NOT_FOUND: "투표나 장소를 찾을 수 없어요. 기간이 지났거나 삭제됐을 수 있어요",
   BAD_REQUEST: "요청 형식이 올바르지 않습니다",
@@ -356,7 +359,7 @@ export async function handlePolls(req: Request, deps: PollsDeps): Promise<Respon
 }
 
 const PUBLIC_ACTIONS = new Set(["view", "vote", "report"]);
-const MEMBER_ACTIONS = new Set(["parse", "recommend", "create", "mine", "close", "reopen", "reset", "delete", "course", "link", "date", "received", "receive", "send", "unsend", "dismiss", "plan", "cancel"]);
+const MEMBER_ACTIONS = new Set(["parse", "recommend", "create", "mine", "close", "reopen", "reset", "delete", "course", "link", "date", "received", "receive", "send", "unsend", "dismiss", "plan", "cancel", "connect_request", "connect_requests", "connect_answer"]);
 
 async function run(req: Request, deps: PollsDeps, log: (l: string) => void, secrets: Array<string | undefined>): Promise<Response> {
   if (req.method !== "POST") throw new PollsFailure("BAD_REQUEST", "POST만 지원합니다");
@@ -389,7 +392,8 @@ async function run(req: Request, deps: PollsDeps, log: (l: string) => void, secr
   if (v.isAnonymous) throw new PollsFailure("AUTH_REQUIRED", "로그인이 필요합니다");
   // 비용이 드는 단계는 투표를 보낼 수 있을 때만 실행한다
   if ((action === "parse" || action === "recommend" || action === "create" || action === "plan") && !(await isReady(ctx))) throw notReady();
-  log(`[polls] action=${action} user=${v.userId}`);
+  // 누가 누구의 약속을 담고 연결을 요청하거나 답했는지 이어 볼 수 없게 한다
+  log(`[polls] action=${action}${action.startsWith("connect_") ? "" : ` user=${v.userId}`}`);
   return await runMember(ctx, action, v.userId, authHeaders({ anonKey, token: candidate.token }));
 }
 
@@ -506,6 +510,8 @@ async function runMember(ctx: Ctx, action: string, userId: string, headers: Reco
         ...("votes" in raw ? { votes: list(raw.votes, toSharedVote) } : {}),
         // 마이그레이션 20261204020000 전이면 값 자체가 없다
         ...("cancelled" in raw ? { cancelled: list(raw.cancelled, toCancelledPlan) } : {}),
+        // 마이그레이션 20261204040000 전이면 값 자체가 없다. 서버가 담았어요 표시를 지원한다는 뜻이고 안내는 shares 의 값으로 정한다
+        ...(raw.saved_notice === true ? { saved_notice: true } : {}),
       });
     }
     case "dismiss": {
@@ -518,6 +524,34 @@ async function runMember(ctx: Ctx, action: string, userId: string, headers: Reco
       return await createPlan(ctx, headers);
     case "receive":
       return await receive(ctx, headers);
+    case "connect_request": {
+      const { token, nickname } = ctx.body;
+      if (typeof nickname !== "string") throw new PollsFailure("BAD_REQUEST", NICKNAME_FORMAT);
+      if (typeof token !== "string" || !TOKEN_RE.test(token)) throw new PollsFailure("NOT_FOUND", RECEIVE_CLOSED);
+      await connectRpc(ctx, "plan_connect_request", headers, { p_token: token, p_nickname: nickname }, {
+        NOT_FOUND: RECEIVE_CLOSED,
+        BAD_REQUEST: NICKNAME_FORMAT,
+        LIMIT_EXCEEDED: "더 요청할 수 없어요. 하루 10번, 15일 동안 20번까지 요청할 수 있어요",
+      });
+      return json({ ok: true });
+    }
+    case "connect_requests": {
+      const raw = await connectRpc(ctx, "plan_connect_list", headers, {});
+      return json({ ok: true, requests: (Array.isArray(raw) ? raw : []).map(toConnectRequest).filter((x) => x !== null) });
+    }
+    case "connect_answer": {
+      const { requestId, accept, nickname = null } = ctx.body;
+      if (!isUuid(requestId) || typeof accept !== "boolean") throw new PollsFailure("BAD_REQUEST", "requestId(uuid)와 accept(boolean)가 필요합니다");
+      if (nickname !== null && typeof nickname !== "string") throw new PollsFailure("BAD_REQUEST", NICKNAME_FORMAT);
+      const raw = await connectRpc(ctx, "plan_connect_answer", headers, { p_request_id: requestId, p_accept: accept, p_nickname: nickname }, {
+        NOT_FOUND: "사라진 요청이에요",
+        BAD_REQUEST: NICKNAME_FORMAT,
+        LIMIT_EXCEEDED: "친구는 10명까지 연결할 수 있어요",
+      });
+      if (!accept) return json({ ok: true });
+      if (!isObject(raw) || !isUuid(raw.pair_id)) throw new PollsFailure("SERVICE_UNAVAILABLE", RETRY, "plan_connect_answer 응답 모양이 다름");
+      return json({ ok: true, pair_id: raw.pair_id });
+    }
     default: {
       const id = ctx.body.pollId;
       if (!isUuid(id)) throw new PollsFailure("BAD_REQUEST", "pollId(uuid)가 필요합니다");
@@ -558,6 +592,23 @@ async function newRpc(ctx: Ctx, name: string, headers: Record<string, string>, b
     const message = messages[e.code];
     throw message ? new PollsFailure(e.code, message, e.detail) : e;
   }
+}
+
+const NICKNAME_FORMAT = "이름은 한글, 영문, 숫자로 1~12자까지 적을 수 있어요";
+
+/** 연결 요청의 RPC. 마이그레이션 20261204040000 전이면 NOT_READY */
+async function connectRpc(ctx: Ctx, name: string, headers: Record<string, string>, body: Obj, messages: Partial<Record<PollsErrorCode, string>> = {}): Promise<unknown> {
+  try {
+    return await newRpc(ctx, name, headers, body, { NICKNAME_REQUIRED: "친구에게 보일 이름을 정해 주세요", ...messages });
+  } catch (e) {
+    throw e instanceof PollsFailure && e.code === "CONFIG_MISSING" ? new PollsFailure("NOT_READY", e.message, e.detail) : e;
+  }
+}
+
+/** 내 약속을 담은 사람의 연결 요청 하나. 요청한 사람의 값은 요청할 때 정한 이름뿐이다 */
+export function toConnectRequest(raw: unknown): Obj | null {
+  if (!isObject(raw) || !isUuid(raw.request_id) || !isUuid(raw.poll_id) || typeof raw.nickname !== "string") return null;
+  return { request_id: raw.request_id, poll_id: raw.poll_id, nickname: raw.nickname, plan_title: strOrNull(raw.plan_title) };
 }
 
 const isDate = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && new Date(`${v}T00:00:00Z`).toJSON()?.slice(0, 10) === v;
@@ -623,6 +674,8 @@ export function toSharedPlan(raw: unknown, webBase: string | null): Obj | null {
     title: strOrNull(raw.title), date: strOrNull(raw.date), place_name: strOrNull(raw.place_name), stop_count: numOrNull(raw.stop_count) ?? 0,
     course_id: strOrNull(raw.course_id), is_new: raw.is_new === true, changed: raw.changed === true,
     ...("time" in raw ? { time: timeOrNull(raw.time), saved_date: strOrNull(raw.saved_date), saved_time: timeOrNull(raw.saved_time) } : {}),
+    // 지금 담으면 보낸 사람에게 담았다고 보이는 약속에만 있다. 앱은 이 값이 있는 약속에서만 안내를 보이고 notify 를 보낸다
+    ...(raw.saved_notice === true ? { saved_notice: true } : {}),
   };
 }
 
@@ -742,11 +795,24 @@ async function pushClaimed(ctx: Ctx, rpc: string, body: Obj, message: (t: PushIt
   }
 }
 
+/** 담기 RPC. notify(보낸 친구에게 담았다고 알리는 데 동의)가 있으면 함께 기록하고, 마이그레이션 20261204040000 전이면 기록하지 않고 담는다 */
+async function saveReceived(ctx: Ctx, headers: Record<string, string>, body: Obj, messages: Partial<Record<PollsErrorCode, string>>): Promise<unknown> {
+  const notify = ctx.body.notify;
+  if (typeof notify === "boolean") {
+    try {
+      return await newRpc(ctx, "save_received_notified", headers, { ...body, p_notify: notify }, messages);
+    } catch (e) {
+      if (!(e instanceof PollsFailure) || e.code !== "CONFIG_MISSING") throw e;
+    }
+  }
+  return await newRpc(ctx, "save_received_course", headers, body, messages);
+}
+
 /** 받은 링크의 약속을 본인 코스로 담는다. replace 면 이미 담은 코스를 지금 내용으로 바꾼다 */
 async function receive(ctx: Ctx, headers: Record<string, string>): Promise<Response> {
   const token = ctx.body.token;
   if (typeof token !== "string" || !TOKEN_RE.test(token)) throw new PollsFailure("NOT_FOUND", RECEIVE_CLOSED);
-  const raw = await newRpc(ctx, "save_received_course", headers, { p_token: token, p_replace: ctx.body.replace === true }, {
+  const raw = await saveReceived(ctx, headers, { p_token: token, p_replace: ctx.body.replace === true }, {
     NOT_FOUND: RECEIVE_CLOSED,
     NOT_DECIDED: "아직 갈 곳을 정하지 않은 투표예요",
     CLOSED: "취소된 약속이라 담을 수 없어요",

@@ -17,4 +17,5 @@ run < tests/db/plan_shares.sql | grep -v '^ *t\{0,1\} *$' | tail -3
 run < tests/db/vote_shares.sql | grep -v '^ *t\{0,1\} *$' | tail -3
 run < tests/db/plan_lifecycle.sql | grep -v '^ *t\{0,1\} *$' | tail -3
 run < tests/db/plan_links.sql | grep -v '^ *t\{0,1\} *$' | tail -3
+run < tests/db/saved_mark_connect.sql | grep -v '^ *t\{0,1\} *$' | tail -3
 run < tests/db/feedback.sql | grep -v '^ *t\{0,1\} *$' | tail -3

@@ -6,6 +6,9 @@ do $$ begin
   if current_setting('lc.rollback', true) is distinct from 'plan_lifecycle' then
     raise exception '되돌리기를 확인하지 않았다. 같은 세션에서 set lc.rollback = ''plan_lifecycle''; 를 먼저 실행한다';
   end if;
+  if to_regclass('public.plan_connects') is not null then
+    raise exception 'saved_mark_connect_down.sql 을 먼저 실행한다';
+  end if;
 end $$;
 set local lock_timeout = '5s';
 drop trigger plan_cancels_forget_user on auth.users;

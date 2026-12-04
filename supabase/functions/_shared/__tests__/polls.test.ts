@@ -742,3 +742,69 @@ test("receive: 취소된 약속은 CLOSED", async () => {
   const r = await setup([[/save_received_course/, () => jsonResponse({ code: "22023", message: "CLOSED" }, 400)]]).call({ action: "receive", token: TOK });
   assert.deepEqual([r.status, (await r.json()).error], [409, { code: "CLOSED", message: "취소된 약속이라 담을 수 없어요" }]);
 });
+
+const REQ = "eeeeeeee-2222-4333-8444-555555555555";
+
+test("receive notify: boolean일 때만 동의를 보내고 마이그레이션 전에는 그대로 담는다", async () => {
+  const sent: Array<[string, unknown]> = [];
+  const saved = (name: string): Route => [new RegExp(`${name}$`), (_u, init) => { sent.push([name, JSON.parse(String(init?.body))]); return jsonResponse({ course_id: PID, created: true, replaced: false }); }];
+  const s = setup([saved("save_received_notified"), saved("save_received_course")]);
+  for (const notify of [true, false, undefined, "true", 1, null]) assert.deepEqual(await (await s.call({ action: "receive", token: TOK, notify })).json(), { ok: true, courseId: PID, created: true, replaced: false });
+  const base = { p_token: TOK, p_replace: false };
+  assert.deepEqual(sent, [["save_received_notified", { ...base, p_notify: true }], ["save_received_notified", { ...base, p_notify: false }], ...Array(4).fill(["save_received_course", base])]);
+  sent.length = 0;
+  const old = setup([[/save_received_notified/, missing], saved("save_received_course")]);
+  assert.equal((await old.call({ action: "receive", token: TOK, replace: true, notify: true })).status, 200);
+  assert.deepEqual(sent, [["save_received_course", { ...base, p_replace: true }]]);
+  const gone = await setup([[/save_received_notified/, () => jsonResponse({ code: "P0002", message: "NOT_FOUND" }, 404)]]).call({ action: "receive", token: TOK, notify: true });
+  assert.equal(gone.status, 404);
+  assert.ok(!s.lines.join().includes("notify"));
+});
+
+test("saved_pair_ids·saved_notice: 서버가 보낼 때만, 보낸 연결 가운데서만", async () => {
+  const mine = async (over: object) => (await (await setup([[/my_polls/, () => jsonResponse([{ ...ownerRow, ...over }])]]).call({ action: "mine" })).json()).polls[0];
+  assert.deepEqual((await mine({ sent_pair_ids: [PAIR], saved_pair_ids: [PAIR, REQ, "x", 1] })).saved_pair_ids, [PAIR]);
+  assert.deepEqual((await mine({ sent_pair_ids: [PAIR], saved_pair_ids: null })).saved_pair_ids, []);
+  assert.ok(!("saved_pair_ids" in (await mine({ sent_pair_ids: [PAIR] }))));
+  const inbox = async (over: object) => await (await setup([[/plan_inbox/, () => jsonResponse({ plans: [], shares: [], summary: { new_count: 0, next: null }, ...over })]]).call({ action: "received" })).json();
+  assert.equal((await inbox({ saved_notice: true })).saved_notice, true);
+  for (const over of [{}, { saved_notice: "true" }]) assert.ok(!("saved_notice" in (await inbox(over))));
+  const share = { share_id: REQ, pair_id: PAIR, token: TOK };
+  const items = (await inbox({ saved_notice: true, shares: [{ ...share, saved_notice: true }, share, { ...share, saved_notice: "true" }, { ...share, saved_notice: false }] })).shares as Array<Record<string, unknown>>;
+  assert.deepEqual(items.map((x) => ["saved_notice" in x, x.saved_notice]), [[true, true], [false, undefined], [false, undefined], [false, undefined]]);
+});
+
+test("connect_request: 형식, 같은 응답, 오류, 로그에 이름과 id가 없다", async () => {
+  const sent: unknown[] = [];
+  const s = setup([[/plan_connect_request/, (_u, init) => { sent.push(JSON.parse(String(init?.body))); return new Response(null, { status: 204 }); }]]);
+  assert.deepEqual(await (await s.call({ action: "connect_request", token: TOK, nickname: "하린" })).json(), { ok: true });
+  assert.deepEqual(sent, [{ p_token: TOK, p_nickname: "하린" }]);
+  for (const nickname of [undefined, null, 1]) assert.equal((await s.call({ action: "connect_request", token: TOK, nickname })).status, 400);
+  for (const token of [undefined, "x"]) assert.equal((await s.call({ action: "connect_request", token, nickname: "하린" })).status, 404);
+  assert.equal((await s.call({ action: "connect_request", token: TOK, nickname: "하린" }, { token: null })).status, 401);
+  assert.equal(sent.length, 1);
+  assert.ok(!/하린|11111111|0123456789abcdef/.test(s.lines.join()));
+  for (const [code, message, http, want, status] of [["22023", "BAD_REQUEST", 400, "BAD_REQUEST", 400], ["22023", "LIMIT_EXCEEDED", 400, "LIMIT_EXCEEDED", 409], ["P0002", "NOT_FOUND", 404, "NOT_FOUND", 404], ["42501", "AUTH_REQUIRED", 403, "AUTH_REQUIRED", 401], ["PGRST202", "x", 404, "NOT_READY", 503]] as const) {
+    const bad = setup([[/plan_connect_request/, () => jsonResponse({ code, message, details: "하린" }, http)]]);
+    const r = await bad.call({ action: "connect_request", token: TOK, nickname: "하린" });
+    assert.deepEqual([r.status, (await r.json()).error.code], [status, want]);
+    assert.ok(!/하린|11111111|0123456789abcdef/.test(bad.lines.join()));
+  }
+});
+
+test("connect_requests·connect_answer: 정해진 값, 거절에는 pair_id가 없다", async () => {
+  const row = { request_id: REQ, poll_id: PID, nickname: "하린", plan_title: "성수 약속", requester_id: UID, created_at: "2026-12-02" };
+  const s = setup([[/plan_connect_list/, () => jsonResponse([row, { ...row, request_id: "x" }, null])], [/plan_connect_answer/, () => jsonResponse({ pair_id: PAIR, requester_id: UID })]]);
+  assert.deepEqual(await (await s.call({ action: "connect_requests" })).json(), { ok: true, requests: [{ request_id: REQ, poll_id: PID, nickname: "하린", plan_title: "성수 약속" }] });
+  assert.deepEqual(await (await s.call({ action: "connect_answer", requestId: REQ, accept: true, nickname: "도윤" })).json(), { ok: true, pair_id: PAIR });
+  assert.deepEqual(await (await s.call({ action: "connect_answer", requestId: REQ, accept: false })).json(), { ok: true });
+  for (const over of [{ requestId: "x" }, { accept: undefined }, { accept: "true" }, { nickname: 1 }]) assert.equal((await s.call({ action: "connect_answer", requestId: REQ, accept: true, ...over })).status, 400);
+  assert.equal((await s.call({ action: "connect_requests" }, { token: null })).status, 401);
+  assert.ok(!/하린|도윤|11111111|eeeeeeee|aaaaaaaa/.test(s.lines.join()));
+  assert.equal((await setup([[/plan_connect_list/, missing]]).call({ action: "connect_requests" })).status, 503);
+  for (const [code, message, http, want, status] of [["22023", "NICKNAME_REQUIRED", 400, "NICKNAME_REQUIRED", 400], ["22023", "LIMIT_EXCEEDED", 400, "LIMIT_EXCEEDED", 409], ["P0002", "NOT_FOUND", 404, "NOT_FOUND", 404], ["PGRST202", "x", 404, "NOT_READY", 503]] as const) {
+    const r = await setup([[/plan_connect_answer/, () => jsonResponse({ code, message }, http)]]).call({ action: "connect_answer", requestId: REQ, accept: true });
+    assert.deepEqual([r.status, (await r.json()).error.code], [status, want]);
+  }
+  assert.equal((await setup([[/plan_connect_answer/, () => jsonResponse({})]]).call({ action: "connect_answer", requestId: REQ, accept: true })).status, 503);
+});

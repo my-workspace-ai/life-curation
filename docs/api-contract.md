@@ -373,7 +373,7 @@
 - `parse` `{ text }`(1~200자) → `{ ok: true, conditions, understood: boolean, reason: null | "unclear" | "limit" | "failed" | "off", dateMissed: boolean, dateRange: boolean, ignored: string[] }`. `dateMissed` = 날짜로 보이는 말이 있는데 찾지 못했거나 지났음, `dateRange` = 여러 날을 적어 첫날을 `date`에 넣었음, `ignored` = 추천에 반영하지 않는 말(최대 4개). Claude Haiku 5.5로 조건만 추출한다. `region`(덩어리별)·`keyword`는 문장에 있는 글자일 때만 받는다. 연도 없는 월·일은 올해로 해석하고 지났으면 내년 날짜가 오늘(KST)부터 90일 이내일 때만 내년으로 해석한다. 더 멀면 null이다. 문장에 적힌 연도는 그대로 사용하고 지난 날짜는 null로 바꾼다. 날짜는 모델이 고른 요일 코드로 서버가 한국 날짜를 계산한다. 문장과 맞지 않는 코드(지난 날, "내후년", "다다음 주", "3일 뒤", 문장에 없는 월·일)는 null로 바꾼다. 호출 실패·한도·이해 실패는 200에 `understood: false`와 빈 조건으로 답한다. 문장은 저장하거나 로그로 남기지 않는다.
 - `recommend` `{ conditions }`(`region` 필수) → `{ ok: true, candidates: Candidate[], spares: Candidate[], kakao: "ok" | "partial" | "fail" | "off", area: string | null, region: SignedRegion }`. `area` = 서버가 해석한 지역. `region.label`은 카카오에서 같은 이름의 지역·역·장소를 찾았으면 `conditions.region`, 찾지 못했으면 저장 장소 주소의 시·도, 시·도도 없으면 "우리 동네"다. `candidates`는 최대 5곳, `spares`는 바꾸기용 최대 10곳. 저장 장소는 가 보지 않은 곳만 넣는다. 시·군·구 이상을 고르면 그 지역의 저장 장소, 그 지역의 검색 결과를 먼저 넣고, 네 곳이 안 될 때만 지역 밖의 저장 장소와 검색 결과를 각각 가까운 순으로 넣는다. `spares`도 지역 안이 앞이고 그 뒤에 지역 밖을 같은 순서로 붙인다(2026-12-04 변경). 카카오로 지역 위치를 찾지 못하면 주소에 지역 이름이 있는 저장 장소만 고른다.
 - `create` `{ region, conditions, options, confirmedPlaceIds, requestId }` → `{ ok: true, poll: OwnerPoll }`. `region` = `recommend`가 준 `SignedRegion` 그대로(후보가 모두 저장 장소여도 필요). `conditions.region`은 사용하지 않는다. `options` 2~5개, 각각 `{ place_id }` 또는 `{ place_name, address, category, lat, lng, sig }`(`recommend`가 준 값 그대로, 다르거나 하루가 지났으면 `BAD_REQUEST`). 같은 `requestId`(uuid)로 다시 보내면 먼저 만든 투표를 돌려준다. 약속 날짜가 끝나는 한국 자정과 7일 뒤 중 이른 때에 마감한다. 저장 장소 정보는 서버가 DB에서 복사한다. `manual` 장소의 id가 `confirmedPlaceIds`(공개해도 된다고 확인한 저장 장소 id)에 없으면 `CONFIRM_REQUIRED`. 한국 날짜로 하루 10개(지워도 줄지 않음)·보관 중 30개를 넘으면 `LIMIT_EXCEEDED`.
-- `OwnerPoll` = `{ id, title, share_url, region, date, kind, created_at, closes_at, purge_at, closed, decided: position | null, hidden, can_reopen, removed, voters, options: (PollOption & { place_id })[], course_id?: uuid | null, linked_course_id?: uuid | null, decided_title: string | null, plan_date?: "YYYY-MM-DD" | null, plan_date_max?: "YYYY-MM-DD", sent_pair_ids?: uuid[], vote_pair_ids?: uuid[], plan_time?, direct?, cancelled_at?, cancelled_position? }`. `course_id`는 아래 "투표에 코스 붙이기", `sent_pair_ids`는 "친구에게 약속 보내기", 나머지는 "약속 날짜"
+- `OwnerPoll` = `{ id, title, share_url, region, date, kind, created_at, closes_at, purge_at, closed, decided: position | null, hidden, can_reopen, removed, voters, options: (PollOption & { place_id })[], course_id?: uuid | null, linked_course_id?: uuid | null, decided_title: string | null, plan_date?: "YYYY-MM-DD" | null, plan_date_max?: "YYYY-MM-DD", sent_pair_ids?: uuid[], vote_pair_ids?: uuid[], saved_pair_ids?: uuid[], plan_time?, direct?, cancelled_at?, cancelled_position? }`. `course_id`는 아래 "투표에 코스 붙이기", `sent_pair_ids`는 "친구에게 약속 보내기", 나머지는 "약속 날짜"
 - `mine` → `{ ok: true, polls: OwnerPoll[] }`(최근 순). `close` `{ pollId, position | null }` → `{ ok: true, poll }`(다시 부르면 정해진 곳만 바꾼다). `delete` `{ pollId }` → `{ ok: true }`. `reopen` `{ pollId }` → 신고로 닫힌 링크를 한 번 다시 연다(두 번째는 `LIMIT_EXCEEDED`). `reset` `{ pollId }` → 받은 표를 모두 지운다(마감 뒤 `CLOSED`).
 - 저장 장소를 지우거나 이름·주소·위치를 고치면 그 후보와 표가 투표에서 빠지고 `removed`가 늘어난다. 후보가 한 곳 남으면 투표를 마감하고 없으면 투표를 지운다. 종류(`category`)만 고치면 후보와 표는 남기고 사본의 종류를 비운다.
 
@@ -423,11 +423,11 @@
 
 ### 내 약속에 담기 (2026-12-03 추가, 마이그레이션 `20261203030000_received_plans.sql`)
 링크를 받은 회원이 공개된 약속을 본인 코스로 복사한다. 앱은 `lifecuration://poll/received?token=<32자 hex>`에서 공개 `view`로 내용을 보여 주고 사용자가 누른 뒤에만 담는다.
-- 회원 액션 `receive` `{ token, replace?: boolean }` → `{ ok: true, courseId: uuid, created: boolean, replaced: boolean }`. 코스가 보이면 그 칸, 아니면 정한 장소 한 칸을 담는다. 같은 링크를 다시 담으면 `created: false`와 기존 코스 id를 돌려준다. `replace: true`면 이미 담은 코스의 칸, 날짜, 이동수단을 지금 내용으로 바꾼다.
+- 회원 액션 `receive` `{ token, replace?: boolean, notify?: boolean }` → `{ ok: true, courseId: uuid, created: boolean, replaced: boolean }`. 코스가 보이면 그 칸, 아니면 정한 장소 한 칸을 담는다. 같은 링크를 다시 담으면 `created: false`와 기존 코스 id를 돌려준다. `replace: true`면 이미 담은 코스의 칸, 날짜, 이동수단을 지금 내용으로 바꾼다.
   - `OWN_POLL` 409: 본인이 만든 투표. `error.pollId`로 `/poll/[id]`를 연다. `NOT_DECIDED` 409: 아직 정하지 않음. `NOT_REPLACEABLE` 409: 계획 상태가 아니거나 후기가 있음. `LIMIT_EXCEEDED` 409: 코스 200개나 하루 20번(새로 담기와 다시 담기)을 넘음. `BAD_REQUEST` 400: 위치가 없는 장소. `NOT_FOUND` 404: 없거나 지웠거나 숨겼거나 만료됨(구분하지 않음). `CONFIG_MISSING` 500: 마이그레이션 전.
-- 회원 액션 `received` → `{ ok: true, plans: ReceivedPlan[] }`(최근 순). `ReceivedPlan` = `{ course_id, token, share_url, title, date, status, created_at, place_name, stop_count, link: "open" | "undecided" | "closed", changed: boolean, replaceable: boolean }`. `changed`는 담은 뒤 링크의 날짜, 이동수단, 장소 순서·이름·주소·위치가 바뀌었다는 뜻이다. 담은 사람이 고친 날짜는 포함하지 않는다.
+- 회원 액션 `received` → `{ ok: true, plans: ReceivedPlan[] }`(최근 순). `ReceivedPlan` = `{ course_id, token, share_url, title, date, status, created_at, place_name, stop_count, link: "open" | "undecided" | "closed", changed: boolean, replaceable: boolean }`. 최상위 `saved_notice?: true`는 아래 "담았어요 표시". `changed`는 담은 뒤 링크의 날짜, 이동수단, 장소 순서·이름·주소·위치가 바뀌었다는 뜻이다. 담은 사람이 고친 날짜는 포함하지 않는다.
 - 담은 코스는 `courses.received_token`이 있는 본인 코스다. 제목은 "성수 약속", 인원은 null이다. 본인이 저장한 같은 가게가 한 곳만 있으면(`friend_same_place`) `place_id`를 잇고 `source`는 `saved`, 아니면 `suggested`다. 시들기 멈춤, 코스 시작, 후기는 다른 코스와 같다.
-- 만든 사람의 id·이름·`place_id`·인원·후기는 저장하지 않고 담은 사실을 알리지 않는다. 투표나 원래 코스를 지우거나 만든 사람이 탈퇴해도 담은 코스는 남는다. 담은 회원이 코스를 지우거나 탈퇴하면 지운다.
+- 만든 사람의 id·이름·`place_id`·인원·후기는 저장하지 않는다. 담은 사실은 아래 "담았어요 표시"에 동의했을 때만 보낸 친구에게 보인다. 투표나 원래 코스를 지우거나 만든 사람이 탈퇴해도 담은 코스는 남는다. 담은 회원이 코스를 지우거나 탈퇴하면 지운다.
 - 담은 코스는 다른 사람의 코스로 공개(`set_course_public`)하거나 다른 투표에 붙일 수 없다(22023 `BAD_REQUEST`). 만든 사람이 링크에만 공개한 장소일 수 있기 때문이다.
 
 ### 친구에게 약속 보내기 (2026-12-03 추가, 마이그레이션 `20261203160000_plan_shares.sql`)
@@ -435,7 +435,7 @@
 - 회원 액션 `send` `{ pollId, pairIds: uuid[] }`(1~10개) → `{ ok: true, sent: uuid[] }`. `pairIds`는 `friend_state().friends[].id`다. `sent`는 요청한 연결 중 지금 `friend_state`에 친구로 보이는 것이다. 이미 보낸 친구를 다시 넣어도 성공하고 아무것도 바뀌지 않는다. 친구가 닫았거나 담았거나 잠시 숨기는 중이거나 알림을 껐거나 앱을 열지 않아도 응답은 같다.
   - `NOT_FOUND` 404: 본인 투표가 아니거나 없거나 기간이 지남. `NOT_DECIDED` 409: 아직 정하지 않음. `BAD_REQUEST` 400: 신고로 숨긴 투표, 지난 날짜, 입력 형식. `LIMIT_EXCEEDED` 409: 한 투표에 10명, 회원마다 하루 30번, 같은 친구에게 하루 5번(취소하고 다시 보낸 것 포함)을 넘음. 상한을 넘으면 요청 전체를 보내지 않는다. `AUTH_REQUIRED` 401: 익명·정지·탈퇴 계정. `CONFIG_MISSING` 500: 마이그레이션 전.
 - 회원 액션 `unsend` `{ pollId, pairIds: uuid[] }` → `{ ok: true }`. 친구의 받은 목록에서 사라진다. 친구가 이미 담은 코스와 이미 열어 본 링크는 남는다. 오류는 `send`의 `NOT_FOUND`·`BAD_REQUEST`·`AUTH_REQUIRED`·`CONFIG_MISSING`과 같다.
-- `OwnerPoll.sent_pair_ids`: 지금 보낸 상태인 연결 id. 친구가 닫거나 담아도 그대로다. 앱은 값이 있을 때만 친구에게 보내기를 보여 준다(마이그레이션 전 서버는 값을 보내지 않는다).
+- `OwnerPoll.sent_pair_ids`: 지금 보낸 상태인 연결 id. 친구가 닫거나 담아도 그대로다(담은 표시는 `saved_pair_ids`). 앱은 값이 있을 때만 친구에게 보내기를 보여 준다(마이그레이션 전 서버는 값을 보내지 않는다).
 - 회원 액션 `received` `{ seen?: boolean }` → `{ ok: true, plans: ReceivedPlan[], shares?: SharedPlan[], summary?: { new_count: number, next: SharedPlan | null } }`. 마이그레이션 전 서버는 `shares`와 `summary`를 보내지 않는다. `seen: true`면 응답한 `shares`를 본 것으로 기록하며, 이 응답의 `is_new`와 `changed`는 기록하기 전 값이다. 받은 약속 화면에서만 `true`를 보내고 홈에서는 생략한다. 정지 계정은 `AUTH_REQUIRED`다.
 - `SharedPlan` = `{ share_id: uuid, pair_id: uuid, nickname, token, share_url, title, date: "YYYY-MM-DD" | null, place_name, stop_count, course_id: uuid | null, is_new: boolean, changed: boolean }`. `nickname`은 친구가 정한 이름이다. `course_id`는 이미 담은 코스이고, 담은 약속은 `plans`에도 있으므로 앱은 `course_id`가 null인 것만 새로 받은 약속으로 그린다. `changed`는 담은 뒤(담기 전이면 마지막으로 본 뒤) 내용이 바뀌었다는 뜻이다. 지금 보이는 약속 가운데 최근에 보낸 순서로 100개까지다.
 - `summary.new_count`는 아직 보지도 담지도 않았고 날짜가 지나지 않은 약속의 수다. `summary.next`는 그중 날짜가 가장 가까운 것이고 날짜가 없으면 뒤로 간다.
@@ -495,7 +495,7 @@
 - `ReceivedPlan.link`에 `"cancelled"`를 추가한다. `changed`와 `replaceable`은 false다. 앱은 `link === "cancelled"`인 코스와 `cancelled[].course_id`의 예약 알림을 지운다. `received`를 한 번 호출하면 담은 코스에 기록하므로(`courses.received_cancelled_at`, 본인 조회) 취소 표시가 사라진 뒤에도 `cancelled`다. 친구의 코스는 서버가 지우지 않는다.
 - `dismiss` `{ shareId: cancel_id }` → 목록에서 뺀다("목록에서 빼기"). 담은 코스의 `link`는 그대로 `cancelled`다.
 - 보존: 약속 날짜 3일 뒤가 끝날 때와 취소한 때 + 30일 중 이른 때까지(날짜가 없으면 30일). 연결을 끊거나 차단하거나 어느 쪽이 탈퇴하면 지운다. 그 뒤에도 투표가 남아 있으면 담은 코스의 `link`는 `cancelled`다.
-- 보낸 사람의 응답에는 친구가 취소 표시를 봤는지, 담았는지, 몇 명에게 남았는지가 없다.
+- 보낸 사람의 응답에는 친구가 취소 표시를 봤는지, 취소한 약속을 담았었는지, 몇 명에게 남았는지가 없다.
 
 **알림 문구** (조건, 시각은 위 "친구에게 약속 보내기"와 같다)
 - 약속: "친구가 약속을 보냈어요." 투표: "친구가 투표를 보냈어요." 취소: "친구가 약속을 취소했어요." 잠금 화면과 Expo, Apple에 친구 이름, 장소, 날짜와 시간을 보내지 않으며 `plan_push_claim`과 `plan_cancel_push_claim`도 돌려주지 않는다. 앱은 `received` 응답으로 이름과 날짜, 시간을 보여 준다. 변경된 약속만 따로 알리는 푸시는 없다.
@@ -504,6 +504,27 @@
 - 코스가 없는 약속의 정한 곳 칸(`poll_stop_slot`, 담은 코스의 `slot`): 종류가 카페, 볼거리, 술집이면 `cafe`, `sight`, `dinner`다. 그 밖에는 투표의 `kind`를 따르고 모르면 `lunch`다(2026-12-04 변경). 종류 판정은 코스 짜기와 같다. 이미 담은 코스의 칸은 바꾸지 않는다.
 
 DB: `rpc/cancel_plan(p_poll_id)`·`create_plan(p_request_id, p_place_id, p_course_id, p_date, p_time, p_confirmed)`·`set_poll_when(p_poll_id, p_date, p_time)`(`authenticated`만), `plan_cancel_push_claim`(`service_role`만). 테이블 `plan_cancels`는 어떤 API 역할도 직접 접근할 수 없다. `courses`에 `received_date`·`received_time`·`received_cancelled_at`을 추가한다.
+
+### 담았어요 표시 (2026-12-04 추가, 마이그레이션 `20261204040000_saved_mark_connect.sql`)
+연결된 친구가 앱으로 보낸 약속을 담으면 보낸 사람에게 담았다고 보여 준다. 담기 전에 안내를 본 사람만 대상이다.
+- `SharedPlan.saved_notice?: true`(`received`의 `shares`와 `summary.next`): 지금 담으면 보낸 사람의 `saved_pair_ids`에 나타나는 약속에만 있다. 앱은 이 값이 있는 약속에서만 안내를 보이고 `receive`에 `notify: true`를 보낸다. 정하기 전에 투표로만 받은 약속(`vote_pair_ids`)에는 없고, 담아도 기록하지 않는다. 보낸 사람이 정한 뒤 약속으로 다시 보내면 값이 생긴다.
+- `received` 응답의 최상위 `saved_notice?: true`: 서버가 담았어요 표시를 지원한다는 뜻이다. 안내는 위 항목의 값으로 정한다.
+- `receive`의 `notify`: `true`는 동의, `false`는 철회, 생략하면 이전 값을 유지한다. boolean이 아닌 값은 생략한 것으로 본다. 담을 때 나에게 보낸 상태인 약속에만 기록하므로 링크로만 담았거나 투표로만 받았거나 담은 뒤에 받은 약속은 보이지 않는다. 마이그레이션 전 DB에서는 `notify`를 무시하고 전과 같이 담는다.
+- `OwnerPoll.saved_pair_ids?: uuid[]`: `sent_pair_ids` 가운데 담은 연결이며 보낸 순서다. 값이 있을 때만 앱이 표시한다. 수, 시각, 이름은 없고 푸시도 보내지 않는다.
+- 담은 사람이 코스를 지우거나 동의를 철회하거나, 연결을 끊거나 차단하거나, 어느 쪽이 정지되거나 탈퇴하거나, 보내기나 약속을 취소하면 바로 빠진다. 정한 곳을 비운 동안에도 빠진다. 다시 담거나, 보내기를 취소했다가 보내거나, 다시 연결하거나, 투표를 다시 열고 보내면 새로 동의해야 한다.
+- 적용 전에 담은 약속은 보이지 않는다.
+
+### 담은 뒤 친구로 잇기 (2026-12-04 추가, 마이그레이션 `20261204040000_saved_mark_connect.sql`)
+링크로 약속을 담은 회원이 만든 사람에게 연결을 요청한다. 요청할 때까지 만든 사람은 누가 담았는지 알 수 없다.
+- 회원 액션 `connect_request` `{ token, nickname }` → `{ ok: true }`. 담은 사람만 요청할 수 있다. 이미 연결됨, 차단, 만든 사람의 정지, 거절됨, 연결했다가 끊음이 응답으로 구별되지 않는다. 약속과 회원마다 요청 하나만 남고 다시 보내도 답한 요청은 되살아나지 않는다. 수락한 뒤 끊고 같은 약속에서 다시 요청하면 조용히 무시한다. 요청한 뒤 초대로 연결됐다가 끊은 경우도 누가 끊었든 같다. 앞의 요청이 지워진 뒤(14일 지남, 차단)에 보낸 요청은 새 요청이다. `nickname`은 요청한 사람의 친구 이름이 된다.
+  - `NOT_FOUND` 404: 담지 않았거나 링크가 닫힘(없음, 본인 약속, 정하지 않음, 취소, 숨김, 만료를 구분하지 않음). 만든 사람이 탈퇴하면 투표가 지워지므로 닫힌 링크와 같다. `BAD_REQUEST` 400: 이름 형식. `LIMIT_EXCEEDED` 409: 하루 10번이나 오늘을 포함한 15일 20번을 넘음(한국 날짜). 상대에게 전하지 않은 요청과 다시 보낸 요청도 센다.
+- 회원 액션 `connect_requests` → `{ ok: true, requests: [{ request_id: uuid, poll_id: uuid, nickname, plan_title: string | null }] }`. 만든 사람에게만, 요청한 순서로 100건까지다. `plan_title`은 정한 장소의 이름이다. 요청한 사람의 회원 id와 시각은 없다.
+- 회원 액션 `connect_answer` `{ requestId: uuid, accept: boolean, nickname?: string }` → 수락 `{ ok: true, pair_id: uuid }`, 거절 `{ ok: true }`. 같은 답을 다시 보내도 같은 응답이다. 수락하면 초대의 바로 연결과 같은 규칙을 따르고 요청한 사람에게 새 친구로 보인다. 거절은 알리지 않는다. 요청한 사람이 담은 코스를 지우면 요청이 보이지 않고, 14일 안에 다시 담으면 다시 보인다.
+  - `NOT_FOUND` 404: 사라진 요청(14일 지남, 약속 삭제·취소·숨김, 요청한 사람이 담은 코스를 지움, 요청한 뒤 연결됐다가 끊음, 차단, 탈퇴, 요청한 사람의 친구가 이미 10명). `NICKNAME_REQUIRED` 400: 친구 이름이 없는데 `nickname`을 보내지 않음. `LIMIT_EXCEEDED` 409: 내 친구가 이미 10명.
+- 세 액션 모두 `AUTH_REQUIRED` 401(비로그인·익명·정지), `NOT_READY` 503(마이그레이션 전)이 있다. 다른 액션은 전과 같이 마이그레이션 전에 `CONFIG_MISSING` 500이다. 함수 로그에는 액션 이름만 남는다.
+- 보관: 요청과 수락은 14일이나 약속 삭제 중 이른 때까지, 거절한 기록은 이름 없이 약속을 지울 때까지다. 답하면 이름을 바로 지우고, 다른 방법으로 연결되면 순차적으로 지운다. 차단하면 대기 중이거나 수락한 요청만 지우고 거절한 기록은 남긴다. 어느 쪽이 탈퇴하면 모두 지운다. 날짜별 요청 수는 16일 보관한다.
+
+DB: `rpc/save_received_notified(p_token, p_replace, p_notify)`·`plan_connect_request(p_token, p_nickname)`·`plan_connect_list()`·`plan_connect_answer(p_request_id, p_accept, p_nickname)`(`authenticated`만). 테이블 `plan_connects`는 어떤 API 역할도 직접 접근할 수 없다.
 
 ## 서랍 (2026-12-02 추가, 마이그레이션 `20261202210000_bookmark_drawer.sql`, 설계 `docs/product/bookmark-drawer.md`)
 

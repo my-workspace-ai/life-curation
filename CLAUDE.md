@@ -45,9 +45,10 @@
   - **빌드 9 통합** (2026-12-03, 브랜치 `claude/build9`, 운영 미반영, 실기기 미검증): 연결에서 다녀옴까지 화면을 이어서 안내(`docs/product/connected-flow.md`, 여정 점검 `docs/product/journey.md`).
     - 약속: 투표에 코스 붙이기, 약속 날짜와 링크 기간, 담기, 친구에게 보내기(`docs/product/prompt-poll.md` 11~14절), 약속 장소 주변 코스(`docs/product/course-and-review.md` 4-4절).
     - 친구: 수락하면 바로 연결, 초대에 붙이는 장소, 초대 페이지 함수 `friend-invite`(`docs/product/friends-overlap.md` 2-1·2-2절). 최대 5곳, 자동 채우기, 로그인 없는 공개는 가안.
+    - 담았어요 표시와 담은 뒤의 연결 요청: `docs/product/connected-flow.md` 16절, 마이그레이션 `20261204040000`.
     - 의견 보내기: 앱 `/feedback`, 관리자 "의견" 탭(`docs/product/admin.md`).
     - 전문가 검토(2026-12-04): 친구 앱 투표, 다녀옴 한 번에 기록, 약속 다음 날 알림, 좌표와 종류 판정. 선정 이유는 `docs/product/expert-review.md`, 동작은 `docs/product/connected-flow.md` 11절.
-    - 적용 순서 `20261203010000` → `020000` → `030000` → `120000` → `140000` → `150000` → `160000` → `20261204010000` → `20261204020000` → `20261204030000`, 이어서 함수 → 앱 → 투표 웹. 절차와 되돌리기는 `docs/setup.md` 6-6.
+    - 적용 순서 `20261203010000` → `020000` → `030000` → `120000` → `140000` → `150000` → `160000` → `20261204010000` → `20261204020000` → `20261204030000` → `20261204040000`, 이어서 함수 → 앱 → 투표 웹. 절차와 되돌리기는 `docs/setup.md` 6-6.
   - **빌드 8 통합** (2026-12-03, 투표와 서랍, 친구 기능의 서버는 운영 반영, 앱은 실기기 미검증): 컨셉 "시들기 전에, 같이 가요."(`docs/product/direction.md` 0절).
     - 문장 추천과 투표: 앱 `/poll`, 함수 `polls`, 웹 `web/poll`(주소 `https://life-curation-poll.lifecuration.workers.dev`, secret `POLL_WEB_BASE_URL`). 설계·반영 순서 `docs/product/prompt-poll.md`, 사용자 절차 `docs/setup.md` 6-3.
     - 책갈피 서랍: 앱 `/drawer`, 저장하고 38일 동안 안 간 곳을 내 장소 기본 목록에서 빼고 주간 로컬 알림을 보낸다. 배포할 함수 없음. 설계 `docs/product/bookmark-drawer.md`.
@@ -159,7 +160,7 @@ places (
 │       └── theme/                ← tokens.ts (라이트·다크), useTheme.ts
 ├── supabase/
 │   ├── config.toml               ← [functions.analyze] verify_jwt = false
-│   ├── migrations/               ← 캐시·호출 제한(090000), posts·places·thumbnails(100000), posts·places 권한(110000), 관리자(20261202090000: user_profiles·analyze_events·admin_* RPC), VIP 역할(20261202100000), 관리자 고도화(20261202180000: app_settings·reminder_events·지표·실패 RPC), 투표(20261202200000), 서랍(20261202210000), 친구(20261202220000~20261203000000), 빌드 9(20261203010000~20261204030000). 새 테이블은 GRANT를 직접 적는다 (기본 권한 없음)
+│   ├── migrations/               ← 캐시·호출 제한(090000), posts·places·thumbnails(100000), posts·places 권한(110000), 관리자(20261202090000: user_profiles·analyze_events·admin_* RPC), VIP 역할(20261202100000), 관리자 고도화(20261202180000: app_settings·reminder_events·지표·실패 RPC), 투표(20261202200000), 서랍(20261202210000), 친구(20261202220000~20261203000000), 빌드 9(20261203010000~20261204040000). 새 테이블은 GRANT를 직접 적는다 (기본 권한 없음)
 │   └── functions/
 │       ├── analyze/              ← index.ts(진입점), handler.ts, README.md
 │       ├── polls/                ← 문장 추천·투표·약속 (회원 액션 + 웹 공개 액션)
