@@ -49,6 +49,60 @@ async function writeWatch(watch: CourseWatch | null): Promise<void> {
   }
 }
 
+/**
+ * "항상 허용"이 아니어서 시작하지 못한 감시. 설정에서 허용하고 돌아오면 다시 묻지 않고 시작한다.
+ * 감시와 같은 12시간 뒤, 코스를 끝내거나 로그아웃하면 지운다.
+ */
+const PENDING_KEY = 'course-visit-pending:v1';
+type Course = { id: string; title: string; stops: readonly WatchStop[] };
+type Pending = { course: Course; activatedAt: string };
+
+async function readPending(): Promise<Pending | null> {
+  try {
+    const raw = await AsyncStorage.getItem(PENDING_KEY);
+    const p = raw === null ? null : (JSON.parse(raw) as Partial<Pending> | null);
+    return p && typeof p.activatedAt === 'string' && typeof p.course?.id === 'string' && typeof p.course.title === 'string' && Array.isArray(p.course.stops)
+      ? (p as Pending)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+async function writePending(pending: Pending | null): Promise<void> {
+  try {
+    if (pending) await AsyncStorage.setItem(PENDING_KEY, JSON.stringify(pending));
+    else await AsyncStorage.removeItem(PENDING_KEY);
+  } catch (e) {
+    console.log(`[course-watch] storage error=${String(e)}`);
+  }
+}
+
+const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const RECHECKS = 6;
+const RECHECK_MS = 250;
+
+/**
+ * "항상 허용"을 물은 뒤 실제로 허용됐는지 다시 확인한다. iOS 에서는 확인 창이 닫히기 전에 expo-location 이 거부로 먼저 답하기도 해서,
+ * 앱이 앞으로 돌아온 뒤 실제 권한을 잠깐 다시 읽는다
+ */
+async function allowedSoon(): Promise<boolean> {
+  if (AppState.currentState !== 'active') {
+    await new Promise<void>((resolve) => {
+      const sub = AppState.addEventListener('change', (state) => {
+        if (state !== 'active') return;
+        sub.remove();
+        resolve();
+      });
+    });
+  }
+  for (let i = 0; i < RECHECKS; i += 1) {
+    if ((await Location.getBackgroundPermissionsAsync()).granted) return true;
+    await wait(RECHECK_MS);
+  }
+  return false;
+}
+
 async function cancelVisitNotifications(watch: CourseWatch | null): Promise<void> {
   if (!watch) return;
   await Promise.all(
@@ -100,12 +154,45 @@ if (Platform.OS !== 'web' && !TaskManager.isTaskDefined(GEOFENCE_TASK)) {
   });
 }
 
+async function begin(course: Course, activatedAt: string, regions: Location.LocationRegion[]): Promise<void> {
+  await cancelVisitNotifications(await readWatch());
+  await writePending(null);
+  await writeWatch(buildWatch(course, activatedAt));
+  await Location.startGeofencingAsync(GEOFENCE_TASK, regions);
+  console.log(`[course-watch] start regions=${regions.length}`);
+}
+
+/** 설정에서 "항상 허용"으로 바꾸고 돌아왔으면 미뤄 둔 감시를 시작한다 */
+async function startPending(now: Date): Promise<string | null> {
+  const pending = await readPending();
+  // 그사이 다른 호출이 시작했을 수 있다
+  if (!pending) return (await readWatch())?.courseId ?? null;
+  if (isWatchExpired(pending.activatedAt, now)) {
+    await writePending(null);
+    return null;
+  }
+  try {
+    if (!(await Location.getBackgroundPermissionsAsync()).granted) return null;
+    // 권한을 읽는 사이에 끝냈으면 시작하지 않고, 후기를 남긴 칸은 뺀다
+    const latest = await readPending();
+    if (latest?.course.id !== pending.course.id) return null;
+    const regions = buildRegions(latest.course.id, latest.course.stops);
+    if (regions.length === 0) return null;
+    await begin(latest.course, latest.activatedAt, regions);
+    return latest.course.id;
+  } catch (e) {
+    console.log(`[course-watch] pending start error=${String(e)}`);
+    await writeWatch(null);
+    return null;
+  }
+}
+
 /**
  * 감시 시작: 위치 "앱 사용 중" → "항상 허용" 순으로 묻고, 알림 권한을 묻고, 후기 없는 칸에 지오펜스를 건다.
  * 위치 권한을 거부하면 location_denied (사용자 결정 2: 알림 없이 수동 후기). 알림 권한은 거부해도 감시는 건다(알림만 안 뜬다).
  */
 export async function startCourseWatch(
-  course: { id: string; title: string; stops: readonly WatchStop[] },
+  course: Course,
   activatedAt: string,
 ): Promise<WatchStartResult> {
   // Android 는 백그라운드 위치 권한을 매니페스트에 넣지 않아 권한 요청이 예외를 던진다 → 묻지 않고 수동 후기
@@ -114,14 +201,17 @@ export async function startCourseWatch(
   if (regions.length === 0) return { ok: false, reason: 'no_regions' };
   try {
     const fg = await Location.requestForegroundPermissionsAsync();
-    if (!fg.granted) return { ok: false, reason: 'location_denied' };
+    if (!fg.granted) {
+      await writePending({ course, activatedAt });
+      return { ok: false, reason: 'location_denied' };
+    }
     const bg = await Location.requestBackgroundPermissionsAsync();
-    if (!bg.granted) return { ok: false, reason: 'location_denied' };
+    if (!bg.granted && !(await allowedSoon())) {
+      await writePending({ course, activatedAt });
+      return { ok: false, reason: 'location_denied' };
+    }
     await ensureNotificationPermission();
-    await cancelVisitNotifications(await readWatch());
-    await writeWatch(buildWatch(course, activatedAt));
-    await Location.startGeofencingAsync(GEOFENCE_TASK, regions);
-    console.log(`[course-watch] start regions=${regions.length}`);
+    await begin(course, activatedAt, regions);
     return { ok: true, regions: regions.length };
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
@@ -134,14 +224,27 @@ export async function startCourseWatch(
 /** 감시 끝 (코스 끝내기·다녀왔어요·삭제) */
 export async function stopCourseWatch(): Promise<void> {
   if (Platform.OS === 'web') return;
+  await writePending(null);
   await cancelVisitNotifications(await readWatch());
   await writeWatch(null);
   await stopGeofencing();
 }
 
-/** 후기를 쓴 칸은 감시에서 빼고 예약된 알림을 취소한다. 남은 칸이 없으면 감시를 끝낸다 */
+/** 이 코스의 감시와 미뤄 둔 감시만 끝낸다. 다른 코스의 감시는 그대로 둔다 */
+export async function stopCourseWatchOf(courseId: string): Promise<void> {
+  if (Platform.OS === 'web') return;
+  if ((await readPending())?.course.id === courseId) await writePending(null);
+  if ((await readWatch())?.courseId === courseId) await stopCourseWatch();
+}
+
+/** 후기를 쓴 칸은 감시와 미뤄 둔 감시에서 빼고 예약된 알림을 취소한다. 남은 칸이 없으면 감시를 끝낸다 */
 export async function markStopReviewed(courseId: string, stopId: string, remaining: readonly WatchStop[]): Promise<void> {
   if (Platform.OS === 'web') return;
+  const pending = await readPending();
+  if (pending?.course.id === courseId) {
+    const stops = pending.course.stops.filter((s) => s.id !== stopId);
+    await writePending(buildRegions(courseId, stops).length > 0 ? { ...pending, course: { ...pending.course, stops } } : null);
+  }
   const watch = await readWatch();
   if (!watch || watch.courseId !== courseId) return;
   await Notifications.cancelScheduledNotificationAsync(visitNotificationId(stopId)).catch(() => {});
@@ -158,11 +261,16 @@ export async function markStopReviewed(courseId: string, stopId: string, remaini
   }
 }
 
+let starting: Promise<string | null> | null = null;
 /** 지금 감시 중인 코스 id (12시간이 지났으면 정리하고 null). 앱이 앞으로 올 때 부른다 */
 export async function currentWatchCourseId(now: Date = new Date()): Promise<string | null> {
   if (Platform.OS === 'web') return null;
   const watch = await readWatch();
-  if (!watch) return null;
+  if (!watch) {
+    // 앱이 돌아오면 화면과 정리 훅이 함께 부른다. 한 번만 시작하고 결과를 나눈다
+    starting ??= startPending(now).finally(() => { starting = null; });
+    return starting;
+  }
   if (isWatchExpired(watch.activatedAt, now)) {
     await stopCourseWatch();
     return null;

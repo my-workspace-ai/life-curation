@@ -6,12 +6,13 @@ import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
 import { PromptInput } from '@/components/PromptInput';
 import { PressableScale } from '@/components/PressableScale';
+import { extractFirstUrl } from '@/lib/extractUrl';
 import { pollsReady, putHandoffPrompt, readPollDraft } from '@/lib/polls';
 import { fontSize, fontWeight, lineHeight, size, spacing, type Colors } from '@/theme/tokens';
 import { useThemedStyles } from '@/theme/useTheme';
 
 /** 홈에서 문장을 쓰거나(키보드 받아쓰기) 눌러 후보를 추천받고 투표로 보내는 카드. 설계 docs/product/prompt-poll.md */
-export function PromptCard({ userId }: { userId: string | null }) {
+export function PromptCard({ userId, compact = false }: { userId: string | null; compact?: boolean }) {
   const styles = useThemedStyles(makeStyles);
   const [text, setText] = useState('');
   /** 서버가 투표까지 보낼 준비가 됐는지. 준비됐을 때만 카드를 보여 준다 */
@@ -31,9 +32,16 @@ export function PromptCard({ userId }: { userId: string | null }) {
       };
     }, [userId]),
   );
+  const url = extractFirstUrl(text);
   const go = () => {
     if (text.trim() === '') return;
     Keyboard.dismiss();
+    // 영상 링크를 여기에 붙여 넣었으면 장소를 찾는다
+    if (url) {
+      setText('');
+      router.push({ pathname: '/handle-share', params: { url } });
+      return;
+    }
     putHandoffPrompt(text);
     router.push('/poll/new');
   };
@@ -43,9 +51,9 @@ export function PromptCard({ userId }: { userId: string | null }) {
       <Text style={styles.title} accessibilityRole="header">
         어디로 갈지 같이 정하기
       </Text>
-      <Text style={styles.body}>가고 싶은 곳을 말하듯 적으면 저장한 곳부터 골라 드려요. 친구에게 투표로 보낼 수도 있어요.</Text>
+      {compact ? null : <Text style={styles.body}>가고 싶은 곳을 말하듯 적으면 저장한 곳부터 골라 드려요. 친구에게 투표로 보낼 수도 있어요.</Text>}
       <PromptInput value={text} onChange={setText} onSubmit={go} />
-      <Button label="추천 받기" onPress={go} disabled={text.trim() === ''} />
+      <Button label={url ? '장소 찾기' : '추천 받기'} onPress={go} disabled={text.trim() === ''} />
       {userId !== null ? (
         <View style={styles.row}>
           {draftLabel ? (

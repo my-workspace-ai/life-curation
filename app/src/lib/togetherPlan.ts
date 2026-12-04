@@ -5,6 +5,7 @@ import { createMemoryDraft } from './memoryDraft';
 import type { OverlapNotice } from './friendAlerts';
 import { friendsWithOverlap, planMessage } from './friends';
 import { friendsApi } from './friendsApi';
+import { planRoute } from './directPlan';
 import { pollsReady, putHandoffPlaces } from './polls';
 
 /** 겹친 곳을 확인해 볼 친구 수 */
@@ -20,7 +21,7 @@ export async function nextTogetherRoute(): Promise<string | null> {
   return (await pollsReady.soon()) ? '/poll/new' : null;
 }
 
-/** 내 장소에서 고른 곳으로 투표 초안을 연다. 투표를 쓸 수 없으면 첫 장소를 글로 보낸다 */
+/** 내 장소에서 고른 곳으로 같이 가자고 한다. 한 곳이면 바로 약속, 여러 곳이면 투표 초안을 연다. 쓸 수 없으면 첫 장소를 글로 보낸다 */
 export async function askTogether(places: ReadonlyArray<{ id: string; name: string; kakaoMapUrl: string | null; naverMapUrl: string | null }>, here: () => boolean): Promise<void> {
   if (places.length === 0) return;
   const ready = await pollsReady.soon();
@@ -30,6 +31,7 @@ export async function askTogether(places: ReadonlyArray<{ id: string; name: stri
     await Share.share({ message: planMessage({ placeName: p.name, kakaoMapUrl: p.kakaoMapUrl, naverMapUrl: p.naverMapUrl }) }).catch(() => undefined);
     return;
   }
+  if (places.length === 1) return router.push(planRoute({ placeId: places[0].id }) as never);
   putHandoffPlaces(places.map((p) => p.id), Date.now(), 'picked');
   router.push('/poll/new');
 }

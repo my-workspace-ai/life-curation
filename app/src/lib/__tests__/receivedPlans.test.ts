@@ -54,12 +54,12 @@ const share = (over: object = {}) => ({ share_id: 's1', token: T, title: '성수
 const box = (over: object = {}) => parseInbox({ plans: [], shares: [share()], summary: { new_count: 1, next: share() }, ...over })!;
 
 test('받은 약속: 홈 줄에 친구와 장소 이름이 없다', () => {
-  const one = homeReceived(box());
-  assert.deepEqual(one, { value: '친구가 약속을 보냈어요.', route: `/poll/received?token=${T}` });
+  const one = homeReceived(box())[0];
+  assert.deepEqual(one, { label: '받은 약속', hint: '받은 약속을 열어요', value: '친구가 약속을 보냈어요.', route: `/poll/received?token=${T}` });
   assert.ok(!/민지|연무장/.test(one!.value));
-  assert.equal(homeReceived(box({ summary: { new_count: 2, next: share() } }))?.route, '/poll/received');
-  assert.equal(homeReceived(box({ shares: [], summary: { new_count: 0, next: null } })), null);
-  assert.equal(homeReceived(null), null);
+  assert.equal(homeReceived(box({ summary: { new_count: 2, next: share() } }))[0]?.route, '/poll/received');
+  assert.equal(homeReceived(box({ shares: [], summary: { new_count: 0, next: null } }))[0], undefined);
+  assert.equal(homeReceived(null)[0], undefined);
 });
 
 test('받은 약속: 구버전 서버와 이상한 값', () => {
@@ -109,7 +109,8 @@ test('보낼 친구: 새 친구, 겹친 친구, 최근 연결 순서. 한 명이
   assert.deepEqual(preselected([friends[0]], []), ['1']);
   assert.deepEqual(preselected([friends[0]], ['1']), []);
   assert.deepEqual(preselected(friends, []), []);
-  assert.equal(sentLine(friends, ['2', '3']), '나님 외 1명에게 보냈어요');
+  assert.equal(sentLine(friends, ['2', '3']), '나 님, 다 님에게 보냈어요');
+  assert.equal(sentLine(friends, ['1', '2', '3', '4']), '가 님 외 3명에게 보냈어요');
   assert.equal(sentLine([], ['2']), '친구에게 보냈어요');
   assert.equal(sentLine(friends, []), null);
 });
@@ -188,11 +189,11 @@ test('클라이언트: 본문과 응답, view 는 토큰을 보내지 않는다'
 test('홈: 새 약속이 없어도 담지 않은 약속이 남아 있으면 알린다', () => {
   const raw = (token: string, over: object = {}) => ({ token, share_id: token, pair_id: '1', nickname: '민지', title: '성수 약속', date: '2026-12-03', place_name: '연무장', stop_count: 1, course_id: null, is_new: false, changed: false, ...over });
   const inbox = (shares: object[], plans: object[] = []) => parseInbox({ plans, shares, summary: { new_count: 0, next: null } })!;
-  assert.deepEqual(homeReceived(inbox([raw(T)]), NOW), { value: '아직 담지 않은 약속이 1개 있어요.', route: `/poll/received?token=${T}` });
-  assert.deepEqual(homeReceived(inbox([raw(T), raw(U, { date: null })]), NOW), { value: '아직 담지 않은 약속이 2개 있어요.', route: '/poll/received' });
+  assert.deepEqual(homeReceived(inbox([raw(T)]), NOW)[0], { label: '받은 약속', hint: '받은 약속을 열어요', value: '아직 담지 않은 약속이 1개 있어요.', route: `/poll/received?token=${T}` });
+  assert.deepEqual(homeReceived(inbox([raw(T), raw(U, { date: null })]), NOW)[0], { label: '받은 약속', hint: '받은 약속을 열어요', value: '아직 담지 않은 약속이 2개 있어요.', route: '/poll/received' });
   // 지났거나 담은 약속은 빼고, 한국 날짜로 판단한다
-  assert.equal(homeReceived(inbox([raw(T, { date: '2026-12-02' }), raw(U, { course_id: 'c' })]), NOW), null);
-  assert.equal(homeReceived(inbox([raw(T)]), new Date('2026-12-03T15:30:00Z')), null);
+  assert.equal(homeReceived(inbox([raw(T, { date: '2026-12-02' }), raw(U, { course_id: 'c' })]), NOW)[0], undefined);
+  assert.equal(homeReceived(inbox([raw(T)]), new Date('2026-12-03T15:30:00Z'))[0], undefined);
 
   const plan = (token: string, over: object = {}) => ({ token, course_id: `c-${token[0]}`, title: '성수 약속', date: '2026-12-05', place_name: '연무장', stop_count: 1, changed: true, replaceable: true, ...over });
   assert.deepEqual(changedPlans(inbox([], [plan(T), plan(U, { replaceable: false })])).map((p) => p.courseId), ['c-a']);

@@ -1,7 +1,7 @@
 import { StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 
 import { LinkRow, TextLink } from '@/components/friends/FriendUi';
-import { SLOT_LABEL } from '@/lib/course';
+import { SLOT_LABEL, type CourseSlot } from '@/lib/course';
 import { legLabel } from '@/lib/courseMap';
 import { addStop, canSwap, DRAFT_TRANSPORT, dropStop, openSlots, swapStop, type CourseDraft } from '@/lib/pollCourse';
 import { fontSize, fontWeight, lineHeight, spacing, type Colors } from '@/theme/tokens';
@@ -25,23 +25,45 @@ export function CourseDraftList({ draft, disabled, onChange }: { draft: CourseDr
               <Text style={styles.meta}>{meta}</Text>
               <Text style={styles.name} lineBreakStrategyIOS="hangul-word">{`${i + 1}. ${s.place_name}`}</Text>
             </View>
-            {pinned ? null : (
-              <LinkRow>
-                {canSwap(draft, s.slot) ? <TextLink label="바꾸기" accessibilityLabel={`${s.place_name}, 다른 곳으로 바꾸기`} disabled={disabled} onPress={() => onChange(swapStop(draft, s.slot))} /> : null}
-                <TextLink label="빼기" accessibilityLabel={`${s.place_name} 빼기`} disabled={disabled} onPress={() => onChange(dropStop(draft, s.slot))} />
-              </LinkRow>
-            )}
+            <DraftStopLinks draft={draft} slot={s.slot} disabled={disabled} onChange={onChange} />
           </View>
         );
       })}
-      {openSlots(draft).length > 0 ? (
-        <LinkRow>
-          {openSlots(draft).map((slot) => (
-            <TextLink key={slot} label={`${SLOT_LABEL[slot]} 추가`} accessibilityLabel={`${SLOT_LABEL[slot]} 칸 추가하기`} disabled={disabled} onPress={() => onChange(addStop(draft, slot))} />
-          ))}
-        </LinkRow>
-      ) : null}
+      <DraftAddLinks draft={draft} disabled={disabled} onChange={onChange} />
     </View>
+  );
+}
+
+interface EditProps {
+  draft: CourseDraft;
+  disabled: boolean;
+  onChange: (next: CourseDraft) => void;
+}
+
+/** 한 칸의 바꾸기와 빼기. 정한 곳과 하나 남은 칸은 뺄 수 없다 */
+export function DraftStopLinks({ draft, slot, disabled, onChange }: EditProps & { slot: CourseSlot }) {
+  const name = draft.stops.find((s) => s.slot === slot)?.place_name;
+  const swap = canSwap(draft, slot);
+  const drop = slot !== draft.pinned && draft.stops.length > 1;
+  if (name === undefined || (!swap && !drop)) return null;
+  return (
+    <LinkRow>
+      {swap ? <TextLink label="바꾸기" accessibilityLabel={`${name}, 다른 곳으로 바꾸기`} disabled={disabled} onPress={() => onChange(swapStop(draft, slot))} /> : null}
+      {drop ? <TextLink label="빼기" accessibilityLabel={`${name} 빼기`} disabled={disabled} onPress={() => onChange(dropStop(draft, slot))} /> : null}
+    </LinkRow>
+  );
+}
+
+/** 빈 칸 추가 */
+export function DraftAddLinks({ draft, disabled, onChange }: EditProps) {
+  const open = openSlots(draft);
+  if (open.length === 0) return null;
+  return (
+    <LinkRow>
+      {open.map((slot) => (
+        <TextLink key={slot} label={`${SLOT_LABEL[slot]} 추가`} accessibilityLabel={`${SLOT_LABEL[slot]} 칸 추가하기`} disabled={disabled} onPress={() => onChange(addStop(draft, slot))} />
+      ))}
+    </LinkRow>
   );
 }
 

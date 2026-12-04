@@ -77,13 +77,12 @@ export function visitOf(place: Pick<SavedPlace, 'visitedAt' | 'visitNote' | 'dra
 
 const textOrNull = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
 
-/** 서버 응답 전에 보여 줄 상태. 예정일은 비우고, 기록을 지우면 시듦을 지금부터 다시 센다. 정확한 값은 응답으로 채운다 */
+/** 서버 응답 전에 보여 줄 상태. 예정일은 비우고 시듦의 기준은 그대로 둔다. 정확한 값은 응답으로 채운다 */
 export function optimisticVisit(before: VisitState, visited: boolean, note: string | null, now: Date = new Date()): VisitState {
   return {
     visitedAt: visited ? (before.visitedAt ?? now.toISOString()) : null,
     visitNote: visited ? note : null,
     drawerOn: null,
-    ...(visited ? {} : { fadeFrom: now.toISOString() }),
   };
 }
 

@@ -1,5 +1,48 @@
-import type { CoursePlan, CourseSlot, Transport } from './course.ts';
+import type { CoursePlan, CourseSlot, CourseStop, Transport } from './course.ts';
+import { haversineMeters } from './courseMap.ts';
 import { createMemoryDraft } from './memoryDraft.ts';
+import type { SavedPost } from './myPosts.ts';
+import { kindOfCategory, type CourseDraft, type DraftPlace } from './pollCourse.ts';
+
+/** 짠 코스와 바꿔 넣을 수 있는 내 장소 */
+export type EditablePlan = CoursePlan & { pool?: DraftPlace[] };
+
+/** 한 구간의 최대 직선 거리. 서버(_shared/course.ts TRANSPORT_RULES)와 같다 */
+const LEG_MAX_M: Record<Transport, number> = { walk: 1_500, transit: 5_000, car: 15_000 };
+
+const metersBetween = (a: { lat: number; lng: number }, b: { lat: number; lng: number }): number =>
+  haversineMeters({ latitude: a.lat, longitude: a.lng }, { latitude: b.lat, longitude: b.lng });
+
+/** 짠 코스의 어느 칸에서든 한 구간 안에 있는 후보 장소 (가까운 순) */
+export function swapPool(posts: readonly SavedPost[], ids: ReadonlySet<string>, stops: readonly CourseStop[], transport: Transport): DraftPlace[] {
+  const out: Array<DraftPlace & { far: number }> = [];
+  for (const p of posts.flatMap((post) => post.places)) {
+    const kind = kindOfCategory(p.category);
+    if (!p.id || !ids.has(p.id) || !p.place_name || typeof p.lat !== 'number' || typeof p.lng !== 'number' || kind === null) continue;
+    const at = { lat: p.lat, lng: p.lng };
+    const far = Math.min(...stops.map((s) => metersBetween(s, at)));
+    if (!(far <= LEG_MAX_M[transport])) continue;
+    const q = encodeURIComponent(p.place_name);
+    out.push({
+      far, kind, manual: false,
+      stop: {
+        source: 'saved', place_id: p.id, place_name: p.place_name, address: p.address, category: p.category, ...at, leg_distance_m: null,
+        naver_map_url: p.naver_map_url ?? `https://map.naver.com/p/search/${q}`, kakao_map_url: p.kakao_map_url ?? `https://map.kakao.com/link/search/${q}`,
+      },
+    });
+  }
+  return out.sort((a, b) => a.far - b.far).map(({ far: _far, ...c }) => c);
+}
+
+/** 짠 코스 → 바꾸고 빼는 초안. 지금 후보가 아닌 저장 장소는 넣지 않는다 */
+export function draftOfPlan(plan: EditablePlan, ids: ReadonlySet<string>): CourseDraft {
+  return { stops: plan.stops, pinned: null, pool: (plan.pool ?? []).filter((c) => c.stop.place_id === null || ids.has(c.stop.place_id)), missing: plan.missing, notice: null, retry: false };
+}
+
+/** 바꾼 초안을 짠 코스에 담는다 */
+export function planWithDraft(plan: EditablePlan, d: CourseDraft): EditablePlan {
+  return { ...plan, stops: d.stops, missing: d.missing, pool: d.pool, totalDistanceM: d.stops.reduce((n, s) => n + (s.leg_distance_m ?? 0), 0) };
+}
 
 /** 코스 만들기에서 고르던 값과 짠 코스. 뒤로 밀어 화면을 떠나도 잃지 않게 앱이 켜져 있는 동안만 기억한다 */
 export interface NewCourseDraft {
@@ -10,7 +53,7 @@ export interface NewCourseDraft {
   date: string | null;
   party: string;
   taste: string;
-  plan: CoursePlan | null;
+  plan: EditablePlan | null;
   title: string;
 }
 

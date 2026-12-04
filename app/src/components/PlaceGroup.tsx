@@ -1,4 +1,4 @@
-import { Fragment, useState } from 'react';
+import { Fragment, useState, type ReactNode } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import Animated, { LayoutAnimationConfig, type EntryExitAnimationFunction } from 'react-native-reanimated';
 
@@ -32,6 +32,7 @@ export function PlaceGroup<P extends Place>({
   badgesFor,
   deadlineFor,
   fadeFor,
+  renderExtra,
   collapse = null,
   initiallyOpen = false,
   itemEntering,
@@ -42,6 +43,8 @@ export function PlaceGroup<P extends Place>({
   deadlineFor?: (place: P, index: number) => PlaceDeadline | null;
   /** 장소 행 시들어가는 책갈피 단계 (내 장소) */
   fadeFor?: (place: P, index: number) => FadeStage | null;
+  /** 펼친 장소 행의 상세 아래에 붙는 내용 (내 장소의 "가 봤어요") */
+  renderExtra?: (place: P, index: number) => ReactNode;
   collapse?: PlaceGroupCollapse | null;
   /** 장소 행 상세를 처음부터 펼쳐 둘지 (결과 화면에서 장소가 한 곳일 때) */
   initiallyOpen?: boolean;
@@ -84,7 +87,9 @@ export function PlaceGroup<P extends Place>({
             badge={badgesFor ? badgesFor(place, i) : null}
             deadline={deadlineFor ? deadlineFor(place, i) : null}
             fade={fadeFor ? fadeFor(place, i) : null}
-          />
+          >
+            {renderExtra ? renderExtra(place, i) : null}
+          </PlaceRow>
         </Animated.View>
       </Fragment>
     );

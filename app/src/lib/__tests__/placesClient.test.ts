@@ -459,3 +459,12 @@ test('checkSearchQuery: 코드 포인트 100자까지', () => {
   assert.equal(checkSearchQuery('🍝'.repeat(100)).ok, true);
   assert.equal(checkSearchQuery('🍝'.repeat(101)).ok, false);
 });
+
+test('이름, 주소, 위치가 바뀔 때만 약속이 끝나는 수정이다', async () => {
+  const { changesPlace } = await import('../placesClient.ts');
+  const place = { place_name: '로우키', address: null, lat: 37.5, lng: 127 };
+  assert.equal(changesPlace(place, { place_name: '로우키', category: '카페', mood: '조용', lat: 37.5, lng: 127 }), false);
+  assert.equal(changesPlace(place, { place_name: '로우키 성수', lat: 37.5, lng: 127 }), true);
+  assert.equal(changesPlace(place, { place_name: '로우키', address: '서울', lat: 37.5, lng: 127 }), true);
+  assert.equal(changesPlace(place, { place_name: '로우키' }), true);
+});

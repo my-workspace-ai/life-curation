@@ -48,7 +48,7 @@ const makeStyles = (c: Colors) =>
   StyleSheet.create({
     row: { minHeight: size.minTouch, flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingVertical: spacing.xs },
     grow: { flex: 1 },
-    box: { width: size.indexBadge, height: size.indexBadge, borderRadius: radius.sm, borderWidth: StyleSheet.hairlineWidth, borderColor: c.border, backgroundColor: c.surfaceMuted, alignItems: 'center', justifyContent: 'center' },
+    box: { width: size.indexBadge, height: size.indexBadge, borderRadius: radius.sm, borderWidth: 1.5, borderColor: c.textTertiary, backgroundColor: c.surface, alignItems: 'center', justifyContent: 'center' },
     boxOn: { backgroundColor: c.accent, borderColor: c.accent },
     mark: { fontSize: fontSize.caption, fontWeight: fontWeight.bold, color: c.textOnAccent },
     name: { fontSize: fontSize.body, lineHeight: lineHeight.body, fontWeight: fontWeight.medium, color: c.textPrimary },

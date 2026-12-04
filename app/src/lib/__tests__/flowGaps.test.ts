@@ -25,7 +25,7 @@ test('알림: 장소 하나면 그 장소까지, 여러 곳이면 시기 필터�
 
 test('넘겨받은 장소의 출처를 한 번만 읽는다', () => {
   putHandoffPlaces(['a'], 0, 'picked');
-  assert.deepEqual(takeHandoff(1), { ids: ['a'], kind: 'picked' });
+  assert.deepEqual(takeHandoff(1), { ids: ['a'], kind: 'picked', friend: null });
   assert.deepEqual(takeHandoff(1).ids, []);
   putHandoffPlaces(['b'], 0);
   assert.equal(takeHandoff(1).kind, 'overlap');

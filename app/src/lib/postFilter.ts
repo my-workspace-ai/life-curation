@@ -1,11 +1,13 @@
 /**
  * My Page 목록 검색·필터 — 순수 함수 (Node 테스트용)
+ * 목록·칩·묶음은 모두 서로 다른 장소(SavedSpot) 단위로 집계해 어디서나 같은 수를 표시한다.
  * 검색어: 장소 이름·주소·캡션 / 카테고리 칩 / 지역 칩(주소의 시·도 + 시·군·구, 예: "서울 송파구")
  * 시기 칩: 곧 끝나요(마감 7일 이내, 안 간 곳) / 곧 잊힐 곳(저장 후 31일 이상, 안 간 곳. fading.ts)
  */
 import { placeFadeStage, SOON_FORGOTTEN_LABEL } from './fading.ts';
 import type { SavedPost } from './myPosts.ts';
 import { isDeadlinePassed, isDeadlineUrgent } from './placeDeadline.ts';
+import { metersBetween, normalizePlaceName, SAME_PLACE_M } from './samePlace.ts';
 
 /** 시·도 정식 이름·약칭 → 짧은 이름 */
 const SIDO_SHORT: Record<string, string> = {
@@ -76,21 +78,51 @@ export function categoryOf(category: string | null | undefined): string | null {
   return c ? c : null;
 }
 
+/** 서로 다른 장소 하나. 여러 게시물에 저장한 같은 장소를 한 곳으로 본다 */
+export interface SavedSpot {
+  key: string;
+  refs: Array<{ post: SavedPost; place: Place; index: number }>;
+  /** 한 번이라도 다녀왔으면 가 본 곳 */
+  visited: boolean;
+}
+
+/**
+ * 게시물 목록 → 서로 다른 장소 (목록 순서). 이름과 지역이 같으면 같은 장소로 보되, 좌표가 둘 다 있고 멀면 다른 지점으로 본다.
+ * 이름이 없는 장소는 저마다 한 곳이다.
+ */
+export function savedSpots(posts: readonly SavedPost[]): SavedSpot[] {
+  const out: SavedSpot[] = [];
+  const byName = new Map<string, SavedSpot[]>();
+  for (const post of posts) {
+    post.places.forEach((place, index) => {
+      const norm = normalizePlaceName(place.place_name);
+      const base = norm === '' ? `#${post.id}:${index}` : `${norm}|${regionOf(place.address) ?? ''}`;
+      const same = byName.get(base) ?? [];
+      const spot = same.find((s) => s.refs.every((r) => (metersBetween(r.place, place) ?? 0) <= SAME_PLACE_M));
+      if (spot) {
+        spot.refs.push({ post, place, index });
+        spot.visited = spot.visited || isVisited(place);
+        return;
+      }
+      const made: SavedSpot = { key: `${base}${same.length > 0 ? `#${same.length}` : ''}`, refs: [{ post, place, index }], visited: isVisited(place) };
+      byName.set(base, [...same, made]);
+      out.push(made);
+    });
+  }
+  return out;
+}
+
 export interface FilterOption {
   label: string;
-  /** 이 값을 가진 장소가 하나라도 있는 게시물 수 */
+  /** 이 값을 가진 서로 다른 장소 수 */
   count: number;
 }
 
-/** 게시물 수 많은 순, 같으면 가나다순 */
-function optionsFrom(posts: readonly SavedPost[], pick: (p: SavedPost['places'][number]) => string | null): FilterOption[] {
+/** 장소 많은 순, 같으면 가나다순 */
+function optionsFrom(posts: readonly SavedPost[], pick: (p: Place) => string | null): FilterOption[] {
   const counts = new Map<string, number>();
-  for (const post of posts) {
-    const seen = new Set<string>();
-    for (const place of post.places) {
-      const v = pick(place);
-      if (v !== null) seen.add(v);
-    }
+  for (const spot of savedSpots(posts)) {
+    const seen = new Set(spot.refs.map((r) => pick(r.place)).filter((v): v is string => v !== null));
     for (const v of seen) counts.set(v, (counts.get(v) ?? 0) + 1);
   }
   return [...counts]
@@ -119,17 +151,12 @@ export const VISIT_STATUS_LABEL: Record<VisitStatus, string> = {
   visited: '가 본 곳',
 };
 
-function matchesVisit(place: Place, visit: VisitStatus | null): boolean {
-  if (visit === null) return true;
-  return visit === 'visited' ? isVisited(place) : !isVisited(place);
-}
-
 export interface VisitOption extends FilterOption {
   value: VisitStatus;
 }
 
 /**
- * 상태 칩 (아직 안 간 곳 → 가 본 곳 순 고정). count = 그 상태의 장소가 하나라도 있는 게시물 수.
+ * 상태 칩 (아직 안 간 곳 → 가 본 곳 순 고정).
  * 장소가 하나도 없으면 빈 배열 (칩 줄을 숨긴다).
  */
 export function visitOptions(posts: readonly SavedPost[]): VisitOption[] {
@@ -137,7 +164,7 @@ export function visitOptions(posts: readonly SavedPost[]): VisitOption[] {
   return (['unvisited', 'visited'] as const).map((value) => ({
     value,
     label: VISIT_STATUS_LABEL[value],
-    count: posts.filter((p) => p.places.some((pl) => matchesVisit(pl, value))).length,
+    count: filterPlaces(posts, { visit: value }).length,
   }));
 }
 
@@ -166,13 +193,13 @@ export interface TimingOption extends FilterOption {
   value: TimingStatus;
 }
 
-/** 시기 칩 (곧 끝나요 → 곧 잊힐 곳 순). 해당 장소가 있는 것만, count = 해당 장소가 있는 게시물 수 */
+/** 시기 칩 (곧 끝나요 → 곧 잊힐 곳 순). 해당 장소가 있는 것만 */
 export function timingOptions(posts: readonly SavedPost[], now: Date, offsetMinutes?: number): TimingOption[] {
   return (['endingSoon', 'soonForgotten'] as const)
     .map((value) => ({
       value,
       label: TIMING_STATUS_LABEL[value],
-      count: posts.filter((post) => post.places.some((pl) => matchesTiming(post, pl, value, now, offsetMinutes))).length,
+      count: filterPlaces(posts, { timing: value, now, offsetMinutes }).length,
     }))
     .filter((o) => o.count > 0);
 }
@@ -189,6 +216,7 @@ export interface PostFilter {
   timing?: TimingStatus | null;
   /** 시기 판정 기준 시각 (기본: 지금) */
   now?: Date;
+  offsetMinutes?: number;
 }
 
 /** 대소문자·공백 차이를 무시한 비교용 */
@@ -196,34 +224,56 @@ function normalize(s: string): string {
   return s.toLowerCase().replace(/\s+/g, '');
 }
 
+/** 조건에 맞는 장소 한 줄 */
+export interface PlaceHit {
+  /** 장소 식별자 (SavedSpot.key) */
+  key: string;
+  post: SavedPost;
+  place: Place;
+  /** post.places 안의 순서 */
+  index: number;
+  /** 이 장소를 저장한 서로 다른 게시물 수 */
+  postCount: number;
+}
+
 /**
- * 조건에 맞는 게시물만 (순서 유지).
- * - 카테고리·지역·상태·시기: 조건을 **한 장소가 함께** 만족해야 한다 (예: "서울 송파구"의 아직 안 간 "카페"). 장소 0곳 게시물은 빠진다.
- * - 검색어: 캡션이나 아무 장소의 이름·주소에 들어 있으면 된다 (공백·대소문자 무시).
+ * 조건에 맞는 장소 (목록 순서, 같은 장소는 한 줄).
+ * - 카테고리·지역·시기는 저장한 한 줄이 함께 만족해야 한다 (예: "서울 송파구"의 "카페")
+ * - 방문은 장소 단위로 판정한다. 다녀온 장소는 시기 조건에서 제외한다
+ * - 검색어: 장소 이름·주소나 게시물 캡션 (공백·대소문자 무시)
+ * keep 에 포함된 장소 id 에는 방문과 시기 조건을 적용하지 않는다 (방금 "가 봤어요"를 누른 줄을 되돌릴 수 있게).
  */
-export function filterPosts(posts: readonly SavedPost[], filter: PostFilter): SavedPost[] {
+export function filterPlaces(posts: readonly SavedPost[], filter: PostFilter, keep: ReadonlySet<string> = NONE): PlaceHit[] {
   const q = normalize(filter.query ?? '');
   const category = filter.category ?? null;
   const region = filter.region ?? null;
   const visit = filter.visit ?? null;
   const timing = filter.timing ?? null;
   const now = filter.now ?? new Date();
+  const captions = new Map(q === '' ? [] : posts.map((p) => [p.id, normalize(p.caption).includes(q)]));
 
-  return posts.filter((post) => {
-    if (category !== null || region !== null || visit !== null || timing !== null) {
-      const hit = post.places.some(
-        (p) =>
-          (category === null || categoryOf(p.category) === category) &&
-          (region === null || regionOf(p.address) === region) &&
-          matchesVisit(p, visit) &&
-          matchesTiming(post, p, timing, now),
-      );
-      if (!hit) return false;
-    }
-    if (q === '') return true;
-    if (normalize(post.caption).includes(q)) return true;
-    return post.places.some((p) => normalize(p.place_name ?? '').includes(q) || normalize(p.address ?? '').includes(q));
+  return savedSpots(posts).flatMap((spot): PlaceHit[] => {
+    const matched = spot.refs.filter(({ post, place }) => {
+      if (category !== null && categoryOf(place.category) !== category) return false;
+      if (region !== null && regionOf(place.address) !== region) return false;
+      if (place.id === null || !keep.has(place.id)) {
+        if (visit !== null && spot.visited !== (visit === 'visited')) return false;
+        if (timing !== null && (spot.visited || !matchesTiming(post, place, timing, now, filter.offsetMinutes))) return false;
+      }
+      return q === '' || captions.get(post.id) === true || normalize(place.place_name ?? '').includes(q) || normalize(place.address ?? '').includes(q);
+    });
+    // 여러 영상에 있는 장소는 다녀온 기록이 있는 줄을 보여 준다
+    const ref = matched.find((r) => isVisited(r.place)) ?? matched[0];
+    return ref ? [{ key: spot.key, ...ref, postCount: new Set(spot.refs.map((r) => r.post.id)).size }] : [];
   });
+}
+const NONE: ReadonlySet<string> = new Set();
+
+/** 장소를 찾지 못한 게시물 가운데 캡션이 검색어와 맞는 것. 칩을 고르면 장소가 없어 제외한다 */
+export function emptyPostHits(posts: readonly SavedPost[], filter: PostFilter): SavedPost[] {
+  const q = normalize(filter.query ?? '');
+  if (q === '' || isFiltering({ ...filter, query: '' })) return [];
+  return posts.filter((p) => p.places.length === 0 && normalize(p.caption).includes(q));
 }
 
 /** 필터가 하나라도 걸려 있는지 ("조건에 맞는 게시물 없음" 안내용) */
@@ -235,29 +285,4 @@ export function isFiltering(filter: PostFilter): boolean {
     (filter.visit ?? null) !== null ||
     (filter.timing ?? null) !== null
   );
-}
-
-/**
- * 게시물 안에서 필터에 걸린 장소의 순서 (접힌 카드에서도 보이게 할 장소).
- * 칩 조건(카테고리·지역·상태·시기)은 한 장소가 함께 만족해야 하고, 검색어는 장소 이름·주소에 들어 있어야 한다 (캡션만 맞으면 걸린 장소 없음).
- * 필터가 없으면 빈 배열.
- */
-export function matchedPlaceIndices(post: PostForTiming, filter: PostFilter): number[] {
-  if (!isFiltering(filter)) return [];
-  const q = normalize(filter.query ?? '');
-  const category = filter.category ?? null;
-  const region = filter.region ?? null;
-  const visit = filter.visit ?? null;
-  const timing = filter.timing ?? null;
-  const now = filter.now ?? new Date();
-  const out: number[] = [];
-  post.places.forEach((p, i) => {
-    if (category !== null && categoryOf(p.category) !== category) return;
-    if (region !== null && regionOf(p.address) !== region) return;
-    if (!matchesVisit(p, visit)) return;
-    if (!matchesTiming(post, p, timing, now)) return;
-    if (q !== '' && !normalize(p.place_name ?? '').includes(q) && !normalize(p.address ?? '').includes(q)) return;
-    out.push(i);
-  });
-  return out;
 }

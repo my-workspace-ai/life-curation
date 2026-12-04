@@ -570,6 +570,12 @@ export function placeInputFromSearchResult(r: SearchResult): PlaceInput {
   return result.ok ? result.input : { place_name: r.place_name };
 }
 
+/** 이름·주소·위치가 바뀌는지. 바뀌면 이 장소로 정한 약속이 끝난다 */
+export function changesPlace(place: Pick<SavedPlace, 'place_name' | 'address' | 'lat' | 'lng'>, input: PlaceInput): boolean {
+  return place.place_name !== input.place_name || (place.address || null) !== (input.address || null)
+    || (place.lat ?? null) !== (input.lat ?? null) || (place.lng ?? null) !== (input.lng ?? null);
+}
+
 /** 검색어 확인: 앞뒤 공백 제거, 1~100자 */
 export function checkSearchQuery(query: string): { ok: true; query: string } | { ok: false; message: string } {
   const q = query.trim();

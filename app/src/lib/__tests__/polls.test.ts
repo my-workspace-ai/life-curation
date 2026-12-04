@@ -2,8 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  addPick, areaNotice, courseStopOf, createReadyCache, directPicks, newRequestId, clearPollDraft, keepPollDraft, pinnedCandidates, putHandoffPlaces, putHandoffPrompt, readPollDraft, takeHandoffPlaces, takeHandoffPrompt, withPinned, createPollsClient, dateChoices, describePollsFailure, EMPTY_CONDITIONS, leaders, manualNames, mergeConditions, optionsPayload, parseNotice,
-  pollStatus, regionChoices, removePick, savedIds, syncSaved, shareMessage, swapPick, toCandidate, toOwnerPoll, withPollsAuth, type Candidate, type PollOption,
+  addPick, areaNotice, courseStopOf, createReadyCache, newRequestId, clearPollDraft, keepPollDraft, pinnedCandidates, putHandoffPlaces, putHandoffPrompt, readPollDraft, takeHandoffPlaces, takeHandoffPrompt, withPinned, createPollsClient, dateChoices, describePollsFailure, EMPTY_CONDITIONS, leaders, manualNames, mergeConditions, optionsPayload, parseNotice,
+  candidateLine, pollStatus, regionChoices, removePick, savedIds, syncSaved, shareMessage, swapPick, toCandidate, toOwnerPoll, withPollsAuth, type Candidate, type PollOption,
 } from '../polls.ts';
 import { palettes } from '../../theme/tokens.ts';
 
@@ -18,6 +18,13 @@ test('후보 응답: 지도 주소가 다르거나 보낼 수 없는 후보는 �
   assert.equal(toCandidate({ ...cand('a'), source: 'suggested', lat: 1, lng: 2, sig: '1.a' })?.place_id, null);
   assert.equal(toCandidate({ ...cand('a'), source: 'suggested', lat: 1, lng: 2 }), null, '서명 없는 검색 결과는 보낼 수 없다');
   assert.equal(toCandidate(cand('a', { manual: true }))?.manual, true);
+  const far = toCandidate({ ...cand('a'), outside: true, reason: '조용해요' });
+  assert.ok(far);
+  assert.equal(candidateLine(far), '조금 떨어진 곳 · 조용해요');
+  assert.equal(candidateLine({ ...far, reason: '' }), '조금 떨어진 곳');
+  const near = toCandidate({ ...cand('a'), outside: 'true', reason: '조용해요' });
+  assert.ok(near && !('outside' in near));
+  assert.equal(candidateLine(near), '조용해요');
 });
 
 test('투표 만들기는 저장 장소의 id만 보낸다', () => {
@@ -179,6 +186,9 @@ test('정해진 곳을 코스 한 칸으로', () => {
   const stop = courseStopOf(p, opt(0, 1, { category: '카페' }));
   assert.equal(stop?.slot, 'cafe');
   assert.equal(stop?.source, 'suggested');
+  const slot = (kind: Parameters<typeof courseStopOf>[0]['kind'], category: string | null) => courseStopOf({ kind }, opt(0, 1, { category }))?.slot;
+  for (const c of ['미술관', '박물관', '전시', '뮤지엄', '아트센터']) assert.deepEqual([slot(null, c), slot('meal', c), slot('cafe', c)], ['sight', 'sight', 'sight'], c);
+  assert.deepEqual([slot('sight', null), slot('cafe', '한식'), slot('cafe', '이자카야'), slot(null, '한식'), slot(null, null)], ['sight', 'cafe', 'dinner', 'dinner', 'dinner']);
   assert.equal(courseStopOf(p, opt(0, 1, { lat: null, lng: null })), null);
 });
 
@@ -274,15 +284,6 @@ test('준비 확인이 늦으면 마지막 상태로 정하고 빠르면 결과�
   assert.equal(await fast.soon(1000), true);
 });
 
-test('바로 보내기: 둘 다 찜한 곳에 검색 결과만 더한다', () => {
-  const found = (n: string) => cand(n, { source: 'suggested', place_id: null, lat: 1, lng: 2, sig: '1.a' });
-  const p = { picked: [cand('비밀'), found('x'), cand('나'), found('y')], spares: [found('z'), cand('집', { manual: true })] };
-  assert.deepEqual(directPicks([cand('가')], p).map((c) => c.place_name), ['가', 'x', 'y']);
-  assert.deepEqual(directPicks([cand('가'), cand('나'), cand('다'), cand('라')], p).map((c) => c.place_name), ['가', '나', '다', '라'], '세 곳이 넘으면 더하지 않는다');
-  assert.deepEqual(directPicks([cand('가')], { picked: [cand('비밀')], spares: [] }).map((c) => c.place_name), ['가']);
-  assert.deepEqual(directPicks(['a', 'b', 'c', 'd', 'e', 'f'].map((n) => cand(n)), p).length, 5);
-});
-
 test('코스 붙이기: course_id 가 없는 서버를 구분하고 요청을 보낸다', async () => {
   const raw = { id: 'p', title: 't', region: '성수', options: [] };
   assert.equal('courseId' in (toOwnerPoll(raw) ?? {}), false);
@@ -294,4 +295,6 @@ test('코스 붙이기: course_id 가 없는 서버를 구분하고 요청을 �
   assert.equal(r.ok && r.poll.courseId, 'c');
   await client.course('p', null, [], 'token');
   assert.deepEqual(sent, [{ action: 'course', pollId: 'p', courseId: 'c', confirmedPlaceIds: ['id-a'] }, { action: 'course', pollId: 'p', courseId: null, confirmedPlaceIds: [] }]);
+  await client.link('p', 'c', 't');
+  assert.deepEqual(sent[2], { action: 'link', pollId: 'p', courseId: 'c' });
 });

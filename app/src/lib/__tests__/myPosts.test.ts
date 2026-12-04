@@ -12,6 +12,7 @@ import {
   thumbnailPublicUrl,
   toSavedPost,
   toSavedPosts,
+  userPlaceLabel,
 } from '../myPosts.ts';
 
 const BASE = 'https://abc.supabase.co/';
@@ -310,4 +311,11 @@ test('selectPostsWithFallback: 마감일 컬럼만 없으면 NO_DEADLINE (가 �
   assert.ok(POSTS_SELECT_NO_DEADLINE.includes('visited_at'));
   assert.ok(!POSTS_SELECT_NO_DEADLINE.includes('ends_on'));
   assert.equal(isMissingColumnError({ message: "Could not find the 'ends_reason' column" }), true);
+});
+
+test('직접 추가한 장소와 나중에 바뀐 장소의 표시를 구분한다', () => {
+  const at = '2026-12-04T00:00:00+00:00';
+  assert.equal(userPlaceLabel({ savedAt: at, updatedAt: at }), '직접 추가한 장소');
+  assert.equal(userPlaceLabel({ savedAt: at, updatedAt: '2026-12-05T00:00:00+00:00' }), '직접 넣거나 고친 장소');
+  assert.equal(userPlaceLabel({ savedAt: null, updatedAt: null }), '직접 넣거나 고친 장소');
 });

@@ -107,7 +107,7 @@ const makeStyles = (c: Colors) =>
     stars: { flexDirection: 'row', gap: spacing.xs },
     star: { minWidth: size.minTouch, minHeight: size.minTouch, alignItems: 'center', justifyContent: 'center' },
     starText: { fontSize: fontSize.title, color: c.textTertiary },
-    starOn: { color: c.accent },
+    starOn: { color: c.accentText },
     input: {
       minHeight: size.inputMinHeight,
       backgroundColor: c.surface,

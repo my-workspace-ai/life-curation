@@ -1,28 +1,31 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Share, StyleSheet, Switch, Text, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, Switch, Text, View } from 'react-native';
 
 import { Button } from '@/components/Button';
-import { displayNameOf, useSession } from '@/lib/auth';
 import { OVERLAP_CONSENT } from '@/lib/friendAlerts';
-import { checkNickname, describeFriendError, inviteMessage, NICKNAME_MAX, suggestNickname, type FriendState, type InviteCandidate } from '@/lib/friends';
+import { checkNickname, describeFriendError, inviteMessage, NICKNAME_MAX, type FriendState, type InviteCandidate } from '@/lib/friends';
 import { friendsApi } from '@/lib/friendsApi';
 import { alertFailure, haptic } from '@/lib/haptics';
+import { prePicked } from '@/lib/onboarding';
+import { shareText } from '@/lib/pollShare';
+import { readSamplePlaceIds } from '@/lib/samplePlaces';
 import { fontSize, fontWeight, spacing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
 import { Field, FieldGroup, Fine, Muted, TextLink } from './FriendUi';
 import { PlacePicks } from './PlacePicks';
 
-export const sendInvite = (code: string): Promise<unknown> => Share.share({ message: inviteMessage(code) }).catch(() => undefined);
+/** 공유 창을 연다. 닫았으면 false */
+export const sendInvite = (code: string): Promise<boolean> => shareText(inviteMessage(code));
 
 /**
  * 초대 보내기 확인: 최근 저장한 곳이 채워져 있고 "보내기" 하나로 초대를 만들어 공유 창을 연다.
+ * 공유 창을 닫았으면 보낸 것으로 보지 않고 같은 초대를 다시 보내게 한다.
  * 이름은 정한 적이 없을 때만 묻는다. 초대를 만든 것이 연결에 동의한 것이므로 보이는 범위를 함께 적는다.
  */
-export function InviteComposer({ profile, onCreated, onSent }: { profile: FriendState['profile']; onCreated?: (invite: { id: string; code: string }) => void; onSent: () => void }) {
+export function InviteComposer({ profile, onCreated, onSent, onCancelled }: { profile: FriendState['profile']; onCreated?: (invite: { id: string; code: string }) => void; onSent: () => void; /** 초대는 만들었지만 공유 창을 닫았다 */ onCancelled?: () => void }) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const session = useSession();
   const [candidates, setCandidates] = useState<InviteCandidate[] | null>(null);
   /** 장소를 읽지 못했다. 장소 없이 보낼 수 있다 */
   const [failed, setFailed] = useState(false);
@@ -32,6 +35,8 @@ export function InviteComposer({ profile, onCreated, onSent }: { profile: Friend
   const [withPlaces, setWithPlaces] = useState(true);
   const [name, setName] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** 만들었지만 보내지 않은 초대. 함께 보낼 곳은 이미 정해졌다 */
+  const [unsent, setUnsent] = useState<string | null>(null);
   const running = useRef(false);
   const alive = useRef(true);
   useEffect(() => {
@@ -43,10 +48,10 @@ export function InviteComposer({ profile, onCreated, onSent }: { profile: Friend
 
   const load = useCallback(async () => {
     setFailed(false);
-    const r = await friendsApi.inviteCandidates();
+    const [r, samples] = await Promise.all([friendsApi.inviteCandidates(), readSamplePlaceIds()]);
     if (!alive.current) return;
     setCandidates(r.ok ? r.value : []);
-    setPicked(new Set(r.ok ? r.value.map((c) => c.placeId) : []));
+    setPicked(prePicked(r.ok ? r.value.map((c) => c.placeId) : [], samples));
     setLegacy(!r.ok && r.error === 'not_ready');
     setFailed(!r.ok && r.error !== 'not_ready');
   }, []);
@@ -54,7 +59,8 @@ export function InviteComposer({ profile, onCreated, onSent }: { profile: Friend
     void load();
   }, [load]);
 
-  const nickname = name ?? (session ? suggestNickname(displayNameOf(session)) : '');
+  // 카카오 이름은 실명일 수 있어 채우지 않는다
+  const nickname = name ?? '';
   const chosen = withPlaces ? (candidates ?? []).filter((c) => picked.has(c.placeId)).map((c) => c.placeId) : [];
 
   const send = async () => {
@@ -62,6 +68,13 @@ export function InviteComposer({ profile, onCreated, onSent }: { profile: Friend
     running.current = true;
     setBusy(true);
     try {
+      if (unsent !== null) {
+        if (await sendInvite(unsent)) {
+          setUnsent(null);
+          onSent();
+        } else onCancelled?.();
+        return;
+      }
       if (profile === null) {
         const mine = checkNickname(nickname);
         if (!mine) return;
@@ -82,14 +95,25 @@ export function InviteComposer({ profile, onCreated, onSent }: { profile: Friend
       onCreated?.(r.value);
       // 만든 초대는 남으므로 화면을 떠났으면 공유 창을 열지 않는다
       if (!alive.current) return;
-      await sendInvite(r.value.code);
-      onSent();
+      setUnsent(r.value.code);
+      if (await sendInvite(r.value.code)) {
+        setUnsent(null);
+        onSent();
+      } else onCancelled?.();
     } finally {
       running.current = false;
       if (alive.current) setBusy(false);
     }
   };
 
+  if (unsent !== null && !busy) {
+    return (
+      <>
+        <Muted>초대를 만들었지만 아직 보내지 않았어요.</Muted>
+        <Button label="다시 보내기" onPress={() => void send()} accessibilityHint="같은 초대를 카카오톡 같은 앱으로 보내요" />
+      </>
+    );
+  }
   if (candidates === null) return <ActivityIndicator color={colors.accent} accessibilityLabel="함께 보낼 곳 불러오는 중" />;
 
   return (

@@ -5,6 +5,8 @@ import {
   classifyCourseError,
   courseDateOptions,
   courseRegions,
+  noneLeft,
+  sourceLabel,
   defaultCourseTitle,
   formatCourseDate,
   localDateString,
@@ -70,6 +72,25 @@ test('courseRegions: 동네별 좌표 있는 장소, 같은 이름은 한 번, �
 test('courseRegions: 지역당 30곳까지', () => {
   const many = Array.from({ length: 35 }, (_, i) => place(`id${i}`, `가게${i}`, '서울 마포구 1'));
   assert.equal(courseRegions([post('a', many)])[0].places.length, 30);
+});
+
+test('courseRegions: 다녀온 곳, 같은 동네의 같은 이름, 코스 날짜 전에 끝나는 곳을 뺀다', () => {
+  const now = new Date('2026-12-04T16:00:00Z'); // 한국 12월 5일
+  const went = { ...place('v', '국 밥', '서울 성동구 1'), visitedAt: '2026-12-01T00:00:00Z' };
+  const popup = { ...place('e', '팝업', '서울 성동구 2'), endsOn: '2026-12-06' };
+  const over = { ...place('o', '끝난 팝업', '서울 성동구 3'), endsOn: '2026-12-04' };
+  const posts = [post('a', [place('n', '국밥', '서울 성동구 9'), went, popup, over, place('m', '국밥', '서울 마포구 1')])];
+  const ids = (date: string | null) => courseRegions(posts, date, now).flatMap((r) => r.places.map((p) => p.id)).sort();
+  assert.deepEqual(ids(null), ['e', 'm']);
+  assert.deepEqual(ids('2026-12-06'), ['e', 'm']);
+  assert.deepEqual(ids('2026-12-07'), ['m']);
+  assert.equal(noneLeft(posts, now), false);
+  assert.equal(noneLeft([post('a', [went, over])], now), true);
+  assert.equal(noneLeft([], now), false);
+});
+
+test('sourceLabel: 담은 코스의 칸은 근처 추천이라고 하지 않는다', () => {
+  assert.deepEqual([sourceLabel('saved'), sourceLabel('suggested'), sourceLabel('suggested', true), sourceLabel('saved', true)], ['저장한 곳', '근처 추천', '같이 갈 곳', '저장한 곳']);
 });
 
 test('날짜: 선택지·표시·기본 제목', () => {

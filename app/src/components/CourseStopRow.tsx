@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { Linking, StyleSheet, Text, View } from 'react-native';
 
 import { Button } from '@/components/Button';
-import { SLOT_LABEL, type CourseStop, type Transport } from '@/lib/course';
+import { SLOT_LABEL, sourceLabel, type CourseStop, type Transport } from '@/lib/course';
 import { legAccessibilityLabel, legLabel } from '@/lib/courseMap';
 import { courseMap, fontSize, fontWeight, lineHeight, radius, size, spacing, type Colors } from '@/theme/tokens';
 import { useThemedStyles } from '@/theme/useTheme';
@@ -15,11 +15,14 @@ export function CourseStopRow({
   stop,
   index,
   transport,
+  received = false,
   children,
 }: {
   stop: CourseStop;
   index: number;
   transport: Transport;
+  /** 링크에서 담은 코스인지 */
+  received?: boolean;
   children?: ReactNode;
 }) {
   const styles = useThemedStyles(makeStyles);
@@ -46,7 +49,7 @@ export function CourseStopRow({
           <View style={styles.tags}>
             <Text style={styles.slot}>{slot}</Text>
             <Text style={stop.source === 'saved' ? styles.sourceSaved : styles.sourceSuggested}>
-              {stop.source === 'saved' ? '저장한 곳' : '근처 추천'}
+              {sourceLabel(stop.source, received)}
             </Text>
           </View>
           <Text style={styles.name} accessibilityRole="header">

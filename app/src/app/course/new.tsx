@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { router, useFocusEffect } from 'expo-router';
-import { ActivityIndicator, Keyboard, Platform, StyleSheet, Text, TextInput, View } from 'react-native';
+import { AccessibilityInfo, ActivityIndicator, Keyboard, Platform, StyleSheet, Text, TextInput, View, type ScrollViewInstance } from 'react-native';
+import { useReducedMotion } from 'react-native-reanimated';
 
 import { Button } from '@/components/Button';
 import { ChoiceChips, type Choice } from '@/components/ChoiceChips';
 import { DateChips } from '@/components/DateChips';
 import { CourseMapPreview } from '@/components/CourseMap';
+import { DraftAddLinks, DraftStopLinks } from '@/components/CourseDraftList';
 import { CourseStopRow } from '@/components/CourseStopRow';
 import { KeyboardBlock, KeyboardFormScroll } from '@/components/KeyboardForm';
 import { LoginPrompt } from '@/components/LoginPrompt';
@@ -26,17 +28,18 @@ import {
   TRANSPORT_LABEL,
   TRANSPORTS,
   uncategorizedNotice,
-  type CoursePlan,
   type CourseSlot,
   localDateString,
+  noneLeft,
   type Transport,
 } from '@/lib/course';
 import { courseMapVisible, courseTotalLabel, previewNotice } from '@/lib/courseMap';
-import { newCourseDraft, usableDraft } from '@/lib/courseDraft';
+import { draftOfPlan, newCourseDraft, planWithDraft, swapPool, usableDraft, type EditablePlan } from '@/lib/courseDraft';
 import { haptic } from '@/lib/haptics';
 import { selectPostsWithFallback, toSavedPosts, type SavedPost } from '@/lib/myPosts';
 import { describePlacesFailure, placesClient, withPlacesAuth } from '@/lib/placesClient';
 import { sampleAnalyzePath } from '@/lib/onboarding';
+import { openSlots, type CourseDraft } from '@/lib/pollCourse';
 import { planSaved } from '@/lib/planReminderSync';
 import { SUPABASE_URL, supabase } from '@/lib/supabase';
 import { fontSize, fontWeight, lineHeight, radius, size, spacing, type Colors } from '@/theme/tokens';
@@ -50,7 +53,7 @@ const PARTY_CHOICES: Choice[] = [
 
 /**
  * 코스 만들기 (/course/new): 동네 → 후보 장소 → 칸(점심·볼거리·카페·저녁) → 이동수단 → 날짜·인원 → "코스 짜기"
- * → 미리보기(순서·직선 거리·지도) → 제목 → "이 코스 저장"(rpc/save_course) → /course/[id].
+ * → 미리보기(순서·직선 거리·지도, 칸마다 바꾸기·빼기) → 제목 → "이 코스 저장"(rpc/save_course) → /course/[id].
  * 코스는 places 함수 course action 이 규칙 기반으로 짠다 (docs/api-contract.md "코스 만들기 — course action").
  * 입력을 바꾸면 미리보기를 지운다 (다른 입력으로 짠 코스를 저장하지 않게).
  */
@@ -115,18 +118,29 @@ export default function NewCourseScreen() {
 function CourseForm({ userId, posts }: { userId: string; posts: SavedPost[] }) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const regions = useMemo(() => courseRegions(posts), [posts]);
 
   // 뒤로 밀어 떠났다 와도 고르던 값과 짠 코스를 이어서 보여 준다
-  const [draft] = useState(() => usableDraft(newCourseDraft.read(userId), regions, localDateString(new Date())));
+  const [draft] = useState(() => {
+    const today = localDateString(new Date());
+    const kept = newCourseDraft.read(userId);
+    return usableDraft(kept, courseRegions(posts, kept?.date && kept.date >= today ? kept.date : null), today);
+  });
+  const [date, setDate] = useState<string | null>(draft?.date ?? null);
+  // 고른 날짜 전에 끝나는 곳은 후보에서 빠진다
+  const regions = useMemo(() => courseRegions(posts, date), [posts, date]);
+  const none = useMemo(() => courseRegions(posts).length === 0, [posts]);
   const [region, setRegion] = useState<string | null>(draft?.region ?? regions[0]?.region ?? null);
   const [excluded, setExcluded] = useState<ReadonlySet<string>>(() => new Set(draft?.excluded ?? []));
   const [slots, setSlots] = useState<ReadonlySet<CourseSlot>>(() => new Set(draft?.slots ?? SLOT_ORDER));
   const [transport, setTransport] = useState<Transport>(draft?.transport ?? 'walk');
-  const [date, setDate] = useState<string | null>(draft?.date ?? null);
   const [party, setParty] = useState<string>(draft?.party ?? '');
   const [taste, setTaste] = useState(draft?.taste ?? '');
-  const [plan, setPlan] = useState<CoursePlan | null>(draft?.plan ?? null);
+  const [plan, setPlan] = useState<EditablePlan | null>(draft?.plan ?? null);
+  const scroll = useRef<ScrollViewInstance | null>(null);
+  const reveal = useRef(false);
+  const reduced = useReducedMotion();
+  /** 다시 짤 때마다 결과를 새로 그려 위치를 다시 잰다 */
+  const [planTurn, setPlanTurn] = useState(0);
   const [planning, setPlanning] = useState(false);
   const [planError, setPlanError] = useState<{ title: string; message: string } | null>(null);
   const [title, setTitle] = useState(draft?.title ?? '');
@@ -149,6 +163,12 @@ function CourseForm({ userId, posts }: { userId: string; posts: SavedPost[] }) {
     setSaveError(null);
   }, [region, excluded, slots, transport, taste]);
 
+  // 날짜를 바꿔 빠진 곳이 짠 코스에 있으면 다시 짜게 한다
+  useEffect(() => {
+    const ids = new Set(current?.places.map((p) => p.id));
+    setPlan((p) => (p?.stops.some((s) => s.place_id !== null && !ids.has(s.place_id)) ? null : p));
+  }, [current, plan]);
+
   // 고르던 값을 기억한다. 저장한 뒤에는 지운다
   const saved = useRef(false);
   const touched = useRef(draft !== null);
@@ -164,12 +184,16 @@ function CourseForm({ userId, posts }: { userId: string; posts: SavedPost[] }) {
     [userId],
   );
 
-  if (regions.length === 0) {
+  if (none) {
     return (
       <View style={[styles.flex, styles.padded]}>
         <Message
-          title="코스를 짤 장소가 없어요"
-          body="지도 위치가 있는 저장 장소가 필요해요. 영상을 공유해 장소를 저장하거나, 내 장소에서 장소를 검색해 추가해 주세요."
+          title={noneLeft(posts) ? '안 간 곳이 없어요' : '코스를 짤 장소가 없어요'}
+          body={
+            noneLeft(posts)
+              ? '영상을 공유해 가고 싶은 곳을 저장해 주세요.'
+              : '지도 위치가 있는 저장 장소가 필요해요. 영상을 공유해 장소를 저장하거나, 내 장소에서 장소를 검색해 추가해 주세요.'
+          }
         >
           <Button label="예시 영상으로 해 보기" onPress={() => router.replace(sampleAnalyzePath() as never)} />
           <Button label="내 장소로 가기" variant="secondary" onPress={() => router.replace('/my')} />
@@ -185,6 +209,18 @@ function CourseForm({ userId, posts }: { userId: string; posts: SavedPost[] }) {
     return next;
   };
 
+  /** 결과나 오류가 화면 아래에 생기므로 그 위치로 옮기고 낭독기에도 알린다 */
+  const onResultLayout = (y: number) => {
+    if (!reveal.current) return;
+    reveal.current = false;
+    scroll.current?.scrollTo({ y: Math.max(0, y - spacing.lg), animated: !reduced });
+  };
+  const fail = (e: { title: string; message: string }) => {
+    reveal.current = true;
+    setPlanError(e);
+    AccessibilityInfo.announceForAccessibility(`${e.title}. ${e.message}`);
+  };
+
   const makePlan = async () => {
     if (placeIds.length === 0 || slots.size === 0) return;
     // 결과와 오류가 버튼 아래에 나온다
@@ -197,17 +233,20 @@ function CourseForm({ userId, posts }: { userId: string; posts: SavedPost[] }) {
     setPlanning(false);
     if (!r.ok) {
       const d = describePlacesFailure(r);
-      setPlanError({
+      fail({
         title: r.error.code === 'NOT_DEPLOYED' ? '코스 만들기를 아직 쓸 수 없어요' : d.title,
         message: d.message,
       });
       return;
     }
     if (r.plan.stops.length === 0) {
-      setPlanError({ title: '코스를 짜지 못했어요', message: '근처에서 맞는 가게를 찾지 못했어요. 칸이나 이동수단을 바꿔 다시 시도해 주세요.' });
+      fail({ title: '코스를 짜지 못했어요', message: '근처에서 맞는 가게를 찾지 못했어요. 칸이나 이동수단을 바꿔 다시 시도해 주세요.' });
       return;
     }
-    setPlan(r.plan);
+    reveal.current = true;
+    setPlanTurn((n) => n + 1);
+    setPlan({ ...r.plan, pool: swapPool(posts, new Set(placeIds), r.plan.stops, transport) });
+    AccessibilityInfo.announceForAccessibility(`코스를 짰어요. ${r.plan.stops.map((s) => s.place_name).join(', ')}`);
   };
 
   const save = async () => {
@@ -229,11 +268,21 @@ function CourseForm({ userId, posts }: { userId: string; posts: SavedPost[] }) {
     void planSaved(date);
   };
 
+  // 바꾸거나 뺀 코스. 서버를 다시 부르지 않는다
+  const edited = plan ? draftOfPlan(plan, new Set(placeIds)) : null;
+  const edit = (next: CourseDraft) => {
+    haptic('selection');
+    setPlan((p) => (p ? planWithDraft(p, next) : p));
+    setSaveError(null);
+    AccessibilityInfo.announceForAccessibility(`코스를 바꿨어요. ${next.stops.map((s) => s.place_name).join(', ')}`);
+  };
+  const unfilled = edited ? edited.missing.filter((s) => !openSlots(edited).includes(s)) : [];
+
   const total = plan ? courseTotalLabel(plan.stops.map((s) => s.leg_distance_m), plan.transport) : null;
   const notice = plan ? previewNotice(plan.stops.length, courseMapVisible(Platform.OS, plan.stops)) : null;
 
   return (
-    <KeyboardFormScroll style={styles.flex} contentContainerStyle={styles.padded}>
+    <KeyboardFormScroll ref={scroll} style={styles.flex} contentContainerStyle={styles.padded}>
       <View style={styles.card}>
         <ChoiceChips
           title="동네"
@@ -287,7 +336,7 @@ function CourseForm({ userId, posts }: { userId: string; posts: SavedPost[] }) {
         </KeyboardBlock>
       </View>
 
-      {placeIds.length === 0 ? <Text style={styles.hint}>후보 장소를 하나 이상 남겨 주세요.</Text> : null}
+      {placeIds.length === 0 ? <Text style={styles.hint}>{current ? '후보 장소를 하나 이상 남겨 주세요.' : regions.length === 0 ? '이 날짜에 갈 수 있는 안 간 곳이 없어요.' : '동네를 골라 주세요.'}</Text> : null}
       {slots.size === 0 ? <Text style={styles.hint}>코스 구성에서 칸을 하나 이상 골라 주세요.</Text> : null}
       <Button
         label={planning ? '코스 짜는 중…' : plan ? '다시 짜기' : '코스 짜기'}
@@ -295,10 +344,14 @@ function CourseForm({ userId, posts }: { userId: string; posts: SavedPost[] }) {
         disabled={planning || placeIds.length === 0 || slots.size === 0}
       />
       {planning ? <ActivityIndicator color={colors.accent} accessibilityLabel="코스 짜는 중" /> : null}
-      {planError ? <Message tone="error" title={planError.title} body={planError.message} /> : null}
+      {planError ? (
+        <View onLayout={(e) => onResultLayout(e.nativeEvent.layout.y)}>
+          <Message tone="error" title={planError.title} body={planError.message} />
+        </View>
+      ) : null}
 
       {plan ? (
-        <View style={styles.section}>
+        <View key={planTurn} style={styles.section} onLayout={(e) => onResultLayout(e.nativeEvent.layout.y)}>
           <Text style={styles.sectionTitle} accessibilityRole="header">
             {`추천 코스 · ${TRANSPORT_LABEL[plan.transport]}${total ? ` · ${total}` : ''}`}
           </Text>
@@ -306,15 +359,19 @@ function CourseForm({ userId, posts }: { userId: string; posts: SavedPost[] }) {
           {tasteNotice(plan.taste) ? <Text style={styles.hint}>{tasteNotice(plan.taste)}</Text> : null}
           <CourseMapPreview stops={plan.stops} />
           {notice ? <Text style={styles.meta}>{notice}</Text> : null}
+          <Text style={styles.meta}>영업시간은 지도에서 확인해 주세요.</Text>
           {plan.stops.map((s, i) => (
-            <CourseStopRow key={`${s.slot}-${s.place_name}`} stop={s} index={i + 1} transport={plan.transport} />
+            <CourseStopRow key={`${s.slot}-${s.place_name}`} stop={s} index={i + 1} transport={plan.transport}>
+              {edited ? <DraftStopLinks draft={edited} slot={s.slot} disabled={saving} onChange={edit} /> : null}
+            </CourseStopRow>
           ))}
+          {edited ? <DraftAddLinks draft={edited} disabled={saving} onChange={edit} /> : null}
           {uncategorizedNotice(current?.places ?? [], placeIds) ? (
             <Text style={styles.hint}>{uncategorizedNotice(current?.places ?? [], placeIds)}</Text>
           ) : null}
-          {plan.missing.length > 0 ? (
+          {unfilled.length > 0 ? (
             <Text style={styles.hint}>
-              {`${plan.missing.map((s) => SLOT_LABEL[s]).join('·')} 칸은 근처에서 찾지 못해 비워 뒀어요.`}
+              {`${unfilled.map((s) => SLOT_LABEL[s]).join('·')} 칸은 넣을 곳이 없어 비워 뒀어요.`}
             </Text>
           ) : null}
 

@@ -4,20 +4,25 @@ import { StyleSheet, Text, View } from 'react-native';
 import { ChoiceChips } from '@/components/ChoiceChips';
 import { PressableScale } from '@/components/PressableScale';
 import { dateRange, inRange, monthLabel, monthOf, monthWeeks, shiftMonth, spokenDate, startMonth, WEEKDAYS, type DateRange } from '@/lib/calendar';
+import { hourChoices, minuteChoices, pickHour, pickMinute } from '@/lib/planTime';
 import { dateChoices } from '@/lib/polls';
 import { courseMap, fontSize, fontWeight, radius, size, spacing, type Colors } from '@/theme/tokens';
 import { useThemedStyles } from '@/theme/useTheme';
 
-/** 날짜 칩. 가까운 날은 한 번에 고르고 '다른 날'은 그 자리에 달력을 연다 */
-export function DateChips({ title, date, max = null, disabled = false, onPick }: {
+/** 날짜 칩. 가까운 날은 한 번에 고르고 '다른 날'은 칩 아래에 달력을 연다. onPickTime 을 주면 날짜를 고른 뒤 시간도 고를 수 있다 */
+export function DateChips({ title, date, max = null, disabled = false, suggest = false, time = null, onPick, onPickTime }: {
   title: string;
   date: string | null;
   /** 고를 수 있는 마지막 날 (plan_date_max). 없으면 90일 뒤 */
   max?: string | null;
   disabled?: boolean;
+  /** 다가오는 토요일을 칩으로 제안한다 */
+  suggest?: boolean;
+  time?: string | null;
   onPick: (date: string | null) => void;
+  onPickTime?: (time: string | null) => void;
 }) {
-  const choices = useMemo(() => dateChoices(date, undefined, max), [date, max]);
+  const choices = useMemo(() => dateChoices(date, undefined, max, suggest), [date, max, suggest]);
   const range = dateRange(max);
   const [open, setOpen] = useState(false);
   const pick = (value: string | null) => {
@@ -35,6 +40,40 @@ export function DateChips({ title, date, max = null, disabled = false, onPick }:
         more={range ? { label: '다른 날', accessibilityLabel: `${title} 다른 날 고르기`, expanded: open, onPress: () => setOpen(!open) } : undefined}
       />
       {open && range ? <Month selected={date} range={range} disabled={disabled} onPick={pick} /> : null}
+      {onPickTime && date !== null ? <TimeChips time={time} disabled={disabled} onPick={onPickTime} /> : null}
+    </View>
+  );
+}
+
+/** 시간은 선택이다. 시를 고르면 그 아래에서 정각과 30분을 고른다 */
+function TimeChips({ time, disabled, onPick }: { time: string | null; disabled: boolean; onPick: (time: string | null) => void }) {
+  const styles = useThemedStyles(makeStyles);
+  const [open, setOpen] = useState(false);
+  const hours = useMemo(() => hourChoices(time), [time]);
+  const label = time === null ? '시간 정하기' : `${time} 시간 바꾸기`;
+  return (
+    <View style={{ gap: spacing.sm }}>
+      <PressableScale feedback="link" accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ expanded: open, disabled }} disabled={disabled} onPress={() => setOpen(!open)} style={styles.time}>
+        <Text style={styles.timeText}>{open ? '시간 접기' : time === null ? '시간 정하기 (선택)' : `${time} · 시간 바꾸기`}</Text>
+      </PressableScale>
+      {open ? (
+        <ChoiceChips
+          title="몇 시에 만날까요?"
+          choices={[{ value: '', label: '정하지 않음', accessibilityLabel: '시간 정하지 않음' }, ...hours.map((h) => ({ ...h, accessibilityLabel: h.label }))]}
+          selected={new Set([time === null ? '' : time.slice(0, 2)])}
+          disabled={disabled}
+          onToggle={(v) => onPick(v === '' ? null : pickHour(time, v))}
+        />
+      ) : null}
+      {open && time !== null ? (
+        <ChoiceChips
+          title="몇 분에 만날까요?"
+          choices={minuteChoices(time).map((m) => ({ ...m, accessibilityLabel: `${Number(time.slice(0, 2))}시 ${m.label}` }))}
+          selected={new Set([time.slice(3)])}
+          disabled={disabled}
+          onToggle={(v) => onPick(pickMinute(time, v))}
+        />
+      ) : null}
     </View>
   );
 }
@@ -83,6 +122,8 @@ function Month({ selected, range, disabled, onPick }: { selected: string | null;
 
 const makeStyles = (c: Colors) =>
   StyleSheet.create({
+    time: { minHeight: size.minTouch, alignSelf: 'flex-start', justifyContent: 'center' },
+    timeText: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.accentText },
     box: { borderRadius: radius.lg, borderWidth: StyleSheet.hairlineWidth, borderColor: c.border, padding: spacing.sm },
     week: { flexDirection: 'row', alignItems: 'center' },
     arrow: { minWidth: size.minTouch, minHeight: size.minTouch, alignItems: 'center', justifyContent: 'center' },

@@ -13,7 +13,8 @@ import { useTheme, useThemedStyles } from '@/theme/useTheme';
 /** 접근성 큰 글자부터 (iOS accessibility-medium 은 1.64) */
 const LARGE_TEXT_SCALE = 1.6;
 
-export type VisitComposer = { error: string | null; saving: boolean };
+/** focus: 한 줄을 남기려고 열었을 때 바로 쓸 수 있게 입력칸에 초점을 맞춘다 */
+export type VisitComposer = { error: string | null; saving: boolean; focus?: boolean };
 export type VisitNotice = { title: string; message: string };
 
 /**
@@ -150,6 +151,7 @@ function NoteComposer({
         <TextInput
           value={text}
           onChangeText={setText}
+          autoFocus={composer.focus === true}
           placeholder={large ? '한 줄 기록' : '예: 창가 자리가 좋았어요'}
           placeholderTextColor={colors.textTertiary}
           style={styles.input}
@@ -198,7 +200,7 @@ const makeStyles = (c: Colors) =>
     row: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: spacing.md, rowGap: spacing.xs, minHeight: size.minTouch },
     toggle: {
       flexShrink: 1,
-      minHeight: size.chipHeight,
+      minHeight: size.minTouch,
       paddingHorizontal: spacing.lg,
       borderRadius: radius.pill,
       justifyContent: 'center',

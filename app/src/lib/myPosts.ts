@@ -209,3 +209,11 @@ export function formatSavedDate(iso: string | null): string | null {
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}.${pad(d.getMonth() + 1)}.${pad(d.getDate())}`;
 }
+
+/**
+ * 직접 넣거나 고친 장소(origin 'user')의 표시. 저장한 뒤 바뀐 적이 없으면 추가한 장소다.
+ * 바뀐 시각은 가 봤어요로도 바뀌어 고친 장소인지까지는 구분할 수 없다.
+ */
+export function userPlaceLabel(place: Pick<SavedPlace, 'updatedAt' | 'savedAt'>): string {
+  return place.savedAt && place.updatedAt === place.savedAt ? '직접 추가한 장소' : '직접 넣거나 고친 장소';
+}

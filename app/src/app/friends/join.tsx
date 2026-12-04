@@ -14,6 +14,7 @@ import { friendsApi, readPublicInvite } from '@/lib/friendsApi';
 import { alertFailure, haptic } from '@/lib/haptics';
 import { clearLoginReturn, putLoginReturn, wizardActive } from '@/lib/onboardingFlow';
 import { markOnboardingDone } from '@/lib/onboardingStorage';
+import { joinTarget, receivedRoute } from '@/lib/receivedPlans';
 import { useFriendWatch } from '@/lib/useFriendWatch';
 import { useTheme } from '@/theme/useTheme';
 
@@ -60,7 +61,7 @@ function SignedOut({ code }: { code: string }) {
         <ActivityIndicator color={colors.accent} accessibilityLabel="초대 불러오는 중" />
       ) : invite ? (
         <FriendSection title="친구의 초대">
-          <Name>{`${invite.nickname}님이 찜한 곳`}</Name>
+          <Name>{`${invite.nickname} 님이 찜한 곳`}</Name>
           {invite.places.map((p) => (
             <Muted key={p.position}>{p.detail ? `${p.placeName} · ${p.detail}` : p.placeName}</Muted>
           ))}
@@ -126,7 +127,7 @@ function Join({ initialCode }: { initialCode: string | null }) {
     before.current = next;
     if (!friend) return;
     haptic('success');
-    AccessibilityInfo.announceForAccessibility(`${friend.nickname}님과 연결됐어요`);
+    AccessibilityInfo.announceForAccessibility(`${friend.nickname} 님과 연결됐어요`);
     setConnected(friend);
   });
 
@@ -208,7 +209,7 @@ function Join({ initialCode }: { initialCode: string | null }) {
       if (r.ok) {
         haptic('success');
         if (r.value.kind === 'connected') {
-          AccessibilityInfo.announceForAccessibility(`${r.value.nickname}님과 연결됐어요`);
+          AccessibilityInfo.announceForAccessibility(`${r.value.nickname} 님과 연결됐어요`);
           openConnected(r.value.pairId);
           return;
         }
@@ -236,7 +237,7 @@ function Join({ initialCode }: { initialCode: string | null }) {
   if (connected) {
     return (
       <FriendSection title="연결됐어요">
-        <Name>{`${connected.nickname}님과 연결됐어요`}</Name>
+        <Name>{`${connected.nickname} 님과 연결됐어요`}</Name>
         <Muted>둘 다 찜한 곳이 있는지 바로 확인해 볼 수 있어요.</Muted>
         <Button label="둘 다 찜한 곳 보기" onPress={() => openConnected(connected.id)} />
       </FriendSection>
@@ -246,7 +247,7 @@ function Join({ initialCode }: { initialCode: string | null }) {
   if (accepted) {
     return (
       <FriendSection title="수락했어요">
-        <Muted>{`이 숫자를 ${accepted.nickname}님에게 알려 주세요. 친구가 입력하면 연결돼요.`}</Muted>
+        <Muted>{`이 숫자를 ${accepted.nickname} 님에게 알려 주세요. 친구가 입력하면 연결돼요.`}</Muted>
         <CheckCode code={accepted.checkCode} />
         <Muted>이 화면을 켜 두면 연결될 때 바로 알 수 있어요. 닫아도 숫자는 친구 화면에서 다시 볼 수 있어요. 48시간 안에 연결하지 않으면 초대가 끝나요.</Muted>
         <Button label="친구 화면으로" variant="secondary" onPress={() => router.dismissTo('/friends')} />
@@ -267,7 +268,7 @@ function Join({ initialCode }: { initialCode: string | null }) {
       return (
         <>
           <FriendSection title="초대한 사람">
-            <Name>{invite.places.length > 0 ? `${invite.nickname}님이 찜한 곳` : `${invite.nickname}님이 같이 가자고 해요`}</Name>
+            <Name>{invite.places.length > 0 ? `${invite.nickname} 님이 찜한 곳` : `${invite.nickname} 님이 같이 가자고 해요`}</Name>
             {invite.places.length > 0 ? (
               <>
                 <Muted>같이 가고 싶은 곳만 남겨 주세요.</Muted>
@@ -289,13 +290,13 @@ function Join({ initialCode }: { initialCode: string | null }) {
           <FriendSection title="연결하면">
             <Muted>
               {count > 0
-                ? `고른 ${count}곳을 내 장소에 저장하고, ${invite.nickname}님도 알게 돼요. 앞으로 둘 다 찜한 곳과 서로 정한 이름이 보여요.`
+                ? `고른 ${count}곳을 내 장소에 저장하고, ${invite.nickname} 님도 알게 돼요. 앞으로 둘 다 찜한 곳과 서로 정한 이름이 보여요.`
                 : '앞으로 둘 다 찜한 곳과 서로 정한 이름이 보여요.'}
             </Muted>
             <FieldGroup>
               {profileName !== null ? null : (
                 <>
-                  <Muted>친구에게 보일 내 이름</Muted>
+                  <Muted>{`${invite.nickname} 님에게 보일 내 이름이에요. 바꿀 수 있어요.`}</Muted>
                   {nameField}
                 </>
               )}
@@ -325,7 +326,12 @@ function Join({ initialCode }: { initialCode: string | null }) {
         <FriendSection title={profileName !== null ? '수락' : '친구에게 보일 내 이름'}>
           <Muted>수락하면 숫자 네 자리가 나와요. 친구에게 알려 주면 연결돼요.</Muted>
           <FieldGroup>
-            {profileName !== null ? null : nameField}
+            {profileName !== null ? null : (
+              <>
+                <Muted>{`${invite.nickname} 님에게 보일 내 이름이에요. 바꿀 수 있어요.`}</Muted>
+                {nameField}
+              </>
+            )}
             <Button label="동의하고 수락" disabled={!ready} onPress={() => void accept()} />
           </FieldGroup>
           <TextLink label="수락하지 않기" disabled={busy} onPress={leave} />
@@ -336,7 +342,14 @@ function Join({ initialCode }: { initialCode: string | null }) {
 
   if (initialCode && !problem) return <ActivityIndicator color={colors.accent} accessibilityLabel="초대 확인하는 중" />;
 
-  const code = parseInviteCode(text);
+  const target = joinTarget(text);
+  const code = target && 'code' in target ? target.code : null;
+  const open = () => {
+    if (!target) return;
+    if ('code' in target) return void peek(target.code);
+    Keyboard.dismiss();
+    router.push(receivedRoute(target.plan) as never);
+  };
   return (
     <>
       {problem ? (
@@ -347,8 +360,9 @@ function Join({ initialCode }: { initialCode: string | null }) {
       ) : null}
       <FriendSection title={problem ? '다른 초대 글이 있다면' : '친구에게 받은 초대'}>
         <FieldGroup>
-          <Field value={text} onChangeText={setText} placeholder="초대 글이나 코드를 붙여 넣어요" multiline autoCapitalize="characters" accessibilityLabel="초대 코드" />
-          <Button label="확인" variant={problem ? 'secondary' : 'primary'} disabled={busy || !code} onPress={() => (code ? void peek(code) : undefined)} />
+          <Field value={text} onChangeText={setText} placeholder="받은 글이나 코드를 붙여 넣어요" multiline autoCapitalize="characters" accessibilityLabel="받은 글이나 초대 코드" />
+          {target ? null : <Fine>{text.trim() === '' ? '초대나 약속 글을 통째로 붙여 넣어도 돼요.' : '초대 코드나 약속 링크를 찾지 못했어요. 받은 글을 그대로 붙여 넣어 주세요.'}</Fine>}
+          <Button label="확인" variant={problem ? 'secondary' : 'primary'} disabled={busy || !target} onPress={open} />
         </FieldGroup>
       </FriendSection>
     </>

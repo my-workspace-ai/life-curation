@@ -1,5 +1,5 @@
-import { useState, type ReactNode } from 'react';
-import { router } from 'expo-router';
+import { useCallback, useState, type ReactNode } from 'react';
+import { router, useFocusEffect } from 'expo-router';
 import Constants from 'expo-constants';
 import { ActivityIndicator, Alert, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 
@@ -13,6 +13,7 @@ import { PressableScale } from '@/components/PressableScale';
 import { useIsSuperAdmin } from '@/lib/admin';
 import { displayNameOf, signInWithKakao, signOut, useSession } from '@/lib/auth';
 import { COLOR_SCHEME_OPTIONS, type ColorSchemePreference } from '@/lib/colorSchemePreference';
+import { feedbackSent } from '@/lib/feedbackApi';
 import { authAvailable } from '@/lib/supabase';
 import { setColorSchemePreference, useColorSchemePreference } from '@/theme/appearance';
 import { fontSize, fontWeight, lineHeight, radius, size, spacing, type Colors } from '@/theme/tokens';
@@ -30,14 +31,19 @@ const SCHEME_A11Y_LABEL: Record<ColorSchemePreference, string> = {
  */
 export default function SettingsScreen() {
   const styles = useThemedStyles(makeStyles);
+  const [sent, setSent] = useState(false);
+  useFocusEffect(useCallback(() => setSent(feedbackSent.recent()), []));
   const version = Constants.expoConfig?.version;
 
   return (
     <ScrollView style={styles.flex} contentContainerStyle={styles.container}>
       {authAvailable ? (
         <Section title="의견">
-          <PressableScale feedback="row" accessibilityRole="button" accessibilityLabel="의견 보내기" onPress={() => router.push('/feedback')} style={styles.row}>
-            <Text style={styles.rowLabel}>의견 보내기</Text>
+          <PressableScale feedback="row" accessibilityRole="button" accessibilityLabel={sent ? '의견 보내기, 방금 의견을 보냈어요' : '의견 보내기'} onPress={() => router.push('/feedback')} style={styles.row}>
+            <View style={styles.rowTextGroup}>
+              <Text style={styles.rowLabel}>의견 보내기</Text>
+              {sent ? <Text style={styles.metaLabel}>방금 의견을 보냈어요</Text> : null}
+            </View>
             <Text style={styles.chevron} importantForAccessibility="no" accessibilityElementsHidden>
               ›
             </Text>
@@ -246,6 +252,7 @@ const makeStyles = (c: Colors) =>
       justifyContent: 'space-between',
       gap: spacing.md,
     },
+    rowTextGroup: { flex: 1 },
     rowLabel: { fontSize: fontSize.body, fontWeight: fontWeight.medium, color: c.textPrimary },
     rowValue: { fontSize: fontSize.body, color: c.textSecondary },
     chevron: { fontSize: fontSize.bodyLarge, color: c.textTertiary },

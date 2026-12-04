@@ -5,7 +5,7 @@ import Animated from 'react-native-reanimated';
 import { Button } from '@/components/Button';
 import { fadeEntering } from '@/components/Motion';
 import { PressableScale } from '@/components/PressableScale';
-import { ratingStars, SLOT_LABEL, type SavedCourseStop, type Transport } from '@/lib/course';
+import { ratingStars, SLOT_LABEL, sourceLabel, type SavedCourseStop, type Transport } from '@/lib/course';
 import { isMappable, isSamePlace, kakaoRouteUrl, legAccessibilityLabel, legTransport } from '@/lib/courseMap';
 import { legRouteAccessibilityLabel, legText, type WalkRoutes } from '@/lib/walkRoute';
 import { courseMap, fontSize, fontWeight, lineHeight, radius, size, spacing, type Colors } from '@/theme/tokens';
@@ -28,6 +28,7 @@ export function CourseTimelineRow({
   routes,
   selected,
   hasMap,
+  received = false,
   visited = false,
   onOpenPost,
   onPress,
@@ -42,6 +43,8 @@ export function CourseTimelineRow({
   selected: boolean;
   /** 화면에 지도가 있는지. 없으면 지도 이야기를 하지 않는다 */
   hasMap: boolean;
+  /** 링크에서 담은 코스인지 */
+  received?: boolean;
   /** 저장 장소에 가 봤는지 */
   visited?: boolean;
   /** 저장 장소의 게시물을 연다. 지운 장소면 없다 */
@@ -55,7 +58,7 @@ export function CourseTimelineRow({
   const saved = stop.source === 'saved';
   const leg = previous ? legText(index, stop.leg_distance_m, transport, routes) : null;
   const route = previous && leg && !isSamePlace(stop.leg_distance_m) ? kakaoRouteUrl([previous, stop], legTransport(stop.leg_distance_m ?? 0, transport)) : null;
-  const source = saved ? '저장한 곳' : '근처 추천';
+  const source = sourceLabel(stop.source, received);
 
   return (
     <View onLayout={onLayout}>
@@ -159,7 +162,7 @@ const makeStyles = (c: Colors) =>
     slot: { fontSize: fontSize.caption, fontWeight: fontWeight.semibold, color: c.accentOnMuted },
     name: { fontSize: fontSize.bodyLarge, lineHeight: lineHeight.body, fontWeight: fontWeight.semibold, color: c.textPrimary },
     meta: { fontSize: fontSize.caption, color: c.textSecondary },
-    stars: { fontSize: fontSize.caption, color: c.accent },
+    stars: { fontSize: fontSize.caption, color: c.accentText },
     detail: { gap: spacing.md, paddingTop: spacing.sm, paddingLeft: size.indexBadge + spacing.sm + spacing.md, paddingRight: spacing.sm },
     actions: { flexDirection: 'row', gap: spacing.sm },
   });

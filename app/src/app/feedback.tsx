@@ -8,16 +8,17 @@ import { KeyboardBlock, KeyboardFormScroll } from '@/components/KeyboardForm';
 import { Message } from '@/components/Message';
 import { signInWithKakao, useSession } from '@/lib/auth';
 import { cleanFeedback, createRequestIds, describeFeedbackError, FEEDBACK_MAX, FEEDBACK_NOTICE } from '@/lib/feedback';
-import { sendFeedback } from '@/lib/feedbackApi';
+import { feedbackSent, sendFeedback } from '@/lib/feedbackApi';
 import { haptic } from '@/lib/haptics';
 import { newRequestId } from '@/lib/polls';
 import { authAvailable } from '@/lib/supabase';
 import { fontSize, lineHeight, radius, size, spacing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
+const SENT = '의견을 보냈어요';
 const THANKS = '고마워요. 잘 읽을게요';
 /** 고맙다는 말을 읽을 시간을 두고 이전 화면으로 돌아간다 */
-const LEAVE_MS = 1500;
+const LEAVE_MS = 2500;
 
 /** 의견 보내기 (/feedback). 명세는 docs/api-contract.md "의견 보내기" */
 export default function FeedbackScreen() {
@@ -49,9 +50,10 @@ export default function FeedbackScreen() {
     sending.current = false;
     if (r.ok) {
       requestIds.done();
+      feedbackSent.mark();
       haptic('success');
       Keyboard.dismiss();
-      AccessibilityInfo.announceForAccessibility(THANKS);
+      AccessibilityInfo.announceForAccessibility(`${SENT}. ${THANKS}`);
       setPhase('sent');
       return;
     }
@@ -78,7 +80,7 @@ export default function FeedbackScreen() {
   return (
     <KeyboardFormScroll style={styles.flex} contentContainerStyle={styles.container}>
       {phase === 'sent' ? (
-        <Message title={THANKS} />
+        <Message title={`✓ ${SENT}`} body={THANKS} />
       ) : !authAvailable ? (
         <Message title="지금은 보낼 수 없어요" />
       ) : session === undefined ? (

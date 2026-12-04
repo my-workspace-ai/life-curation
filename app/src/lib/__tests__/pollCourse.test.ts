@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { arrangeSaved, kindOfCategory as serverKind, TRANSPORT_RULES } from '../../../../supabase/functions/_shared/course.ts';
@@ -5,8 +6,8 @@ import type { CourseSlot, CourseStop } from '../course.ts';
 import type { OwnerPoll, PollOption, PollsFailure } from '../polls.ts';
 import {
   addStop, anchorRequest, mergePool, openSlots,
-  canLinkCourse, canSwap, clearCourseDraft, planDraft, draftPlanning, COURSE_DRAFT_TTL_MS, decidedCategory, DRAFT_ALONE, DRAFT_RADIUS_M, draftBounds, draftPool, draftRequest, dropStop, keepCourseDraft, kindOfCategory, linkCourse, manualStops, mergeDraft,
-  nextAction, pollCourseArgs, readCourseDraft, sendCourse, swapStop, unconfirmedPlaces,
+  canLinkCourse, canSwap, clearCourseDraft, planDraft, draftPlanning, COURSE_DRAFT_TTL_MS, decidedCategory, DRAFT_ALONE, DRAFT_PLACE_COLUMNS, DRAFT_RADIUS_M, draftBounds, draftPool, draftRequest, dropStop, keepCourseDraft, kindOfCategory, linkCourse, manualStops, mergeDraft,
+  nextAction, pollCourseArgs, readCourseDraft, sendCourse, swapStop, unconfirmedPlaces, worthPlanning,
 } from '../pollCourse.ts';
 
 const MAPS = { naver_map_url: 'https://map.naver.com/p/search/a', kakao_map_url: 'https://map.kakao.com/link/search/a' };
@@ -17,7 +18,12 @@ const stop = (slot: CourseSlot, n: string, o: Partial<CourseStop> = {}): CourseS
 const bad = (code: PollsFailure['error']['code']): PollsFailure => ({ ok: false, error: { code, message: '' } });
 
 test('종류와 거리 기준이 서버와 같다', () => {
-  for (const c of ['카페', '커피,디저트', '한식', '이자카야', '와인바', '칵테일 바', '바베큐', '공원', '서울숲', '호텔 레스토랑', '', '  ', null, '양식 > 바', '소품샵', '전통시장']) assert.equal(kindOfCategory(c), serverKind(c), String(c));
+  for (const c of ['카페', '커피,디저트', '한식', '이자카야', '와인바', '칵테일 바', '바베큐', '공원', '서울숲', '호텔 레스토랑', '', '  ', null, '양식 > 바', '소품샵', '전통시장', '이자카야', '펍', '맥주', '포장마차', '와인', '스타벅스', '소금빵', '베이글', '아이스크림', '수목원', '사찰', '영화관', '캠핑장', '미용실', '네일', '의류', '헬스장', '병원', '먹거리 식당', '시장통닭', '먹자골목 거리', '스테이크', '스파게티', '생태탕', '산', '글램핑', '대형마트', '이자카야/일식', '일식/이자카야', '양식/와인바', '카페, 와인바', '치킨/맥주', '와인 레스토랑', '스파이시 치킨', '패션후르츠', '카페/스테이', '한식/스테이', '찐빵', '전통시장·먹거리', '시장(먹거리)', '카페거리', '극장', '정원', '한옥마을', '휴양림', '축제']) assert.equal(kindOfCategory(c), serverKind(c), String(c));
+  // 판정에 쓰는 정규식이 두 파일에서 글자까지 같다
+  const regexes = (path: string) => [...readFileSync(new URL(path, import.meta.url), 'utf8').matchAll(/^(?:export )?const (BAR_STRONG|BAR_WEAK|MEAL_WORDS|KIND_SEPARATOR|LODGING_WORDS|CAFE_BRANDS|CAFE_WORDS|SIGHT_WORDS|SIGHT_WORD_END|ERRAND_WORDS) = (.+)$/gm)].map((m) => [m[1], m[2]]);
+  const own = regexes('../placeKind.ts');
+  assert.equal(own.length, 10);
+  assert.deepEqual(own, regexes('../../../../supabase/functions/_shared/course.ts'));
   assert.equal(DRAFT_RADIUS_M, TRANSPORT_RULES.walk.legMaxM);
 });
 
@@ -35,6 +41,20 @@ test('후보: 걸어갈 수 있고 안 가 본 곳만 가까운 순으로', () =
   assert.equal(decidedCategory([row('d', '한식')], opt({ place_id: null })), '카페');
   const b = draftBounds({ lat: 37.5, lng: 127 });
   assert.ok(b.south < 37.487 && b.north > 37.513 && b.west < 126.984 && b.east > 127.016);
+});
+
+test('후보: 약속 날짜 전에 끝나는 곳과 다녀온 같은 이름을 뺀다', () => {
+  const now = new Date('2026-12-04T16:00:00Z'); // 한국 12월 5일
+  const rows = [
+    row('over', '한식', { ends_on: '2026-12-04' }), row('today', '한식', { ends_on: '2026-12-05' }), row('later', '한식', { ends_on: '2026-12-31' }),
+    row('went', '한식', { place_name: '국 밥', address: '서울 성동구 1', visited_at: '2026-12-01T00:00:00Z' }),
+    row('same', '한식', { place_name: '국밥', address: '서울 성동구 2' }), row('other', '한식', { place_name: '국밥', address: '서울 광진구 2' }),
+  ];
+  const ids = (date: string | null) => draftPool(rows, opt(), date, now).map((c) => c.stop.place_id).sort();
+  assert.deepEqual(ids(null), ['later', 'other', 'today']);
+  assert.deepEqual(ids('2026-12-06'), ['later', 'other']);
+  assert.deepEqual(draftPool([rows[3], row('same', '한식', { place_name: '국밥' })], opt(), null, now), []);
+  assert.ok(DRAFT_PLACE_COLUMNS.split(',').includes('ends_on'));
 });
 
 test('요청: 저장 장소이면 같은 종류를 빼고 정한 곳을 맨 앞에', () => {
@@ -253,4 +273,27 @@ test('뺀 칸은 추가로 되살린다', () => {
   // 다른 칸에만 넣을 수 있던 곳도 뺀 칸으로 돌아온다
   const odd = { ...d, pool: [{ kind: 'sight' as const, manual: false, stop: { ...stop('lunch', 'm1'), place_id: 'm1' } }] };
   assert.equal(addStop(dropStop(odd, 'lunch'), 'lunch').stops[0].place_name, 'm1');
+});
+
+test('종류: 술 이름, 펍, 사찰과 생태 음식, 스테이 카페도 서버와 같다', () => {
+  const CASES = {
+    meal: ['양꼬치/맥주', '물회/소주', '파전/막걸리', '우동/하이볼', '타파스/와인', '양식/와인', '와인/파스타', '수제버거 펍', '브런치 펍', '사찰요리', '사찰정식', '생태전골', '생태 매운탕', '식당/정원', '극장식 식당', '콘도그'],
+    cafe: ['스테이, 카페', '한옥스테이 카페', '카페/맥주'],
+    sight: ['미술관', '박물관', '전시', '뮤지엄', '아트센터', '사찰', '생태공원', '소극장', '정원', '수산시장/횟집'],
+  };
+  const NONE = ['맥주', '맥주/소주', '안주/맥주', '사케/하이볼', '가스트로펍', '음식점 > 펍', '펍/버거', '스테이', '숙소/카페', '콘도'];
+  for (const [kind, list] of Object.entries(CASES)) for (const c of list) assert.deepEqual([kindOfCategory(c), serverKind(c)], [kind, kind], c);
+  for (const c of NONE) assert.deepEqual([kindOfCategory(c), serverKind(c)], [null, null], c);
+});
+
+test('늦은 약속: 지난 칸을 요청하지 않고 만날 곳을 저녁에 두며, 더 넣을 칸이 없으면 짜지 않는다', () => {
+  const late = poll({ planTime: '19:30', planDate: '2026-12-05' });
+  const slots = anchorRequest(late, opt({ category: '한식' }), '한식', [], '2026-12-05', MORNING)!.slots;
+  assert.ok(!slots.includes('lunch') && !slots.includes('cafe') && !slots.includes('sight'));
+  const d = mergeDraft(late, opt({ place_id: null, category: '한식' }), [], [], null)!;
+  assert.deepEqual(d.stops.map((x) => x.slot), ['dinner']);
+  assert.equal(worthPlanning(late, opt({ category: '한식' }), '2026-12-05'), false);
+  assert.equal(worthPlanning(late, opt({ category: '카페' }), '2026-12-05'), true);
+  assert.equal(worthPlanning(poll({ planTime: '12:00', planDate: '2026-12-05' }), opt({ category: '한식' }), '2026-12-05'), true);
+  assert.equal(worthPlanning(poll(), opt({ category: '한식' }), '2026-12-05'), true);
 });

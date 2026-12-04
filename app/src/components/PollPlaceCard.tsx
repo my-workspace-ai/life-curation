@@ -1,18 +1,27 @@
 import type { ReactNode } from 'react';
 import { Linking, StyleSheet, Text, View } from 'react-native';
 
+import { Thumbnail } from '@/components/Thumbnail';
 import { PressableScale } from '@/components/PressableScale';
+import { haptic } from '@/lib/haptics';
 import { fontSize, fontWeight, lineHeight, radius, size, spacing, type Colors } from '@/theme/tokens';
 import { useThemedStyles } from '@/theme/useTheme';
 
 type PlaceLike = { place_name: string; address: string | null; category: string | null; naver_map_url: string; kakao_map_url: string };
 
-/** 투표 후보·결과 카드: 이름, 종류·주소, 한 줄(이유·득표), 지도 링크, 아래 버튼 */
-export function PollPlaceCard({ place, line, highlighted = false, badge, children }: {
+/** 투표 후보·결과 카드: 이름, 종류·주소, 한 줄(이유·득표), 지도 링크, 아래 버튼. onToggle 이 있으면 눌러서 고른다 */
+export function PollPlaceCard({ place, line, highlighted = false, badge, checked, onToggle, disabled = false, photo = null, footer, children }: {
   place: PlaceLike;
   line?: string;
   highlighted?: boolean;
   badge?: string;
+  checked?: boolean;
+  onToggle?: () => void;
+  disabled?: boolean;
+  /** 내가 저장한 영상의 사진 */
+  photo?: string | null;
+  /** 지도 링크 아래의 버튼 */
+  footer?: ReactNode;
   children?: ReactNode;
 }) {
   const styles = useThemedStyles(makeStyles);
@@ -27,14 +36,41 @@ export function PollPlaceCard({ place, line, highlighted = false, badge, childre
           <Text style={styles.badgeText}>{badge}</Text>
         </View>
       ) : null}
-      <Text style={styles.name} accessibilityRole="header" lineBreakStrategyIOS="hangul-word">{place.place_name}</Text>
-      {meta ? <Text style={styles.meta}>{meta}</Text> : null}
+      {onToggle ? (
+        <PressableScale
+          feedback="row"
+          accessibilityRole="checkbox"
+          accessibilityLabel={meta ? `${place.place_name}, ${meta}` : place.place_name}
+          accessibilityState={{ checked: checked === true, disabled }}
+          disabled={disabled}
+          onPress={() => {
+            haptic('selection');
+            onToggle();
+          }}
+          style={styles.pick}
+        >
+          <View style={[styles.box, checked && styles.boxOn]}>{checked ? <Text style={styles.mark} allowFontScaling={false}>✓</Text> : null}</View>
+          <View style={styles.grow}>
+            <Text style={styles.name} lineBreakStrategyIOS="hangul-word">{place.place_name}</Text>
+            {meta ? <Text style={styles.meta}>{meta}</Text> : null}
+          </View>
+        </PressableScale>
+      ) : (
+        <View style={styles.pick}>
+          {photo ? <Thumbnail uri={photo} label={`${place.place_name} 영상 사진`} small /> : null}
+          <View style={styles.grow}>
+            <Text style={styles.name} accessibilityRole="header" lineBreakStrategyIOS="hangul-word">{place.place_name}</Text>
+            {meta ? <Text style={styles.meta}>{meta}</Text> : null}
+          </View>
+        </View>
+      )}
       {line ? <Text style={[styles.line, highlighted && styles.onMuted]}>{line}</Text> : null}
       <View style={styles.row}>
         <TextLink label="네이버 지도" a11y={`${place.place_name} 네이버 지도에서 보기`} onMuted={highlighted} onPress={() => open(place.naver_map_url)} />
         <TextLink label="카카오맵" a11y={`${place.place_name} 카카오맵에서 보기`} onMuted={highlighted} onPress={() => open(place.kakao_map_url)} />
         {children}
       </View>
+      {footer}
     </View>
   );
 }
@@ -58,6 +94,11 @@ const makeStyles = (c: Colors) =>
     name: { fontSize: fontSize.bodyLarge, fontWeight: fontWeight.semibold, color: c.textPrimary },
     meta: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textSecondary },
     line: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.accentText },
+    pick: { minHeight: size.minTouch, flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+    grow: { flex: 1, gap: spacing.xs },
+    box: { width: size.indexBadge, height: size.indexBadge, borderRadius: radius.sm, borderWidth: 1.5, borderColor: c.textTertiary, backgroundColor: c.surface, alignItems: 'center', justifyContent: 'center' },
+    boxOn: { backgroundColor: c.accent, borderColor: c.accent },
+    mark: { fontSize: fontSize.caption, fontWeight: fontWeight.bold, color: c.textOnAccent },
     row: { flexDirection: 'row', flexWrap: 'wrap', columnGap: spacing.lg },
     link: { minHeight: size.minTouch, justifyContent: 'center' },
     linkText: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.accentText },

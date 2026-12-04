@@ -5,27 +5,22 @@
  * - 카테고리 묶음: 장소 2곳 이상
  * - 상태 묶음: 아직 안 간 곳·가 본 곳 (각 1곳 이상)
  * - 시기 묶음: 곧 끝나요(마감 7일 이내)·곧 잊힐 곳(저장 후 31일 이상), 안 간 곳만 (각 1곳 이상). 목록 맨 앞에 둔다
- * 장소 수는 "서로 다른 장소" 기준이다 (여러 영상에서 저장한 같은 장소는 1곳으로 센다).
+ * 장소 수는 "서로 다른 장소" 기준이다 (여러 영상에서 저장한 같은 장소는 1곳으로 집계한다). 칩과 목록도 같은 함수로 집계한다 (postFilter.savedSpots).
  */
-import type { SavedPlace, SavedPost } from './myPosts.ts';
+import type { SavedPost } from './myPosts.ts';
 import {
-  categoryOf,
-  isVisited,
-  matchesTiming,
+  categoryOptions,
+  filterPlaces,
   regionOf,
+  regionOptions,
   TIMING_STATUS_LABEL,
   VISIT_STATUS_LABEL,
   type TimingStatus,
   type VisitStatus,
 } from './postFilter.ts';
+import { normalizePlaceName } from './samePlace.ts';
 
-/**
- * 장소 이름 비교용: 공백·특수문자를 빼고 소문자로 (한글·영문·숫자·라틴 확장·가나·한자만 남김).
- * Hermes 호환을 위해 유니코드 속성 이스케이프(\p{L}) 대신 범위를 직접 쓴다.
- */
-export function normalizePlaceName(name: string | null | undefined): string {
-  return (name ?? '').toLowerCase().replace(/[^0-9a-z\u00C0-\u024F\u3040-\u30FF\u3131-\u318E\u4E00-\u9FFF\uAC00-\uD7A3]/g, '');
-}
+export { normalizePlaceName };
 
 /** 게시물 안 장소 하나의 위치 (배지 표시용) */
 export interface PlaceRef {
@@ -134,37 +129,18 @@ export interface GroupCollection {
   placeCount: number;
 }
 
-/** 같은 장소를 한 번만 세기 위한 키. 이름이 없으면 그 항목 자체를 한 곳으로 본다 */
-function placeIdentity(post: SavedPost, place: SavedPlace, index: number, region: string | null): string {
-  const norm = normalizePlaceName(place.place_name);
-  return norm === '' ? `#${post.id}:${index}` : `${norm}|${region ?? ''}`;
-}
-
-function groupBy(posts: readonly SavedPost[], pick: (p: SavedPlace) => string | null, minCount: number): GroupCollection[] {
-  const sets = new Map<string, Set<string>>();
-  for (const post of posts) {
-    post.places.forEach((place, index) => {
-      const value = pick(place);
-      if (value === null) return;
-      const set = sets.get(value) ?? new Set<string>();
-      set.add(placeIdentity(post, place, index, regionOf(place.address)));
-      sets.set(value, set);
-    });
-  }
-  return [...sets]
-    .map(([value, set]) => ({ value, placeCount: set.size }))
-    .filter((g) => g.placeCount >= minCount)
-    .sort((a, b) => b.placeCount - a.placeCount || a.value.localeCompare(b.value, 'ko'));
-}
+const toGroups = (options: ReadonlyArray<{ label: string; count: number }>): GroupCollection[] =>
+  options.filter((o) => o.count >= GROUP_MIN).map((o) => ({ value: o.label, placeCount: o.count }));
+const GROUP_MIN = 2;
 
 /** 동네 묶음 (장소 2곳 이상, 장소 수 많은 순) */
 export function regionCollections(posts: readonly SavedPost[]): GroupCollection[] {
-  return groupBy(posts, (p) => regionOf(p.address), 2);
+  return toGroups(regionOptions(posts));
 }
 
 /** 카테고리 묶음 (장소 2곳 이상, 장소 수 많은 순) */
 export function categoryCollections(posts: readonly SavedPost[]): GroupCollection[] {
-  return groupBy(posts, (p) => categoryOf(p.category), 2);
+  return toGroups(categoryOptions(posts));
 }
 
 export interface VisitCollection {
@@ -178,20 +154,9 @@ export interface VisitCollection {
  * 같은 장소를 여러 게시물에 저장했다면 한 곳이라도 다녀왔으면 "가 본 곳"으로 센다 (두 묶음에 겹치지 않게).
  */
 export function visitCollections(posts: readonly SavedPost[]): VisitCollection[] {
-  const visitedById = new Map<string, boolean>();
-  for (const post of posts) {
-    post.places.forEach((place, index) => {
-      const id = placeIdentity(post, place, index, regionOf(place.address));
-      visitedById.set(id, (visitedById.get(id) ?? false) || isVisited(place));
-    });
-  }
-  let visited = 0;
-  for (const v of visitedById.values()) if (v) visited += 1;
-  const unvisited = visitedById.size - visited;
-  const result: VisitCollection[] = [];
-  if (unvisited > 0) result.push({ status: 'unvisited', placeCount: unvisited });
-  if (visited > 0) result.push({ status: 'visited', placeCount: visited });
-  return result;
+  return (['unvisited', 'visited'] as const)
+    .map((status) => ({ status, placeCount: filterPlaces(posts, { visit: status }).length }))
+    .filter((g) => g.placeCount > 0);
 }
 
 const VISIT_SUBTITLE: Record<VisitStatus, string> = {
@@ -229,21 +194,16 @@ const TIMING_SUBTITLE: Record<TimingStatus, string> = {
  */
 export function timingCollectionCards(posts: readonly SavedPost[], now: Date, offsetMinutes?: number): CollectionCard[] {
   return (['endingSoon', 'soonForgotten'] as const).flatMap((timing): CollectionCard[] => {
-    const ids = new Set<string>();
-    for (const post of posts) {
-      post.places.forEach((place, index) => {
-        if (matchesTiming(post, place, timing, now, offsetMinutes)) ids.add(placeIdentity(post, place, index, regionOf(place.address)));
-      });
-    }
-    if (ids.size === 0) return [];
+    const n = filterPlaces(posts, { timing, now, offsetMinutes }).length;
+    if (n === 0) return [];
     const label = TIMING_STATUS_LABEL[timing];
     return [
       {
         kind: 'timing',
         key: `timing:${timing}`,
-        title: `${label} · ${ids.size}곳`,
+        title: `${label} · ${n}곳`,
         subtitle: TIMING_SUBTITLE[timing],
-        a11yLabel: `${label} ${ids.size}곳, ${TIMING_SUBTITLE[timing]}. 이 장소만 보기`,
+        a11yLabel: `${label} ${n}곳, ${TIMING_SUBTITLE[timing]}. 이 장소만 보기`,
         timing,
       },
     ];

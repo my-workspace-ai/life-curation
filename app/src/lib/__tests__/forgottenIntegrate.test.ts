@@ -18,7 +18,7 @@ import {
 import { dayNumberToDate, dateDayNumber } from '../localDay.ts';
 import type { SavedPlace, SavedPost } from '../myPosts.ts';
 import { readPlaceDeadlineOf } from '../placeDeadline.ts';
-import { filterPosts, isFiltering, matchedPlaceIndices, matchesTiming, timingOptions } from '../postFilter.ts';
+import { filterPlaces, isFiltering, matchesTiming, timingOptions } from '../postFilter.ts';
 import { buildReminderCopy } from '../reminderCopy.ts';
 import {
   buildShareReminderStore,
@@ -255,12 +255,12 @@ test('timingOptions: 해당 장소가 있는 것만, 곧 끝나요 → 곧 잊�
   assert.deepEqual(timingOptions([POSTS[0]].map((p) => ({ ...p, places: [p.places[0]] })), NOW, KST), []);
 });
 
-test('filterPosts·matchedPlaceIndices: 시기 조건은 다른 칩과 한 장소가 함께 만족', () => {
-  assert.deepEqual(filterPosts(POSTS, { timing: 'endingSoon', now: NOW }).map((p) => p.id), ['fresh']);
-  assert.deepEqual(filterPosts(POSTS, { timing: 'soonForgotten', now: NOW }).map((p) => p.id), ['old']);
-  assert.deepEqual(filterPosts(POSTS, { timing: 'soonForgotten', region: '부산 해운대구', now: NOW }).map((p) => p.id), ['old']);
-  assert.deepEqual(filterPosts(POSTS, { timing: 'endingSoon', category: '식당', now: NOW }), []);
-  assert.deepEqual(matchedPlaceIndices(POSTS[0], { timing: 'endingSoon', now: NOW }), [1]);
+test('filterPlaces: 시기 조건은 다른 칩과 한 장소가 함께 만족', () => {
+  assert.deepEqual(filterPlaces(POSTS, { timing: 'endingSoon', now: NOW }).map((h) => h.post.id), ['fresh']);
+  assert.deepEqual(filterPlaces(POSTS, { timing: 'soonForgotten', now: NOW }).map((h) => h.post.id), ['old']);
+  assert.deepEqual(filterPlaces(POSTS, { timing: 'soonForgotten', region: '부산 해운대구', now: NOW }).map((h) => h.post.id), ['old']);
+  assert.deepEqual(filterPlaces(POSTS, { timing: 'endingSoon', category: '식당', now: NOW }), []);
+  assert.deepEqual(filterPlaces(POSTS, { timing: 'endingSoon', now: NOW }).map((h) => h.index), [1]);
   assert.equal(isFiltering({ timing: 'endingSoon' }), true);
   assert.equal(isFiltering({ timing: null }), false);
 });

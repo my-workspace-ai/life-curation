@@ -1,4 +1,4 @@
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Keyboard, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { PressableScale } from '@/components/PressableScale';
 import { useTabSwipeBlock } from '@/components/TabSwipe';
@@ -41,9 +41,12 @@ export function FilterChips({
               accessibilityRole="button"
               accessibilityState={{ selected: active }}
               accessibilityLabel={
-                item.value === null ? `${title} 전체` : `${title} ${item.label}, 게시물 ${item.count ?? 0}개`
+                item.value === null ? `${title} 전체` : `${title} ${item.label}, ${item.count ?? 0}곳`
               }
-              onPress={() => onSelect(active || item.value === null ? null : item.value)}
+              onPress={() => {
+                Keyboard.dismiss();
+                onSelect(active || item.value === null ? null : item.value);
+              }}
               style={[styles.chip, active ? styles.chipActive : styles.chipIdle]}
             >
               <Text style={[styles.chipText, active ? styles.chipTextActive : styles.chipTextIdle]}>

@@ -5,7 +5,12 @@
 import { SLOT_ORDER, type CoursePlan, type CourseSlot, type CourseStop, type Transport } from './course.ts';
 import { haversineMeters } from './courseMap.ts';
 import type { CourseSaved, PollCourse } from './courseSaver.ts';
+import { dateDayNumber, dayNumberToDate, localDayNumber } from './localDay.ts';
+import { KST_OFFSET_MINUTES } from './placeDeadline.ts';
 import type { CourseAnchor } from './placesClient.ts';
+import { classify, kindOfCategory, type StopKind } from './placeKind.ts';
+import { regionOf } from './postFilter.ts';
+import { slotAt, slotFits } from './planTime.ts';
 import { courseStopOf, courseTitleOf, type OwnerPoll, type PollOption, type PollsFailure } from './polls.ts';
 
 // ---- 초안 ----
@@ -15,24 +20,8 @@ export const DRAFT_RADIUS_M = 1_500;
 /** 서버 후보 상한 30곳 중 한 곳은 정한 곳 */
 const POOL_MAX = 29;
 
-export type StopKind = 'meal' | 'cafe' | 'sight';
+export { kindOfCategory, type StopKind };
 const SLOT_KIND: Record<CourseSlot, StopKind> = { lunch: 'meal', sight: 'sight', cafe: 'cafe', dinner: 'meal' };
-const CAFE_WORDS = ['카페', '커피', '디저트', '베이커리', '제과', '빙수', '찻집', '티하우스', '도넛', '케이크'];
-const SIGHT_WORDS = [
-  '관광', '명소', '공원', '전시', '미술관', '박물관', '갤러리', '서점', '소품', '편집숍', '시장', '산책',
-  '전망', '데이트', '테마', '공방', '체험', '문화', '랜드마크', '고궁', '해변', '해수욕장', '숲', '거리', '팝업', '쇼핑',
-];
-const EXCLUDE_WORDS = ['숙소', '호텔', '모텔', '펜션', '게스트하우스', '리조트', '술집', '주점', '포차', '호프', '와인바', '칵테일바'];
-const BAR_TOKEN = /(^|[\s,>/])바($|[\s,>/])/;
-
-/** 종류 → 코스 칸의 종류. 서버(_shared/course.ts kindOfCategory)와 같다 (테스트로 비교) */
-export function kindOfCategory(category: string | null | undefined): StopKind | null {
-  const c = (category ?? '').trim();
-  if (c === '' || EXCLUDE_WORDS.some((w) => c.includes(w)) || BAR_TOKEN.test(c)) return null;
-  if (CAFE_WORDS.some((w) => c.includes(w))) return 'cafe';
-  return SIGHT_WORDS.some((w) => c.includes(w)) ? 'sight' : 'meal';
-}
-
 /** 초안에 넣을 수 있는 내 장소. manual = 직접 추가하거나 고친 곳 */
 export interface DraftPlace {
   kind: StopKind;
@@ -44,8 +33,8 @@ export interface DraftPlace {
 
 export interface CourseDraft {
   stops: CourseStop[];
-  /** 정한 곳의 칸. 뺄 수 없다 */
-  pinned: CourseSlot;
+  /** 정한 곳의 칸. 뺄 수 없다. 정한 곳이 없는 코스면 null */
+  pinned: CourseSlot | null;
   /** 바꿔 넣을 수 있는 곳 */
   pool: DraftPlace[];
   /** 서버가 채우지 못했거나 뺀 칸. 넣을 곳이 있으면 추가할 수 있다 */
@@ -64,7 +53,7 @@ const nameKey = (n: string): string => n.replace(/\s+/g, '').toLowerCase();
 const meters = (a: { lat: number; lng: number }, b: { lat: number; lng: number }): number =>
   haversineMeters({ latitude: a.lat, longitude: a.lng }, { latitude: b.lat, longitude: b.lng });
 
-export const DRAFT_PLACE_COLUMNS = 'id,place_name,address,category,lat,lng,naver_map_url,kakao_map_url,origin,visited_at';
+export const DRAFT_PLACE_COLUMNS = 'id,place_name,address,category,lat,lng,naver_map_url,kakao_map_url,origin,visited_at,ends_on';
 
 /** 정한 곳 둘레의 좌표 범위 (DB 조회용) */
 export function draftBounds(o: { lat: number; lng: number }): { south: number; north: number; west: number; east: number } {
@@ -73,10 +62,20 @@ export function draftBounds(o: { lat: number; lng: number }): { south: number; n
   return { south: o.lat - dLat, north: o.lat + dLat, west: o.lng - dLng, east: o.lng + dLng };
 }
 
-/** 내 장소 행 → 걸어갈 수 있는 안 가 본 곳 (가까운 순). 정한 곳과 이름이 같은 곳은 뺀다 */
-export function draftPool(rows: unknown, o: PollOption): DraftPlace[] {
+/**
+ * 내 장소 행 → 걸어갈 수 있는 안 가 본 곳 (가까운 순). 정한 곳과 이름이 같은 곳,
+ * 같은 동네에서 다녀온 곳과 이름이 같은 곳, 약속 날짜(없으면 오늘, 한국) 전에 끝나는 곳은 뺀다
+ */
+export function draftPool(rows: unknown, o: PollOption, date: string | null = null, now: Date = new Date()): DraftPlace[] {
   if (o.lat === null || o.lng === null) return [];
   const center = { lat: o.lat, lng: o.lng };
+  const day = date ?? dayNumberToDate(localDayNumber(now, KST_OFFSET_MINUTES));
+  // 행은 정한 곳 둘레에서만 읽으므로 주소를 모르는 같은 이름도 같은 동네로 본다
+  const visited = (Array.isArray(rows) ? rows : []).flatMap((r) => {
+    const name = isObject(r) && str(r.visited_at) ? str(r.place_name) : null;
+    return isObject(r) && name ? [{ key: nameKey(name), region: regionOf(str(r.address)) }] : [];
+  });
+  const wentTo = (key: string, region: string | null) => visited.some((v) => v.key === key && (v.region === null || region === null || v.region === region));
   const out: Array<DraftPlace & { far: number }> = [];
   for (const r of Array.isArray(rows) ? rows : []) {
     if (!isObject(r) || str(r.visited_at)) continue;
@@ -87,6 +86,8 @@ export function draftPool(rows: unknown, o: PollOption): DraftPlace[] {
     const lng = num(r.lng);
     const kind = kindOfCategory(category);
     if (!id || !place_name || lat === null || lng === null || kind === null || id === o.place_id) continue;
+    const ends = str(r.ends_on);
+    if ((ends !== null && dateDayNumber(ends) !== null && ends.slice(0, 10) < day) || wentTo(nameKey(place_name), regionOf(str(r.address)))) continue;
     const far = meters(center, { lat, lng });
     if (far > DRAFT_RADIUS_M) continue;
     const q = encodeURIComponent(place_name);
@@ -113,30 +114,53 @@ export function decidedCategory(rows: unknown, o: PollOption): string | null {
 
 /** 종류를 모르는 곳은 투표에서 고른 종류로 부른다. 서버가 그 칸에 놓는다 */
 const KIND_CATEGORY: Record<NonNullable<OwnerPoll['kind']>, string> = { meal: '음식점', cafe: '카페', sight: '관광명소', bar: '술집' };
-const isBar = (category: string | null): boolean => {
-  const c = (category ?? '').trim();
-  return c !== '' && (/술집|주점|포차|호프|이자카야|와인바|칵테일바/.test(c) || BAR_TOKEN.test(c));
-};
-/** 오늘 가는데 이 시각이 지났으면 점심 칸을 넣지 않는다 (한국) */
-const LUNCH_UNTIL = 15;
+const isBar = (category: string | null): boolean => classify(category ?? '') === 'bar';
+/** 만날 시각. 시간을 정하지 않았으면 오늘 가는 약속만 지금 시각 (한국) */
+function startTime(date: string | null, time: string | null | undefined, now: Date): string | null {
+  if (date !== null && time) return time;
+  const kst = new Date(now.getTime() + 9 * 3_600_000).toISOString();
+  return date === kst.slice(0, 10) ? kst.slice(11, 16) : null;
+}
+/** 이 시각의 약속은 저녁부터다. 짤 칸이 저녁뿐이다 */
+const isLate = (time: string): boolean => !slotFits('cafe', time);
 
-/** 저녁 약속이 분명한지: 술집이거나 오늘 오후에 가는 약속 */
-export function isEveningPlan(p: Pick<OwnerPoll, 'kind'>, category: string | null, date: string | null, now: Date = new Date()): boolean {
-  const kst = new Date(now.getTime() + 9 * 3_600_000);
-  return isBar(category) || ((category ?? '').trim() === '' && p.kind === 'bar') || (date === kst.toISOString().slice(0, 10) && kst.getUTCHours() >= LUNCH_UNTIL);
+type PlanWhen = Pick<OwnerPoll, 'kind'> & Partial<Pick<OwnerPoll, 'planDate' | 'planTime'>>;
+/** date 의 약속 시간. 날짜를 바꾸면 앞 날짜의 시간을 따르지 않는다 */
+const timeOf = (p: PlanWhen, date: string | null): string | null => (date !== null && date === (p.planDate ?? null) ? p.planTime ?? null : null);
+
+/** 저녁 약속이 분명한지: 술집이거나 오후 3시 뒤에 만나는 약속 */
+export function isEveningPlan(p: PlanWhen, category: string | null, date: string | null, now: Date = new Date()): boolean {
+  const start = startTime(date, timeOf(p, date), now);
+  return isBar(category) || ((category ?? '').trim() === '' && p.kind === 'bar') || (start !== null && !slotFits('lunch', start));
+}
+
+/** 약속 시간에 짤 칸. 지난 시간대의 칸은 짜지 않는다 */
+function planSlots(p: PlanWhen, category: string | null, date: string | null, now: Date): CourseSlot[] {
+  const start = startTime(date, timeOf(p, date), now);
+  const evening = isEveningPlan(p, category, date, now);
+  return SLOT_ORDER.filter((s) => !(evening && s === 'lunch') && slotFits(s, start));
+}
+
+/** 이곳에서 만난 뒤에 더 넣을 칸이 있는지. 저녁에 식당에서 만나면 저녁 한 칸뿐이라 짤 것이 없다 */
+export function worthPlanning(p: PlanWhen, o: Pick<PollOption, 'category'>, date: string | null): boolean {
+  const time = timeOf(p, date);
+  if (time === null || !isLate(time)) return true;
+  const kind = str(o.category) === null ? (p.kind === 'cafe' || p.kind === 'sight' ? p.kind : 'meal') : kindOfCategory(o.category);
+  return kind === 'cafe' || kind === 'sight';
 }
 
 /**
  * 정한 곳 주변에서 짜는 요청 (계약 "약속 장소 주변"). 저장한 후보가 없어도 부른다. 위치를 모르면 null.
  * 직접 추가하거나 고친 곳은 집 주소일 수 있어 저절로 넣지 않는다.
  */
-export function anchorRequest(p: Pick<OwnerPoll, 'kind'>, o: PollOption, category: string | null, pool: readonly DraftPlace[], date: string | null = null, now: Date = new Date()): { placeIds: string[]; slots: CourseSlot[]; anchor: CourseAnchor } | null {
+export function anchorRequest(p: PlanWhen, o: PollOption, category: string | null, pool: readonly DraftPlace[], date: string | null = null, now: Date = new Date()): { placeIds: string[]; slots: CourseSlot[]; anchor: CourseAnchor } | null {
   if (o.lat === null || o.lng === null) return null;
-  const own = str(category) ?? (p.kind === null ? null : KIND_CATEGORY[p.kind]);
-  const evening = isEveningPlan(p, category, date, now);
+  // 종류를 모르는 곳은 서버가 점심 칸에 두므로 시간이 있으면 식사로 보내 그 시간의 칸에 둔다
+  // 숙소처럼 칸을 알 수 없는 종류도 투표에서 고른 종류를 따른다
+  const own = (classify(category ?? '') !== null ? str(category) : null) ?? (p.kind !== null ? KIND_CATEGORY[p.kind] : timeOf(p, date) !== null ? KIND_CATEGORY.meal : str(category));
   return {
     placeIds: pool.filter((c) => !c.manual).slice(0, POOL_MAX + 1).map((c) => c.stop.place_id as string),
-    slots: SLOT_ORDER.filter((s) => !(evening && s === 'lunch')),
+    slots: planSlots(p, category, date, now),
     anchor: { place_id: o.place_id, place_name: o.place_name, address: o.address, category: own, lat: o.lat, lng: o.lng },
   };
 }
@@ -147,15 +171,16 @@ export function anchorRequest(p: Pick<OwnerPoll, 'kind'>, o: PollOption, categor
  * 아니면 정한 곳의 칸을 빼고 나머지만 짠 뒤 mergeDraft 가 합친다.
  * 직접 추가하거나 고친 곳은 집 주소일 수 있어 저절로 넣지 않는다.
  */
-export function draftRequest(p: Pick<OwnerPoll, 'kind'>, o: PollOption, category: string | null, pool: readonly DraftPlace[]): { placeIds: string[]; slots: CourseSlot[] } | null {
+export function draftRequest(p: PlanWhen, o: PollOption, category: string | null, pool: readonly DraftPlace[], date: string | null = null, now: Date = new Date()): { placeIds: string[]; slots: CourseSlot[] } | null {
   const own = courseStopOf(p, o);
   if (!own) return null;
   const auto = pool.filter((c) => !c.manual);
   const ids = (list: readonly DraftPlace[]) => list.slice(0, POOL_MAX).map((c) => c.stop.place_id as string);
   const kind = o.place_id === null ? null : kindOfCategory(category);
-  if (o.place_id !== null && kind !== null) return { placeIds: [o.place_id, ...ids(auto.filter((c) => c.kind !== kind))], slots: [...SLOT_ORDER] };
+  if (o.place_id !== null && kind !== null) return { placeIds: [o.place_id, ...ids(auto.filter((c) => c.kind !== kind))], slots: timeOf(p, date) === null ? [...SLOT_ORDER] : planSlots(p, category, date, now) };
   const placeIds = [...(o.place_id === null ? [] : [o.place_id]), ...ids(auto)];
-  return placeIds.length > 0 ? { placeIds, slots: SLOT_ORDER.filter((s) => s !== own.slot) } : null;
+  const slots = SLOT_ORDER.filter((s) => s !== own.slot && slotFits(s, timeOf(p, date)));
+  return placeIds.length > 0 && slots.length > 0 ? { placeIds, slots } : null;
 }
 
 /** 칸 순서로 놓고 앞 칸에서 직선 거리를 다시 잰다 */
@@ -181,13 +206,18 @@ export function mergePool(pool: readonly DraftPlace[], alternatives: CoursePlan[
 }
 
 /** 정한 곳이 반드시 들어간 초안. stops null = 짜지 못함(정한 곳 한 칸) */
-export function mergeDraft(p: Pick<OwnerPoll, 'kind'>, o: PollOption, stops: readonly CourseStop[] | null, pool: readonly DraftPlace[], failed: string | null = null, plan: Pick<CoursePlan, 'anchorSlot' | 'alternatives' | 'missing'> | null = null): CourseDraft | null {
+export function mergeDraft(p: PlanWhen, o: PollOption, stops: readonly CourseStop[] | null, pool: readonly DraftPlace[], failed: string | null = null, plan: Pick<CoursePlan, 'anchorSlot' | 'alternatives' | 'missing'> | null = null): CourseDraft | null {
   const own = courseStopOf(p, o);
   if (!own) return null;
   const planned = stops?.find((s) => o.place_id !== null && s.place_id === o.place_id);
-  const pinned = plan?.anchorSlot ?? planned?.slot ?? own.slot;
+  const placed = plan?.anchorSlot ?? planned?.slot ?? own.slot;
+  // 만날 곳이 약속 시간의 칸에 오게 하고 그 칸에 있던 식사는 만날 곳이 있던 칸으로 옮긴다
+  const pinned = slotAt(placed, p.planTime);
   // 친구가 고른 이름과 주소를 그대로 사용한다
-  const rest = (stops ?? []).filter((s) => s.slot !== pinned && nameKey(s.place_name) !== nameKey(own.place_name));
+  const rest = (stops ?? [])
+    .filter((s) => s.slot !== placed && nameKey(s.place_name) !== nameKey(own.place_name))
+    .map((s) => (s.slot === pinned ? { ...s, slot: placed } : s))
+    .filter((s) => slotFits(s.slot, p.planTime));
   return { stops: withLegs([...rest, { ...own, slot: pinned }]), pinned, pool: plan?.anchorSlot ? mergePool(pool, plan.alternatives) : [...pool], missing: plan?.anchorSlot ? plan.missing.filter((m) => m !== pinned) : [], notice: failed ?? (rest.length === 0 ? DRAFT_ALONE : null), retry: failed !== null };
 }
 

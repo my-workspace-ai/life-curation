@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  prePicked,
+  samplePostKey,
   ONBOARDING_DONE_KEY,
   ONBOARDING_SAMPLE_URL,
   ONBOARDING_STEP_KEY,
@@ -155,4 +157,12 @@ test('예시 링크 경로: 분석 화면에 인코딩해 넘긴다', () => {
   const path = sampleAnalyzePath();
   assert.equal(path, `/handle-share?url=${encodeURIComponent(ONBOARDING_SAMPLE_URL)}`);
   assert.equal(new URLSearchParams(path.split('?')[1]).get('url'), ONBOARDING_SAMPLE_URL);
+});
+
+test('예시 게시물: 서버와 같은 키로 찾고 그 장소는 초대에 미리 고르지 않는다', () => {
+  assert.equal(samplePostKey(), 'instagram:Des4beYB3_V');
+  assert.equal(samplePostKey('https://www.instagram.com/p/Ab-1_/?img_index=2'), 'instagram:Ab-1_');
+  assert.equal(samplePostKey('https://youtu.be/x'), null);
+  assert.deepEqual([...prePicked(['a', 'b', 'c'], new Set(['b']))], ['a', 'c']);
+  assert.deepEqual([...prePicked(['a'], new Set())], ['a']);
 });

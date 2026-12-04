@@ -8,9 +8,13 @@ import { LoginPrompt } from '@/components/LoginPrompt';
 import { Message } from '@/components/Message';
 import { PressableScale } from '@/components/PressableScale';
 import { authDeps, useSession } from '@/lib/auth';
-import { describePollsFailure, linkPeriod, pollsClient, pollStatus, pollTitle, withPollsAuth, type OwnerPoll, type PollsFailure } from '@/lib/polls';
+import type { FriendState } from '@/lib/friends';
+import { friendsApi } from '@/lib/friendsApi';
+import { withNames } from '@/lib/homeNext';
+import { whenLabel } from '@/lib/planTime';
+import { describePollsFailure, linkPeriod, planName, pollsClient, pollStatus, withPollsAuth, type OwnerPoll, type PollsFailure } from '@/lib/polls';
 import { peekInbox } from '@/lib/receivedApi';
-import { receivedLine, type Inbox } from '@/lib/receivedPlans';
+import { reachedIds, receivedLine, type Inbox } from '@/lib/receivedPlans';
 import { useForegroundFocus } from '@/lib/useForegroundFocus';
 import { fontSize, fontWeight, lineHeight, radius, spacing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
@@ -36,12 +40,14 @@ function PollList() {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const [polls, setPolls] = useState<OwnerPoll[] | null>(null);
+  const [friends, setFriends] = useState<FriendState['friends']>([]);
   const [inbox, setInbox] = useState<Inbox | null>(null);
   const [error, setError] = useState<PollsFailure | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
   const load = useCallback(async () => {
     void peekInbox().then(setInbox).catch(() => undefined);
+    void friendsApi.state().then((s) => { if (s.ok) setFriends(s.value.friends); }).catch(() => undefined);
     const r = await withPollsAuth((t) => pollsClient.mine(t), authDeps);
     if (r.ok) {
       setPolls(r.polls);
@@ -78,15 +84,25 @@ function PollList() {
           <Button label="추천 받기" onPress={() => router.push('/poll/new')} />
         </Message>
       ) : null}
-      {polls?.map((p) => (
-        <PressableScale key={p.id} feedback="card" accessibilityRole="button" accessibilityLabel={`${pollTitle(p)}, ${pollStatus(p)}`} onPress={() => router.push(`/poll/${p.id}`)} style={styles.card}>
-          <Text style={styles.title} lineBreakStrategyIOS="hangul-word">{pollTitle(p)}</Text>
-          <Text style={styles.status}>{pollStatus(p)}</Text>
+      {polls?.map((p) => {
+        const line = planRow(p, friends);
+        return (
+        <PressableScale key={p.id} feedback="card" accessibilityRole="button" accessibilityLabel={`${planName(p)}, ${line}`} onPress={() => router.push(`/poll/${p.id}`)} style={styles.card}>
+          <Text style={styles.title} lineBreakStrategyIOS="hangul-word">{planName(p)}</Text>
+          <Text style={styles.status}>{line}</Text>
         </PressableScale>
-      ))}
+        );
+      })}
       {polls && polls.length > 0 ? <Text style={styles.status} lineBreakStrategyIOS="hangul-word">{linkPeriod(polls[0])}</Text> : null}
     </ScrollView>
   );
+}
+
+/** 목록 한 줄: 정했으면 날짜, 아니면 투표 상태에 보낸 친구를 추가한다 */
+function planRow(p: OwnerPoll, friends: FriendState['friends']): string {
+  const decided = p.decided !== null && !p.hidden;
+  const names = withNames(reachedIds(p).map((id) => friends.find((f) => f.id === id)?.nickname));
+  return [decided ? whenLabel(p.planDate, p.planTime) ?? '날짜 미정' : pollStatus(p), decided ? names : null].filter(Boolean).join(' · ');
 }
 
 const makeStyles = (c: Colors) =>

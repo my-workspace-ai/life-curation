@@ -10,6 +10,7 @@ import { KeyboardFormScroll } from '@/components/KeyboardForm';
 import { LoginPrompt } from '@/components/LoginPrompt';
 import { Message } from '@/components/Message';
 import { Appear } from '@/components/Motion';
+import { AlertOffer } from '@/components/friends/AlertOffer';
 import { LinkRow, TextLink } from '@/components/friends/FriendUi';
 import { DateChips } from '@/components/DateChips';
 import { NextTogether } from '@/components/NextTogether';
@@ -21,7 +22,8 @@ import {
   classifyCourseError,
   describeCourseError,
   selectCoursesWithFallback,
-  formatCourseDate,
+  courseName,
+  hasLegs,
   ratingStars,
   reviewProgress,
   SAVE_STOP_REVIEW_RPC,
@@ -33,24 +35,30 @@ import {
   type SavedCourse,
   type SavedCourseStop,
 } from '@/lib/course';
+import { claimedVisits, courseStage, markVisits, stopPlaceIds, toPlaceRows, toReviewTimes, undoVisits, type CourseStage, type VisitMarks, type VisitTries } from '@/lib/courseDone';
 import { courseMapVisible, kakaoRouteUrl, sheetHeights, unmappedNotice, type SheetSnap } from '@/lib/courseMap';
 import {
   ACTIVATE_COURSE_RPC,
-  canActivate,
   courseWatchSupported,
   describeWatchStart,
   formatUntil,
-  isActiveNow,
   watchEndsAt,
 } from '@/lib/courseVisit';
-import { currentWatchCourseId, markStopReviewed, startCourseWatch, stopCourseWatch } from '@/lib/courseWatch';
+import { currentWatchCourseId, markStopReviewed, startCourseWatch, stopCourseWatchOf } from '@/lib/courseWatch';
+import { refreshDrawerNudges } from '@/lib/drawerNudgeSync';
 import { alertFailure, haptic } from '@/lib/haptics';
+import { planRoute, pollRoute } from '@/lib/directPlan';
+import { setPlaceVisit } from '@/lib/placeVisit';
+import { readLater, setLater } from '@/lib/planLater';
+import { laterKey } from '@/lib/planReminder';
 import { refreshPlanReminders } from '@/lib/planReminderSync';
 import { attachCourse, setCourseDate, setPollCourse } from '@/lib/pollCourseApi';
-import { courseDateMax, describePollsFailure, pollOfCourse, pollsClient, withPollsAuth, type OwnerPoll } from '@/lib/polls';
-import { shareCourse } from '@/lib/pollShare';
+import { ownCoursesReady, rememberOwnCourse } from '@/lib/ownCoursesStore';
+import { courseDateMax, describePollsFailure, knowsPlans, planOfCourse, pollOfCourse, pollsClient, withPollsAuth, type OwnerPoll } from '@/lib/polls';
+import { timedStops, whenLabel } from '@/lib/planTime';
+import { shareChanged, shareCourse } from '@/lib/pollShare';
 import { peekInbox } from '@/lib/receivedApi';
-import { againIfLost, changedPlan, describePlanFailure, type ReceivedPlan } from '@/lib/receivedPlans';
+import { againIfLost, cancelledBy, cancelledCourseIds, cancelledOfCourse, changedPlan, describePlanFailure, planChangeLine, reachedIds, type CancelledPlan, type ReceivedPlan } from '@/lib/receivedPlans';
 import {
   ACCEPT_COURSE_TERMS_RPC,
   COURSE_TERMS_ACCEPTED_RPC,
@@ -65,7 +73,7 @@ import { useForegroundFocus } from '@/lib/useForegroundFocus';
 import { useWalkRoutes } from '@/lib/useWalkRoutes';
 import { routeLoader } from '@/lib/walkingRouteNative';
 import { routeNotice, shortLegCount, totalText, type WalkRoutes } from '@/lib/walkRoute';
-import { courseMap, duration, fontSize, fontWeight, lineHeight, radius, spacing, type Colors } from '@/theme/tokens';
+import { courseMap, duration, fontSize, fontWeight, lineHeight, radius, size, spacing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
 /**
@@ -73,7 +81,7 @@ import { useTheme, useThemedStyles } from '@/theme/useTheme';
  * 걷는 구간은 Apple 도보 경로를 받아 실선과 실제 시간으로 바꾼다 (lib/useWalkRoutes, 못 받으면 점선과 어림값).
  * 목록의 칸이나 핀을 누르면 서로 강조되고 카메라가 움직인다. 지도를 못 그리면(iOS 외·좌표 없음·범위가 너무 넓음) 목록만 보여 준다.
  * 칸을 펼치면 지도 버튼과 장소별 후기(별점 1~5 + 글) 작성·수정,
- * "다녀왔어요" 표시(rpc/set_course_status), 코스 삭제(courses 행 직접 삭제, 칸·후기는 cascade).
+ * "다녀왔어요" 표시(rpc/set_course_status)와 저장 장소의 가 봤어요(lib/courseDone, 되돌릴 수 있다), 코스 삭제(courses 행 직접 삭제, 칸·후기는 cascade).
  * 후기를 저장하면 그 칸이 저장 장소일 때 서버가 "가 봤어요"도 함께 표시한다 (rpc/save_stop_review).
  * 2차: "오늘 이 코스로 가요"(rpc/activate_course) → 위치 "항상 허용"을 물어 기기 안 지오펜싱으로 도착을 감지하고 로컬 알림
  * (lib/courseWatch). 거부하면 알림 없이 진행한다 (사용자 결정 2). 도착 알림을 누르면 ?review=<칸 id> 로 열려 후기 입력을 띄운다.
@@ -81,9 +89,11 @@ import { useTheme, useThemedStyles } from '@/theme/useTheme';
  * 3차: 공개로 바꿀 때 노출 항목·직접 추가한 장소 경고와 (처음이면) 이용 규칙 동의를 확인한다 (rpc/accept_course_terms).
  */
 export default function CourseDetailScreen() {
-  const params = useLocalSearchParams<{ id?: string; review?: string }>();
+  const params = useLocalSearchParams<{ id?: string; review?: string; date?: string }>();
   const courseId = typeof params.id === 'string' ? params.id : '';
   const reviewParam = typeof params.review === 'string' ? params.review : null;
+  /** 날짜를 다시 잡으러 왔다. 날짜 고르기를 맨 위에 펼쳐 둔다 */
+  const pickingDate = params.date === '1';
   const reviewParamDone = useRef(false);
   const session = useSession();
   const { colors } = useTheme();
@@ -106,7 +116,7 @@ export default function CourseDetailScreen() {
   const [publicBusy, setPublicBusy] = useState(false);
   const [locationVersion, setLocationVersion] = useState(0);
   const [routeAttempt, setRouteAttempt] = useState(0);
-  const [snap, setSnap] = useState<SheetSnap>('half');
+  const [snap, setSnap] = useState<SheetSnap>(pickingDate ? 'full' : 'half');
   const [bodyHeight, setBodyHeight] = useState(0);
   const listRef = useRef<ScrollViewInstance>(null);
   const listTop = useRef(0);
@@ -167,10 +177,38 @@ export default function CourseDetailScreen() {
   const [savedPlaces, setSavedPlaces] = useState<ReadonlyMap<string, { postId: string; visited: boolean }>>(new Map());
   /** 코스를 붙인 투표가 허용하는 마지막 날짜 (null = 제한 없음) */
   const [dateMax, setDateMax] = useState<string | null>(null);
+  /** 이 코스의 약속 시간. 내 약속이면 투표, 담은 약속이면 받은 약속에서 읽는다 */
+  const [planTime, setPlanTime] = useState<string | null>(null);
+  /** 시간을 바꿀 수 있는 내 약속 */
+  const [timedPoll, setTimedPoll] = useState<OwnerPoll | null>(null);
+  /** 친구에게 보낼 경로 (바로 약속이나 이 코스를 만든 약속). 이미 보이는 코스면 null */
+  const [sendRoute, setSendRoute] = useState<string | null>(null);
+  /** 이 코스로 만든 약속을 이미 친구의 앱으로 보냈다 */
+  const [sent, setSent] = useState(false);
+  /** 담은 약속을 보낸 친구 */
+  const [sender, setSender] = useState<string | null>(null);
+  /** 담은 약속이 취소됐다. 받은 약속을 읽기 전에는 코스 행의 값을 사용한다 */
+  const [cancelNotice, setCancelNotice] = useState<{ plan: CancelledPlan | null } | null>(null);
+  const cancelled = cancelNotice !== null || course?.receivedCancelled === true;
   /** 늦게 온 앞 결과가 새 결과나 방금 바꾼 상태를 덮어쓰지 않게 한다 */
   const turn = useRef(0);
+  /** 코스를 다녀왔다고 할 때 이 화면에서 남긴 곳. 화면을 닫으면 되돌리기도 사라진다 */
+  const [visits, setVisits] = useState<CourseVisits>(NO_VISITS);
+  const [visitBusy, setVisitBusy] = useState(false);
+  /** 이 날짜는 다음에 가기로 했는지 */
+  const [later, setLaterState] = useState<ReadonlySet<string>>(new Set());
   const working = useRef(false);
-  working.current = reviewBusy || statusBusy || publicBusy;
+  working.current = reviewBusy || statusBusy || publicBusy || visitBusy;
+  /** 화면을 다시 그리기 전에 두 번 눌러도 한 번만 처리한다 */
+  const changing = useRef(false);
+
+  /** 감시를 확인한다. 설정에서 허용하고 돌아와 이 코스의 감시가 시작됐으면 설정 안내를 비운다 */
+  const readWatching = useCallback(async () => {
+    const id = await currentWatchCourseId();
+    setWatchingId(id);
+    if (id !== null && id === courseId) setWatchNotice((n) => (n?.openSettings ? null : n));
+    return id === courseId;
+  }, [courseId]);
 
   const load = useCallback(async () => {
     if (!supabase || !courseId || working.current) return;
@@ -188,13 +226,14 @@ export default function CourseDetailScreen() {
     setError(null);
     const found = toSavedCourses(data)[0] ?? null;
     setCourse(found);
-    setWatchingId(await currentWatchCourseId());
+    await readWatching();
+    setLaterState(await readLater());
     const ids = (found?.stops ?? []).flatMap((s) => s.place_id ?? []);
     if (ids.length === 0) return;
     const { data: rows, error: pe } = await client.from('places').select('id,post_id,visited_at').in('id', ids);
     if (pe || mine !== turn.current) return;
     setSavedPlaces(new Map((rows as Array<{ id: string; post_id: string; visited_at: string | null }>).map((r) => [r.id, { postId: r.post_id, visited: r.visited_at !== null }])));
-  }, [courseId]);
+  }, [courseId, readWatching]);
 
   // 도착 알림으로 열렸으면 그 칸의 후기 입력을 한 번 띄운다
   useEffect(() => {
@@ -209,9 +248,13 @@ export default function CourseDetailScreen() {
 
   const signedIn = Boolean(session);
   const enter = useCallback(() => {
-    if (signedIn) void load();
+    if (signedIn) {
+      void load();
+      // 코스를 읽지 못해도 알림 상태는 갱신한다
+      void readWatching();
+    }
     setRouteAttempt((n) => n + 1);
-  }, [load, signedIn]);
+  }, [load, readWatching, signedIn]);
   useForegroundFocus(enter, NOOP);
 
   const onRefresh = async () => {
@@ -220,6 +263,12 @@ export default function CourseDetailScreen() {
     setRouteAttempt((n) => n + 1);
     await load();
     setRefreshing(false);
+  };
+
+  const toTop = () => {
+    pendingRow.current = null;
+    setSnap((s) => (s === 'peek' ? 'half' : s));
+    listRef.current?.scrollTo({ y: 0, animated: true });
   };
 
   const saveReview = async (stop: SavedCourseStop, rating: number, body: string | null) => {
@@ -246,11 +295,11 @@ export default function CourseDetailScreen() {
     setDrafts((d) => dropDraft(d, stop.id));
     setSelection((s) => ({ ...s, editingId: null }));
     // 마지막 후기면 맨 위의 다녀옴 제안이 보이게 한다
-    if (course && course.status !== 'done' && stops.every((s) => s.review !== null)) listRef.current?.scrollTo({ y: 0, animated: true });
+    if (course && course.status !== 'done' && stops.every((s) => s.review !== null)) toTop();
     else scrollToRow(stop.id);
-    if (course && watchingId === course.id) {
+    if (course) {
       await markStopReviewed(course.id, stop.id, stops);
-      setWatchingId(await currentWatchCourseId());
+      await readWatching();
     }
   };
 
@@ -288,10 +337,12 @@ export default function CourseDetailScreen() {
     const next: SavedCourse = { ...course, status: 'active', activatedAt, date };
     haptic('success');
     setCourse(next);
+    if (date !== null) await setLater(next.id, date, false);
+    setLaterState(await readLater());
     const r = await startCourseWatch(next, activatedAt);
-    setWatchingId(await currentWatchCourseId());
+    const on = await readWatching();
     setLocationVersion((v) => v + 1);
-    setWatchNotice(describeWatchStart(r));
+    setWatchNotice(on && !r.ok ? null : describeWatchStart(r));
     setStatusBusy(false);
   };
 
@@ -300,32 +351,39 @@ export default function CourseDetailScreen() {
     if (!course?.activatedAt || working.current) return;
     setStatusBusy(true);
     const r = await startCourseWatch(course, course.activatedAt);
-    setWatchingId(await currentWatchCourseId());
+    const on = await readWatching();
     setLocationVersion((v) => v + 1);
-    setWatchNotice(describeWatchStart(r));
+    setWatchNotice(on && !r.ok ? null : describeWatchStart(r));
     setStatusBusy(false);
   };
 
   const confirmFinish = () =>
     Alert.alert('코스를 끝낼까요?', '다녀온 코스로 남기거나 다음에 다시 갈 수 있게 둘 수 있어요.', [
-      { text: '다음에 갈게요', style: 'cancel', onPress: () => void finish() },
+      { text: '계속하기', style: 'cancel' },
+      { text: '다음에 갈게요', onPress: () => void goLater() },
       { text: '다녀왔어요', onPress: () => void toggleDone() },
     ]);
 
-  const finish = async () => {
-    if (!supabase || !course) return;
+  /** 다녀오지 않은 코스로 두고 이 날짜의 약속은 더 묻지 않는다 */
+  const goLater = async () => {
+    if (!supabase || !course || changing.current) return;
+    changing.current = true;
+    turn.current += 1;
     setStatusBusy(true);
-    const { error: e } = await supabase.rpc(SET_COURSE_STATUS_RPC, { p_course_id: course.id, p_status: 'planned' });
-    if (watchingId === course.id) await stopCourseWatch();
+    const { error: e } = course.status === 'active' ? await supabase.rpc(SET_COURSE_STATUS_RPC, { p_course_id: course.id, p_status: 'planned' }) : { error: null };
+    await stopCourseWatchOf(course.id);
+    if (!e && course.date !== null) await setLater(course.id, course.date, true);
+    setLaterState(await readLater());
+    changing.current = false;
     setStatusBusy(false);
     setWatchNotice(null);
-    setWatchingId(await currentWatchCourseId());
+    await readWatching();
     if (e) {
       const d = describeCourseError(classifyCourseError(e));
       alertFailure(d.title, d.message);
       return;
     }
-    setCourse({ ...course, status: 'planned', activatedAt: null });
+    setCourse((c) => (c ? { ...c, status: 'planned', activatedAt: null } : c));
     refreshPlanReminders();
   };
 
@@ -339,14 +397,17 @@ export default function CourseDetailScreen() {
   };
 
   const toggleDone = async () => {
-    if (!supabase || !course) return;
+    if (!supabase || !course || changing.current) return;
+    changing.current = true;
+    turn.current += 1;
     setStatusBusy(true);
     const next = course.status === 'done' ? 'planned' : 'done';
     const { error: e } = await supabase.rpc(SET_COURSE_STATUS_RPC, { p_course_id: course.id, p_status: next });
-    if (!e && watchingId === course.id) {
-      await stopCourseWatch();
-      setWatchingId(null);
+    if (!e) {
+      await stopCourseWatchOf(course.id);
+      setWatchingId((id) => (id === course.id ? null : id));
     }
+    changing.current = false;
     setStatusBusy(false);
     if (e) {
       const d = describeCourseError(classifyCourseError(e));
@@ -354,10 +415,70 @@ export default function CourseDetailScreen() {
       return;
     }
     if (next === 'done') haptic('success');
-    setCourse({ ...course, status: next, activatedAt: null });
+    setCourse((c) => (c ? { ...c, status: next, activatedAt: null } : c));
     setWatchNotice(null);
     refreshPlanReminders();
+    if (next === 'done') {
+      toTop();
+      await markPlaces(stopPlaceIds(course.stops));
+    } else await undoPlaces();
   };
+
+  const readPlaces = async (ids: readonly string[]) => {
+    if (!supabase) return null;
+    const { data, error: e } = await supabase.from('places').select('id,visited_at,visit_note').in('id', [...ids]);
+    return e ? null : toPlaceRows(data);
+  };
+  const readReviews = async (ids: readonly string[]) => {
+    if (!supabase) return null;
+    const { data, error: e } = await supabase.from('course_stops').select('place_id,reviews(updated_at)').in('place_id', [...ids]);
+    return e ? null : toReviewTimes(data);
+  };
+  const setVisit = (id: string, visited: boolean) => setPlaceVisit((fn, args) => (supabase ? supabase.rpc(fn, args) : Promise.reject(new Error('no client'))), id, visited, null);
+  const showVisited = (ids: Iterable<string>, visited: boolean) =>
+    setSavedPlaces((m) => {
+      const next = new Map(m);
+      for (const id of ids) {
+        const p = next.get(id);
+        if (p) next.set(id, { ...p, visited });
+      }
+      return next;
+    });
+
+  /** 방문 기록을 바꾼다. 바꾼 뒤에는 서랍 알림과 약속 알림도 다시 정한다 */
+  const changeVisits = async (run: () => Promise<void>) => {
+    if (changing.current) return;
+    changing.current = true;
+    turn.current += 1;
+    setVisitBusy(true);
+    try {
+      await run();
+    } finally {
+      changing.current = false;
+      setVisitBusy(false);
+      void refreshDrawerNudges();
+      refreshPlanReminders();
+    }
+  };
+
+  /** 저장 장소를 가 본 곳으로 남긴다. 다시 시도하면 앞에서 남긴 곳과 합친다 */
+  const markPlaces = (ids: readonly string[]) => changeVisits(async () => {
+    const r = await markVisits(ids, readPlaces, setVisit, visits.tried);
+    showVisited(r.marks.keys(), true);
+    setVisits((v) => ({ marks: new Map([...v.marks, ...r.marks]), failed: r.failed, tried: r.tried, undoFailed: false, note: null }));
+  });
+
+  /** 이 화면에서 남긴 곳만 되돌린다. 그 뒤에 후기를 쓴 곳은 그대로 둔다 */
+  const undoPlaces = () => changeVisits(async () => {
+    // 응답을 잃었지만 남은 곳도 함께 되돌린다
+    const lost = visits.tried.size > 0 ? await readPlaces([...visits.tried.keys()]).catch(() => null) : [];
+    const marks = new Map([...visits.marks, ...claimedVisits(lost ?? [], visits.tried)]);
+    if (marks.size === 0) return setVisits(NO_VISITS);
+    const r = await undoVisits(marks, readPlaces, readReviews, setVisit);
+    showVisited(r.undone, false);
+    const note = r.kept > 0 ? `되돌렸어요. 그 뒤에 기록을 남긴 ${r.kept}곳은 그대로 뒀어요.` : '되돌렸어요.';
+    setVisits({ marks: r.failed, failed: [], tried: NO_VISITS.tried, undoFailed: r.failed.size > 0, note: r.failed.size > 0 ? null : note });
+  });
 
   const applyPublic = async (value: boolean) => {
     if (!supabase || !course) return;
@@ -439,13 +560,15 @@ export default function CourseDetailScreen() {
         onPress: async () => {
           if (!supabase) return;
           haptic('destructive');
-          if (watchingId === course.id) await stopCourseWatch();
+          await stopCourseWatchOf(course.id);
           const { error: e } = await supabase.from('courses').delete().eq('id', course.id);
           if (e) {
             const d = describeCourseError(classifyCourseError(e));
             alertFailure(d.title, d.message);
             return;
           }
+          const notice = cancelNotice?.plan;
+          if (notice) void withPollsAuth((t) => pollsClient.dismiss(notice.cancelId, t), authDeps);
           refreshPlanReminders();
           if (router.canGoBack()) router.back();
           else router.replace('/course');
@@ -460,7 +583,7 @@ export default function CourseDetailScreen() {
         {session === undefined ? (
           <ActivityIndicator color={colors.accent} accessibilityLabel="로그인 상태 확인 중" />
         ) : (
-          <LoginPrompt path={`/course/${courseId}${reviewParam ? `?review=${reviewParam}` : ''}`} body="카카오로 로그인하면 이 코스를 이어서 볼 수 있어요." />
+          <LoginPrompt path={`/course/${courseId}${reviewParam ? `?review=${reviewParam}` : pickingDate ? '?date=1' : ''}`} body="카카오로 로그인하면 이 코스를 이어서 볼 수 있어요." />
         )}
       </View>
     );
@@ -469,25 +592,58 @@ export default function CourseDetailScreen() {
   const selectedIndex = course ? course.stops.findIndex((s) => s.id === selectedId) : -1;
   const refresh = <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.accent} colors={[colors.accent]} />;
 
+  const now = new Date();
+  const found = course ? courseStage(course, now, localDateString(now), course.date !== null && later.has(laterKey(course.id, course.date))) : 'idle';
+  // 취소된 약속은 시작을 권하거나 다녀왔는지 묻지 않는다
+  const stage = cancelled && (found === 'start' || found === 'past') ? 'idle' : found;
+  const busy = statusBusy || visitBusy;
+  const stops = course ? timedStops(course.stops, planTime) : [];
+  /** 약속 날 전에는 다녀왔다고 할 일이 없다 */
+  const early = course !== null && course !== undefined && (cancelled || (course.date !== null && course.date > localDateString(now)));
+  const dateRow = course && course.receivedToken !== undefined && course.status === 'planned' ? (
+    <CourseDate key={`date:${course.id}`} course={course} startOpen={pickingDate} max={dateMax} poll={timedPoll} time={planTime} onTime={(p) => {
+      setTimedPoll(p);
+      setPlanTime(p.planTime ?? null);
+      refreshPlanReminders();
+    }} onOpen={() => setSnap('full')} onChanged={(date) => {
+      turn.current += 1;
+      setCourse((c) => (c ? { ...c, date } : c));
+      if (date === null) setPlanTime(null);
+      refreshPlanReminders();
+    }} />
+  ) : null;
   const content = course ? (
     <>
-      {course.receivedToken ? <ReceivedChange key={`received:${course.id}`} courseId={course.id} token={course.receivedToken} onReplaced={reloadReceived} /> : null}
-      <ActivePanel
+      {course.receivedToken ? <ReceivedChange key={`received:${course.id}`} courseId={course.id} token={course.receivedToken} onReplaced={reloadReceived} onTime={setPlanTime} onCancelled={setCancelNotice} onSender={setSender} /> : null}
+      {cancelled && course.receivedToken ? (
+        <View style={[styles.card, styles.activeCard]}>
+          <Text style={styles.activeTitle} accessibilityLiveRegion="polite">취소된 약속이에요</Text>
+          <Text style={styles.muted} lineBreakStrategyIOS="hangul-word">{`${cancelledBy(cancelNotice?.plan?.nickname ?? null)}. 코스는 남아 있고 약속 알림은 보내지 않아요.`}</Text>
+          <LinkRow><TextLink label="이 코스 지우기" accessibilityLabel={`취소된 ${course.title} 코스 지우기`} disabled={busy} onPress={remove} /></LinkRow>
+        </View>
+      ) : null}
+      <VisitLine visits={visits} busy={busy} onRetry={() => void (visits.undoFailed ? undoPlaces() : markPlaces(visits.failed))} onUndo={() => void (course.status === 'done' ? toggleDone() : undoPlaces())} />
+      {pickingDate ? dateRow : null}
+      <StagePanel
         course={course}
+        stage={stage}
         watching={watchingId === course.id}
-        busy={statusBusy}
+        busy={busy}
         notice={watchNotice}
         onActivate={activate}
         onFinish={confirmFinish}
+        onLater={() => void goLater()}
         onWatch={() => void restartWatch()}
         onDone={() => void toggleDone()}
       />
+      {sendRoute && course.status === 'planned' && stage !== 'past' && stage !== 'reviewed' ? <Button label="친구에게 보내기" variant={stage === 'start' || sent ? 'secondary' : 'primary'} accessibilityHint="날짜와 친구를 골라 이 코스를 보내요" onPress={() => router.push(sendRoute as never)} /> : null}
+      {course.receivedToken && course.status === 'planned' && !cancelled ? <AlertOffer key={session.user.id} userId={session.user.id} place="course" plan={course.date !== null} /> : null}
       <View
         onLayout={(e) => {
           listTop.current = e.nativeEvent.layout.y;
         }}
       >
-        {course.stops.map((s, i) => (
+        {stops.map((s, i) => (
           <CourseTimelineRow
             key={s.id}
             stop={s}
@@ -497,6 +653,7 @@ export default function CourseDetailScreen() {
             routes={routes}
             selected={selectedId === s.id}
             hasMap={hasMap}
+            received={Boolean(course.receivedToken)}
             visited={s.place_id !== null && savedPlaces.get(s.place_id)?.visited === true}
             onOpenPost={s.place_id !== null && savedPlaces.has(s.place_id) ? () => router.push({ pathname: '/post/[id]', params: { id: savedPlaces.get(s.place_id as string)?.postId as string, place: s.place_id as string } }) : undefined}
             onPress={() => select(selectedId === s.id ? null : s.id, 'list')}
@@ -537,14 +694,19 @@ export default function CourseDetailScreen() {
         ))}
       </View>
       <RouteFooter course={course} routes={routes} hasMap={hasMap} />
-      {course.receivedToken !== undefined && course.status === 'planned' ? (
-        <CourseDate key={`date:${course.id}`} course={course} max={dateMax} onOpen={() => setSnap('full')} onChanged={(date) => {
-          turn.current += 1;
-          setCourse((c) => (c ? { ...c, date } : c));
-          refreshPlanReminders();
-        }} />
+      {pickingDate ? null : dateRow}
+      {course.receivedToken ? null : <SharedWithFriends key={course.id} course={course} time={planTime} onDateMax={setDateMax} onFound={(poll, route, sentToApp) => {
+        setTimedPoll(poll);
+        setPlanTime(poll && poll.planDate === course.date ? poll.planTime ?? null : null);
+        setSendRoute(route);
+        setSent(sentToApp);
+      }} />}
+      {early && stage === 'idle' ? <LinkRow><TextLink label="이 코스 다녀왔어요" disabled={busy} onPress={() => void toggleDone()} /></LinkRow> : stage === 'start' || stage === 'idle' ? <Button label={busy ? '바꾸는 중…' : '이 코스 다녀왔어요'} variant="secondary" onPress={() => void toggleDone()} disabled={busy} /> : null}
+      {stage === 'done' ? (
+        <LinkRow>
+          <TextLink label="다녀오지 않았어요" accessibilityLabel="다녀오지 않은 코스로 되돌리기" disabled={busy} onPress={() => void toggleDone()} />
+        </LinkRow>
       ) : null}
-      {course.receivedToken ? null : <SharedWithFriends key={course.id} course={course} onDateMax={setDateMax} />}
       {course.receivedToken ? null : <View style={styles.card}>
         <View style={styles.switchRow}>
           <Text style={styles.switchLabel}>다른 사람에게 공개</Text>
@@ -560,13 +722,6 @@ export default function CourseDetailScreen() {
           공개하면 코스 이름·동네·공개 시각과 장소 이름·주소·지도 위치·별점이 익명 닉네임으로 보여요. 날짜·인원과 후기 글은 보이지 않고, 글은 장소마다 따로 공개할 수 있어요. 후기 글을 고치면 글 공개가 꺼져요.
         </Text>
       </View>}
-      <Button
-        label={statusBusy ? '바꾸는 중…' : course.status === 'done' ? '다녀오지 않은 코스로 되돌리기' : '이 코스 다녀왔어요'}
-        variant={course.status === 'done' ? 'secondary' : 'primary'}
-        onPress={() => void toggleDone()}
-        disabled={statusBusy}
-      />
-      {course.status === 'done' ? <LinkRow><NextTogether /></LinkRow> : null}
       <PressableScale feedback="link" accessibilityRole="button" accessibilityLabel={`${course.title} 코스 삭제`} onPress={remove} style={styles.deleteButton}>
         <Text style={styles.deleteText}>코스 삭제</Text>
       </PressableScale>
@@ -592,11 +747,11 @@ export default function CourseDetailScreen() {
   if (!course || !hasMap) {
     return (
       <KeyboardFormScroll ref={listRef} style={styles.flex} contentContainerStyle={styles.padded} refreshControl={refresh}>
-        <Stack.Screen options={{ title: course?.title ?? '코스' }} />
+        <Stack.Screen options={{ title: course ? courseName(course) : '코스' }} />
         {status}
         {course ? (
           <Appear style={styles.stack}>
-            <Summary course={course} routes={routes} />
+            <Summary course={course} routes={routes} time={planTime} cancelled={cancelled} sender={sender} />
             {content}
           </Appear>
         ) : null}
@@ -608,11 +763,11 @@ export default function CourseDetailScreen() {
   const covered = snap === 'peek' ? heights.peek : heights.half;
   return (
     <View style={styles.flex} onLayout={(e) => setBodyHeight(e.nativeEvent.layout.height)}>
-      <Stack.Screen options={{ title: course.title }} />
+      <Stack.Screen options={{ title: courseName(course) }} />
       {bodyHeight > 0 ? (
         <Appear style={styles.flex}>
           <CourseMap
-            stops={course.stops}
+            stops={stops}
             routes={routes}
             selected={selectedIndex >= 0 ? selectedIndex : null}
             onSelect={(i) => select(i === null ? null : course.stops[i]?.id ?? null, 'map')}
@@ -620,7 +775,7 @@ export default function CourseDetailScreen() {
             covered={snap === 'full'}
             locationVersion={locationVersion}
           />
-          <CourseSheet heights={heights} snap={snap} onSnap={setSnap} header={<Summary course={course} routes={routes} titleInHeader />}>
+          <CourseSheet heights={heights} snap={snap} onSnap={setSnap} header={<Summary course={course} routes={routes} time={planTime} cancelled={cancelled} sender={sender} titleInHeader />}>
             <KeyboardFormScroll
               ref={listRef}
               style={styles.sheetScroll}
@@ -638,7 +793,13 @@ export default function CourseDetailScreen() {
 }
 
 /** 투표 링크에서 친구에게 보이는 코스일 때만: 다시 보내기, 공유 멈추기(되돌릴 수 있어 묻지 않는다) */
-function SharedWithFriends({ course, onDateMax }: { course: SavedCourse; onDateMax: (max: string | null) => void }) {
+function SharedWithFriends({ course, time, onDateMax, onFound }: {
+  course: SavedCourse;
+  time: string | null;
+  onDateMax: (max: string | null) => void;
+  /** 이 코스가 보이는 약속과, 아직 보이지 않으면 친구에게 보낼 경로 */
+  onFound: (poll: OwnerPoll | null, sendRoute: string | null, sentToApp: boolean) => void;
+}) {
   const styles = useThemedStyles(makeStyles);
   const [poll, setPoll] = useState<OwnerPoll | null>(null);
   const [stopped, setStopped] = useState(false);
@@ -650,15 +811,21 @@ function SharedWithFriends({ course, onDateMax }: { course: SavedCourse; onDateM
   const sender = useSendPlan({ poll: stopped ? null : poll, onPoll: setPoll, here: () => visible.current });
   /** 친구가 보는 코스의 날짜를 이 화면에서 바꿨는지 */
   const [toldDate, setToldDate] = useState(course.date);
-  const moved = toldDate !== course.date;
+  const [toldTime, setToldTime] = useState<string | null | undefined>(undefined);
+  const moved = toldDate !== course.date || (toldTime !== undefined && toldTime !== time);
+  const report = useRef({ onFound, course });
+  report.current = { onFound, course };
   useForegroundFocus(
     useCallback(() => {
       const mine = ++turn.current;
       visible.current = true;
-      void withPollsAuth((t) => pollsClient.mine(t), authDeps).then((r) => {
+      void Promise.all([withPollsAuth((t) => pollsClient.mine(t), authDeps), ownCoursesReady()]).then(([r]) => {
         if (mine !== turn.current || !r.ok || running.current) return;
         const found = pollOfCourse(r.polls, courseId);
         onDateMax(courseDateMax(r.polls, courseId));
+        setToldTime((x) => (x === undefined && found ? found.planTime ?? null : x));
+        const made = found ?? planOfCourse(r.polls, report.current.course);
+        report.current.onFound(found, found || knowsPlans(r.polls) === false ? (made && !found ? pollRoute(made.id) : null) : made ? pollRoute(made.id) : planRoute({ courseId }), made !== null && reachedIds(made).length > 0);
         // 방금 멈춘 공유는 되돌릴 수 있게 남긴다
         setPoll((p) => found ?? (p && r.polls.some((x) => x.id === p.id && x.courseId === null && x.decided === p.decided) ? p : null));
         setStopped(found === null);
@@ -684,6 +851,8 @@ function SharedWithFriends({ course, onDateMax }: { course: SavedCourse; onDateM
     }
   };
   const stop = () => once(async () => {
+    // 짝을 기록하지 않는 서버에서는 공유를 멈춰도 이 약속의 코스로 남긴다
+    if (poll.linkedCourseId === undefined) await rememberOwnCourse(poll.id, courseId);
     const r = await setPollCourse(poll.id, null);
     if (!r.ok) {
       const d = describePollsFailure(r);
@@ -692,6 +861,7 @@ function SharedWithFriends({ course, onDateMax }: { course: SavedCourse; onDateM
     haptic('selection');
     setStopped(true);
     onDateMax(null);
+    onFound(null, null, false);
   });
   const resume = () => once(async () => {
     const r = await attachCourse(poll, courseId);
@@ -704,40 +874,45 @@ function SharedWithFriends({ course, onDateMax }: { course: SavedCourse; onDateM
     setPoll(r.poll);
     setStopped(false);
     onDateMax(r.poll.planDateMax ?? null);
+    onFound(r.poll, null, false);
   });
-  const share = () => shareCourse(poll, { id: course.id, date: moved || poll.planDate === undefined ? course.date : poll.planDate, places: course.stops.map((s) => s.place_name) });
+  const shared = { ...poll, ...(moved ? { planDate: poll.planDate === undefined ? undefined : course.date, planTime: poll.planTime === undefined ? undefined : time } : {}) };
+  const share = () => shareCourse(shared, { id: course.id, date: moved || poll.planDate === undefined ? course.date : poll.planDate, places: course.stops.map((s) => s.place_name) });
   /** 이 화면에서 바꾼 날짜는 서버가 약속 날짜로도 저장했다 */
   const told = () => {
-    if (moved) setPoll((p) => (p && p.planDate !== undefined ? { ...p, planDate: course.date } : p));
+    if (moved) setPoll((p) => (p && p.planDate !== undefined ? { ...p, planDate: course.date, ...(p.planTime !== undefined ? { planTime: time } : {}) } : p));
     setToldDate(course.date);
+    setToldTime((x) => (x === undefined ? x : time));
   };
   const resend = () => once(async () => {
     const to = await sender.choose();
     if (to === null) return;
     const ok = to.pairIds.length === 0 || (await sender.deliver(poll, to.pairIds)) !== null;
-    if (to.link && visible.current) await share();
-    if (ok || to.link) told();
+    const shared = ok && to.link && visible.current && (await share());
+    // 공유 창을 닫았고 앱으로 보낸 친구도 없으면 알린 것이 아니다
+    if ((ok && to.pairIds.length > 0) || shared) told();
   });
   const tell = () => once(async () => {
-    await share();
-    told();
+    const option = poll.options.find((o) => o.position === poll.decided);
+    if (await (option ? shareChanged(shared, option, { date: toldDate, time: toldTime ?? null }, { date: course.date, time }) : share())) told();
   });
   return (
     <View>
       {moved && !stopped ? (
         <>
-          <Text style={styles.meta} accessibilityLiveRegion="polite" lineBreakStrategyIOS="hangul-word">약속 날짜를 바꿨어요. 친구는 아직 모를 수 있어요.</Text>
+          <Text style={styles.meta} accessibilityLiveRegion="polite" lineBreakStrategyIOS="hangul-word">약속 날짜나 시간을 바꿨어요. {sender.hasSent ? '앱으로 보낸 친구에게는 바뀐 약속으로 보여요.' : '친구는 아직 모를 수 있어요.'}</Text>
           <LinkRow><TextLink label="바뀐 약속 알리기" accessibilityLabel="바뀐 약속을 친구에게 알리기" disabled={busy} onPress={() => void tell()} /></LinkRow>
         </>
       ) : null}
-      <Text style={styles.meta} accessibilityLiveRegion="polite">{stopped ? '공유를 멈췄어요. 투표 링크에서 코스가 보이지 않아요.' : '투표 링크를 가진 사람에게 보이는 코스예요.'}</Text>
+      <Text style={styles.meta} accessibilityLiveRegion="polite">{stopped ? `공유를 멈췄어요. ${poll.direct ? '약속' : '투표'} 링크에서 코스가 보이지 않아요.` : `${poll.direct ? '약속' : '투표'} 링크를 가진 사람에게 보이는 코스예요.`}</Text>
       <LinkRow>
         {stopped ? (
           <TextLink label="되돌리기" accessibilityLabel="코스 공유 멈추기 되돌리기" disabled={busy} onPress={() => void resume()} />
         ) : (
           <>
             <TextLink label="친구에게 다시 보내기" disabled={busy} onPress={() => void resend()} />
-            <TextLink label="공유 멈추기" accessibilityLabel="투표 링크에서 코스 공유 멈추기" disabled={busy} onPress={() => void stop()} />
+            <TextLink label="약속 보기" disabled={busy} onPress={() => router.push({ pathname: '/poll/[id]', params: { id: poll.id } })} />
+            <TextLink label="공유 멈추기" accessibilityLabel={`${poll.direct ? '약속' : '투표'} 링크에서 코스 공유 멈추기`} disabled={busy} onPress={() => void stop()} />
           </>
         )}
       </LinkRow>
@@ -746,9 +921,9 @@ function SharedWithFriends({ course, onDateMax }: { course: SavedCourse; onDateM
   );
 }
 
-/** 저장한 코스의 날짜 바꾸기. 친구가 보는 코스면 약속 날짜도 함께 바뀐다 */
-function CourseDate({ course, max, onOpen, onChanged }: { course: SavedCourse; max: string | null; onOpen: () => void; onChanged: (date: string | null) => void }) {
-  const [open, setOpen] = useState(false);
+/** 저장한 코스의 날짜 바꾸기. 친구가 보는 코스면 약속 날짜도 함께 바뀌고 시간도 고를 수 있다 */
+function CourseDate({ course, startOpen, max, poll, time, onTime, onOpen, onChanged }: { course: SavedCourse; startOpen: boolean; max: string | null; /** 이 코스가 보이는 내 약속 */ poll: OwnerPoll | null; time: string | null; onTime: (p: OwnerPoll) => void; onOpen: () => void; onChanged: (date: string | null) => void }) {
+  const [open, setOpen] = useState(startOpen);
   const [busy, setBusy] = useState(false);
   const running = useRef(false);
   const change = async (date: string | null) => {
@@ -764,13 +939,27 @@ function CourseDate({ course, max, onOpen, onChanged }: { course: SavedCourse; m
       return alertFailure(d.title, d.message);
     }
     haptic('success');
-    setOpen(false);
+    if (poll?.planTime === undefined || date === null) setOpen(false);
     onChanged(date);
+  };
+  const changeTime = async (value: string | null) => {
+    if (running.current || !poll || course.date === null || value === time) return;
+    running.current = true;
+    setBusy(true);
+    const r = await withPollsAuth((t) => pollsClient.date(poll.id, course.date, t, value), authDeps);
+    running.current = false;
+    setBusy(false);
+    if (!r.ok) {
+      const d = describePlanFailure(r, { title: '시간을 저장했는지 확인하지 못했어요', message: '잠시 뒤 다시 골라 주세요.' });
+      return alertFailure(d.title, d.message);
+    }
+    haptic('success');
+    onTime(r.poll);
   };
   return (
     <View>
-      {open ? <DateChips title="언제 갈까요?" disabled={busy} date={course.date} max={max} onPick={(v) => void change(v)} /> : null}
-      <LinkRow><TextLink label={open ? '날짜 그대로 두기' : '날짜 바꾸기'} accessibilityLabel={open ? '코스 날짜 그대로 두기' : '코스 날짜 바꾸기'} disabled={busy} onPress={() => {
+      {open ? <DateChips title="언제 갈까요?" disabled={busy} date={course.date} max={max} time={time} onPick={(v) => void change(v)} onPickTime={poll?.planTime !== undefined && poll.courseId === course.id ? (v) => void changeTime(v) : undefined} /> : null}
+      <LinkRow><TextLink label={open ? '접기' : poll?.planTime !== undefined ? '날짜와 시간 바꾸기' : '날짜 바꾸기'} accessibilityLabel={open ? '코스 날짜 고르기 접기' : '코스 날짜 바꾸기'} disabled={busy} onPress={() => {
         if (!open) onOpen();
         setOpen(!open);
       }} /></LinkRow>
@@ -779,7 +968,14 @@ function CourseDate({ course, max, onOpen, onChanged }: { course: SavedCourse; m
 }
 
 /** 담은 약속이 바뀌었으면 다시 담기. 시작했거나 후기를 쓴 코스는 서버가 다시 담지 않는다 */
-function ReceivedChange({ courseId, token, onReplaced }: { courseId: string; token: string; onReplaced: () => void }) {
+function ReceivedChange({ courseId, token, onReplaced, onTime, onCancelled, onSender }: {
+  onSender: (nickname: string | null) => void;
+  courseId: string;
+  token: string;
+  onReplaced: () => void;
+  onTime: (time: string | null) => void;
+  onCancelled: (c: { plan: CancelledPlan | null } | null) => void;
+}) {
   const styles = useThemedStyles(makeStyles);
   const [plan, setPlan] = useState<ReceivedPlan | null>(null);
   const [busy, setBusy] = useState(false);
@@ -788,8 +984,15 @@ function ReceivedChange({ courseId, token, onReplaced }: { courseId: string; tok
   useForegroundFocus(
     useCallback(() => {
       const mine = ++turn.current;
-      void peekInbox().then((box) => { if (mine === turn.current && !running.current) setPlan(changedPlan(box, courseId)); }).catch(() => undefined);
-    }, [courseId]),
+      void peekInbox().then((box) => {
+        if (mine !== turn.current || running.current || !box) return;
+        setPlan(changedPlan(box, courseId));
+        const received = box.plans.find((p) => p.courseId === courseId);
+        onTime(received?.time ?? null);
+        onSender(box.shares?.find((s) => s.token === token)?.nickname ?? received?.nickname ?? null);
+        onCancelled(cancelledCourseIds(box).has(courseId) ? { plan: cancelledOfCourse(box, courseId) } : null);
+      }).catch(() => undefined);
+    }, [courseId, token, onTime, onCancelled, onSender]),
     useCallback(() => { turn.current += 1; }, []),
   );
   if (!plan) return null;
@@ -807,11 +1010,13 @@ function ReceivedChange({ courseId, token, onReplaced }: { courseId: string; tok
     }
     haptic('success');
     setPlan(null);
+    onTime(plan.linkTime ?? null);
     onReplaced();
   };
   return (
     <View style={[styles.card, styles.activeCard]}>
       <Text style={styles.activeTitle} accessibilityLiveRegion="polite">약속이 바뀌었어요</Text>
+      {planChangeLine(plan) ? <Text style={styles.muted}>{planChangeLine(plan)}</Text> : null}
       <Text style={styles.muted} lineBreakStrategyIOS="hangul-word">다시 담으면 장소와 순서, 날짜가 지금 약속대로 바뀌어요.</Text>
       <Button label={busy ? '담는 중…' : '다시 담기'} onPress={() => void again()} disabled={busy} />
     </View>
@@ -843,22 +1048,60 @@ function RouteFooter({ course, routes, hasMap }: { course: SavedCourse; routes: 
 
 const NOOP = () => {};
 
-function ActivePanel({
+interface CourseVisits {
+  marks: VisitMarks;
+  /** 남기지 못한 장소 id */
+  failed: readonly string[];
+  /** 남기려 했지만 결과를 모르는 곳: 장소 id → 시작 시각 */
+  tried: VisitTries;
+  undoFailed: boolean;
+  note: string | null;
+}
+const NO_VISITS: CourseVisits = { marks: new Map(), failed: [], tried: new Map(), undoFailed: false, note: null };
+
+/** 코스를 다녀왔다고 하면서 함께 남긴 저장 장소와 되돌리기 */
+function VisitLine({ visits, busy, onRetry, onUndo }: { visits: CourseVisits; busy: boolean; onRetry: () => void; onUndo: () => void }) {
+  const styles = useThemedStyles(makeStyles);
+  const n = visits.marks.size;
+  const failed = visits.failed.length;
+  const text = visits.undoFailed
+    ? `${n}곳을 되돌리지 못했어요. 연결을 확인하고 다시 시도해 주세요.`
+    : [n > 0 ? `저장한 ${n}곳도 가 봤어요로 남겼어요.` : null, failed > 0 ? `${failed}곳은 남기지 못했어요.` : null].filter(Boolean).join(' ') || visits.note;
+  if (text === null) return null;
+  return (
+    <View>
+      <Text style={styles.muted} accessibilityLiveRegion="polite" lineBreakStrategyIOS="hangul-word">{text}</Text>
+      {n > 0 || failed > 0 ? (
+        <LinkRow>
+          {visits.undoFailed || failed > 0 ? <TextLink label="다시 시도" accessibilityLabel={visits.undoFailed ? '가 봤어요 되돌리기 다시 시도' : '가 봤어요 남기기 다시 시도'} disabled={busy} onPress={onRetry} /> : null}
+          {!visits.undoFailed && n > 0 ? <TextLink label="되돌리기" accessibilityLabel="함께 남긴 가 봤어요 되돌리기" disabled={busy} onPress={onUndo} /> : null}
+        </LinkRow>
+      ) : null}
+    </View>
+  );
+}
+
+/** 코스의 상태와 그 상태의 주 버튼 하나 */
+function StagePanel({
   course,
+  stage,
   watching,
   busy,
   notice,
   onActivate,
   onFinish,
+  onLater,
   onWatch,
   onDone,
 }: {
   course: SavedCourse;
+  stage: CourseStage;
   watching: boolean;
   busy: boolean;
   notice: { title: string; message: string; openSettings?: boolean } | null;
   onActivate: () => void;
   onFinish: () => void;
+  onLater: () => void;
   onWatch: () => void;
   onDone: () => void;
 }) {
@@ -871,55 +1114,71 @@ function ActivePanel({
       ) : null}
     </>
   ) : null;
-  // 후기를 모두 남겼으면 다녀온 코스로 남기기를 권한다
-  const progress = reviewProgress(course);
-  const allReviewed = course.status !== 'done' && progress.total > 0 && progress.done === progress.total;
-  const doneView = (
-    <>
-      <Text style={styles.muted} accessibilityLiveRegion="polite">후기를 모두 남겼어요. 다녀온 코스로 남길까요?</Text>
-      <Button label={busy ? '바꾸는 중…' : '다녀왔어요'} onPress={onDone} disabled={busy} />
-    </>
-  );
-  const now = new Date();
-  if (isActiveNow(course, now)) {
-    const end = watchEndsAt(course.activatedAt);
-    return (
-      <View style={[styles.card, styles.activeCard]} accessibilityRole="summary">
-        <Text style={styles.activeTitle}>코스 진행 중</Text>
-        <Text style={styles.muted}>
-          {watching
-            ? `${end ? formatUntil(end) : ''} 코스 장소에 20분 넘게 머물면 후기 알림을 보내요.`
-            : '이 기기에서는 도착 알림이 꺼져 있어요. 다녀온 곳의 후기는 아래 목록에서 장소를 눌러 쓸 수 있어요.'}
-        </Text>
-        {noticeView}
-        {allReviewed ? doneView : null}
-        {!watching && !allReviewed && courseWatchSupported(Platform.OS) && !notice?.openSettings ? (
-          <Button label={busy ? '켜는 중…' : '도착 알림 켜기'} variant="secondary" onPress={onWatch} disabled={busy} accessibilityHint="코스 장소에 20분 넘게 머물면 알림을 보내요" />
-        ) : null}
-        <Button label={busy ? '끝내는 중…' : '코스 끝내기'} variant="secondary" onPress={onFinish} disabled={busy} />
-      </View>
-    );
+  const doneButton = <Button label={busy ? '바꾸는 중…' : '다녀왔어요'} accessibilityLabel="이 코스 다녀왔어요" onPress={onDone} disabled={busy} />;
+  switch (stage) {
+    case 'done':
+      return <NextTogether primary />;
+    case 'active': {
+      const end = watchEndsAt(course.activatedAt);
+      const allReviewed = course.stops.length > 0 && course.stops.every((s) => s.review !== null);
+      return (
+        <View style={[styles.card, styles.activeCard]} accessibilityRole="summary">
+          <Text style={styles.activeTitle}>코스 진행 중</Text>
+          {watching || !busy ? <Text style={styles.muted}>
+            {watching
+              ? `${end ? formatUntil(end) : ''} 코스 장소에 20분 넘게 머물면 후기 알림을 보내요.`
+              : '이 기기에서는 도착 알림이 꺼져 있어요. 다녀온 곳의 후기는 아래 목록에서 장소를 눌러 쓸 수 있어요.'}
+          </Text> : null}
+          {noticeView}
+          {allReviewed ? <Text style={styles.muted} accessibilityLiveRegion="polite">후기를 모두 남겼어요. 다녀온 코스로 남길까요?</Text> : null}
+          {doneButton}
+          {!watching && !allReviewed && courseWatchSupported(Platform.OS) && !notice?.openSettings ? (
+            <Button label={busy ? '켜는 중…' : '도착 알림 켜기'} variant="secondary" onPress={onWatch} disabled={busy} accessibilityHint="코스 장소에 20분 넘게 머물면 알림을 보내요" />
+          ) : null}
+          <Button label={busy ? '끝내는 중…' : '코스 끝내기'} variant="secondary" onPress={onFinish} disabled={busy} />
+        </View>
+      );
+    }
+    case 'reviewed':
+      return (
+        <View style={styles.card}>
+          <Text style={styles.muted} accessibilityLiveRegion="polite">후기를 모두 남겼어요. 다녀온 코스로 남길까요?</Text>
+          {doneButton}
+        </View>
+      );
+    case 'past':
+      return (
+        <View style={styles.card}>
+          <Text style={styles.muted}>이 코스, 다녀왔나요?</Text>
+          {doneButton}
+          <LinkRow>
+            <TextLink label="다음에 갈게요" accessibilityLabel="이 코스는 다음에 갈게요" disabled={busy} onPress={onLater} />
+          </LinkRow>
+        </View>
+      );
+    case 'start':
+      return (
+        <View style={styles.card}>
+          <Text style={styles.muted}>오늘 이 코스로 다녀오면, 장소에 도착한 뒤 후기 알림을 보내 드려요.</Text>
+          {noticeView}
+          <Button label={busy ? '시작하는 중…' : '오늘 이 코스로 가요'} onPress={onActivate} disabled={busy} />
+        </View>
+      );
+    default:
+      return null;
   }
-  if (allReviewed) return <View style={styles.card}>{doneView}</View>;
-  if (!canActivate(course, localDateString(now))) return null;
-  return (
-    <View style={styles.card}>
-      <Text style={styles.muted}>오늘 이 코스로 다녀오면, 장소에 도착한 뒤 후기 알림을 보내 드려요.</Text>
-      {noticeView}
-      <Button label={busy ? '시작하는 중…' : '오늘 이 코스로 가요'} onPress={onActivate} disabled={busy} />
-    </View>
-  );
 }
 
-function Summary({ course, routes, titleInHeader = false }: { course: SavedCourse; routes: WalkRoutes; /** 화면 헤더에 제목이 있어 시트에서는 뺀다 */ titleInHeader?: boolean }) {
+function Summary({ course, routes, time, cancelled, sender, titleInHeader = false }: { sender: string | null; course: SavedCourse; routes: WalkRoutes; time: string | null; cancelled: boolean; /** 화면 헤더에 제목이 있어 시트에서는 뺀다 */ titleInHeader?: boolean }) {
   const styles = useThemedStyles(makeStyles);
-  const date = formatCourseDate(course.date);
+  const date = whenLabel(course.date, time);
   const total = totalText(course.stops.map((x) => x.leg_distance_m), course.transport, routes);
   const progress = reviewProgress(course);
   const meta = [
+    cancelled ? '취소된 약속' : null,
     date ?? '날짜 미정',
     course.region,
-    TRANSPORT_LABEL[course.transport],
+    hasLegs(course) ? TRANSPORT_LABEL[course.transport] : null,
     course.partySize ? `${course.partySize >= 5 ? '5명 이상' : `${course.partySize}명`}` : null,
   ]
     .filter(Boolean)
@@ -928,12 +1187,13 @@ function Summary({ course, routes, titleInHeader = false }: { course: SavedCours
     <View style={styles.summary}>
       {titleInHeader ? null : (
         <Text style={styles.title} numberOfLines={1} accessibilityRole="header">
-          {course.title}
+          {courseName(course)}
         </Text>
       )}
+      {sender && !cancelled ? <Text style={styles.meta}>{`${sender} 님이 보냈어요`}</Text> : null}
       <Text style={titleInHeader ? styles.summaryMain : styles.meta}>{meta}</Text>
       <Text style={styles.meta}>
-        {`장소 ${course.stops.length}곳${total ? ` · ${total}` : ''} · 후기 ${progress.done}/${progress.total}`}
+        {`장소 ${course.stops.length}곳${total && hasLegs(course) ? ` · ${total}` : ''} · 후기 ${progress.done}/${progress.total}`}
         {course.status === 'done' ? ' · 다녀옴' : ''}
       </Text>
     </View>
@@ -981,7 +1241,7 @@ function ReviewView({
           />
         </View>
       ) : null}
-      <PressableScale feedback="link" accessibilityRole="button" accessibilityLabel={`${stop.place_name} 후기 고치기`} onPress={onEdit} hitSlop={spacing.sm}>
+      <PressableScale feedback="link" accessibilityRole="button" accessibilityLabel={`${stop.place_name} 후기 고치기`} onPress={onEdit} hitSlop={spacing.sm} style={styles.editButton}>
         <Text style={styles.link}>후기 고치기</Text>
       </PressableScale>
     </View>
@@ -1011,12 +1271,13 @@ const makeStyles = (c: Colors) =>
     muted: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textSecondary },
     meta: { fontSize: fontSize.caption, color: c.textTertiary },
     review: { gap: spacing.xs, backgroundColor: c.surfaceMuted, borderRadius: radius.md, padding: spacing.md },
-    stars: { fontSize: fontSize.bodyLarge, color: c.accent },
+    stars: { fontSize: fontSize.bodyLarge, color: c.accentText },
     link: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.accentText },
     activeCard: { borderColor: c.accent },
     switchRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.md },
     switchLabel: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.textPrimary },
     activeTitle: { fontSize: fontSize.bodyLarge, fontWeight: fontWeight.bold, color: c.accentText },
-    deleteButton: { alignSelf: 'center', paddingVertical: spacing.md, paddingHorizontal: spacing.lg },
+    editButton: { alignSelf: 'flex-start', minHeight: size.minTouch, justifyContent: 'center' },
+    deleteButton: { alignSelf: 'center', minHeight: size.minTouch, justifyContent: 'center', paddingVertical: spacing.md, paddingHorizontal: spacing.lg },
     deleteText: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.danger },
   });

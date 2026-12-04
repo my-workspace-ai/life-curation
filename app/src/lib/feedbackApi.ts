@@ -62,3 +62,13 @@ export const loadFeedback = (before: number | null): Promise<AdminResult<Feedbac
 
 export const setFeedbackDone = (id: number, done: boolean): Promise<AdminResult<boolean>> =>
   adminRpc('admin_set_feedback_done', { p_id: id, p_done: done }, (d) => d === true);
+
+let sentAt: number | null = null;
+/** 설정으로 돌아온 뒤에도 보냈는지 알 수 있게 앱이 켜져 있는 동안 잠깐 기억한다 */
+const SENT_SHOWN_MS = 60_000;
+export const feedbackSent = {
+  mark: () => {
+    sentAt = Date.now();
+  },
+  recent: () => sentAt !== null && Date.now() - sentAt < SENT_SHOWN_MS,
+};

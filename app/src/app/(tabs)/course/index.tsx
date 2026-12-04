@@ -12,7 +12,8 @@ import {
   classifyCourseError,
   describeCourseError,
   selectCoursesWithFallback,
-  formatCourseDate,
+  courseName,
+  hasLegs,
   reviewProgress,
   SLOT_LABEL,
   splitCourses,
@@ -20,9 +21,16 @@ import {
   TRANSPORT_LABEL,
   type SavedCourse,
 } from '@/lib/course';
-import { formatDistance } from '@/lib/nearby';
+import { authDeps } from '@/lib/auth';
+import type { FriendState } from '@/lib/friends';
+import { friendsApi } from '@/lib/friendsApi';
+import { withNames } from '@/lib/homeNext';
+import { ownCoursesReady } from '@/lib/ownCoursesStore';
+import { loosePlans, planDateOf, planName, pollsClient, pollsReady, decidedPlaceIds, withPollsAuth, type OwnerPoll } from '@/lib/polls';
+import { readVisits } from '@/lib/pollVisits';
 import { peekInbox } from '@/lib/receivedApi';
-import { changedPlans, receivedRoute } from '@/lib/receivedPlans';
+import { cancelledCourseIds, changedPlans, receivedRoute, receivedTimes } from '@/lib/receivedPlans';
+import { timedStops, whenLabel } from '@/lib/planTime';
 import { supabase } from '@/lib/supabase';
 import { useForegroundFocus } from '@/lib/useForegroundFocus';
 import { fontSize, fontWeight, lineHeight, radius, spacing, type Colors } from '@/theme/tokens';
@@ -95,6 +103,12 @@ function CourseList() {
   const [courses, setCourses] = useState<SavedCourse[] | null>(null);
   /** 다시 담아야 하는 바뀐 약속의 코스 */
   const [changed, setChanged] = useState<ReadonlySet<string>>(new Set());
+  /** 취소된 담은 약속의 코스와 담은 약속의 시간 */
+  const [cancelled, setCancelled] = useState<ReadonlySet<string>>(new Set());
+  const [times, setTimes] = useState<ReadonlyMap<string, string>>(new Map());
+  /** 코스로 만들지 않은 내 약속과 보낸 친구 */
+  const [plans, setPlans] = useState<OwnerPoll[]>([]);
+  const [friends, setFriends] = useState<FriendState['friends']>([]);
   const [error, setError] = useState<{ title: string; message: string } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -119,8 +133,23 @@ function CourseList() {
     setError(null);
     const list = toSavedCourses(data);
     setCourses(list);
+    void (async () => {
+      if (!(await pollsReady.check())) return;
+      const r = await withPollsAuth((t) => pollsClient.mine(t), authDeps);
+      if (mine !== turn.current || !r.ok) return;
+      const [visits] = await Promise.all([readVisits(decidedPlaceIds(r.polls)), ownCoursesReady()]);
+      if (mine !== turn.current) return;
+      const loose = loosePlans(r.polls, visits, data);
+      setPlans(loose);
+      if (!loose.some((p) => p.sentPairIds?.length)) return;
+      const s = await friendsApi.state();
+      if (mine === turn.current && s.ok) setFriends(s.value.friends);
+    })().catch(() => undefined);
     const box = list.some((c) => c.receivedToken && c.status === 'planned') ? await peekInbox().catch(() => null) : null;
-    if (mine === turn.current && box) setChanged(new Set(changedPlans(box).map((p) => p.courseId)));
+    if (mine !== turn.current || !box) return;
+    setChanged(new Set(changedPlans(box).map((p) => p.courseId)));
+    setCancelled(cancelledCourseIds(box));
+    setTimes(receivedTimes(box));
   }, []);
 
   useForegroundFocus(load, NOOP);
@@ -131,7 +160,11 @@ function CourseList() {
     setRefreshing(false);
   };
 
-  const { upcoming, past } = splitCourses(courses ?? []);
+  const split = splitCourses(courses ?? []);
+  const isCancelled = (c: SavedCourse) => c.receivedCancelled === true || cancelled.has(c.id);
+  const upcoming = split.upcoming.filter((c) => !isCancelled(c));
+  const past = split.past.filter((c) => !isCancelled(c) || c.status === 'done');
+  const ended = [...split.upcoming, ...split.past].filter((c) => isCancelled(c) && c.status !== 'done');
 
   return (
     <ScrollView
@@ -158,19 +191,26 @@ function CourseList() {
 
       {courses === null && !error ? <ActivityIndicator color={colors.accent} accessibilityLabel="코스 불러오는 중" /> : null}
 
-      {courses !== null && courses.length === 0 ? (
+      {courses !== null && courses.length === 0 && plans.length === 0 ? (
         <Text style={styles.muted}>아직 만든 코스가 없어요.</Text>
       ) : null}
 
-      {upcoming.length > 0 ? <Section title="다가오는 코스" courses={upcoming} changed={changed} /> : null}
-      {past.length > 0 ? <Section title="지난 코스" courses={past} changed={changed} past /> : null}
+      {plans.length > 0 ? (
+        <Appear style={styles.section}>
+          <Text style={styles.sectionTitle} accessibilityRole="header">보낸 약속</Text>
+          {plans.map((p) => <PlanRow key={p.id} plan={p} friends={friends} />)}
+        </Appear>
+      ) : null}
+      {upcoming.length > 0 ? <Section title="다가오는 코스" courses={upcoming} changed={changed} cancelled={cancelled} times={times} /> : null}
+      {past.length > 0 ? <Section title="지난 코스" courses={past} changed={changed} cancelled={cancelled} times={times} past /> : null}
+      {ended.length > 0 ? <Section title="취소된 약속" courses={ended} changed={changed} cancelled={cancelled} times={times} /> : null}
     </ScrollView>
   );
 }
 
 const NOOP = () => {};
 
-function Section({ title, courses, changed, past = false }: { title: string; courses: SavedCourse[]; changed: ReadonlySet<string>; past?: boolean }) {
+function Section({ title, courses, changed, cancelled, times, past = false }: { title: string; courses: SavedCourse[]; changed: ReadonlySet<string>; cancelled: ReadonlySet<string>; times: ReadonlyMap<string, string>; past?: boolean }) {
   const styles = useThemedStyles(makeStyles);
   return (
     <Appear style={styles.section}>
@@ -178,33 +218,44 @@ function Section({ title, courses, changed, past = false }: { title: string; cou
         {title}
       </Text>
       {courses.map((c) => (
-        <CourseRow key={c.id} course={c} changedToken={changed.has(c.id) ? c.receivedToken ?? null : null} past={past} />
+        <CourseRow key={c.id} course={c} changedToken={changed.has(c.id) ? c.receivedToken ?? null : null} cancelled={c.receivedCancelled === true || cancelled.has(c.id)} time={times.get(c.id) ?? null} past={past} />
       ))}
     </Appear>
   );
 }
 
-function CourseRow({ course, changedToken, past }: { course: SavedCourse; /** 바뀐 약속의 링크 token */ changedToken: string | null; past: boolean }) {
+/** 한 곳으로 만든 내 약속. 누르면 약속을 연다 */
+function PlanRow({ plan, friends }: { plan: OwnerPoll; friends: FriendState['friends'] }) {
   const styles = useThemedStyles(makeStyles);
-  const date = formatCourseDate(course.date);
-  const distance = formatDistance(course.totalDistanceM);
-  const route = course.stops.map((s) => `${SLOT_LABEL[s.slot]} ${s.place_name}`).join(' → ');
+  const meta = [whenLabel(planDateOf(plan), plan.planTime) ?? '날짜 미정', withNames((plan.sentPairIds ?? []).map((id) => friends.find((f) => f.id === id)?.nickname))].filter(Boolean).join(' · ');
+  return (
+    <PressableScale feedback="card" accessibilityRole="button" accessibilityLabel={`${planName(plan)}, ${meta}`} accessibilityHint="약속을 열어요" onPress={() => router.push(`/poll/${plan.id}`)} style={styles.card}>
+      <Text style={styles.rowTitle}>{planName(plan)}</Text>
+      <Text style={styles.meta}>{meta}</Text>
+    </PressableScale>
+  );
+}
+
+function CourseRow({ course, changedToken, cancelled, time, past }: { course: SavedCourse; /** 바뀐 약속의 링크 token */ changedToken: string | null; cancelled: boolean; time: string | null; past: boolean }) {
+  const styles = useThemedStyles(makeStyles);
+  const date = whenLabel(course.date, time);
+  const route = timedStops(course.stops, time).map((s) => `${SLOT_LABEL[s.slot]} ${s.place_name}`).join(' → ');
   const progress = reviewProgress(course);
-  const meta = [date ?? '날짜 미정', course.region, TRANSPORT_LABEL[course.transport], distance ? `총 ${distance}` : null]
+  const meta = [date ?? '날짜 미정', course.region, hasLegs(course) ? TRANSPORT_LABEL[course.transport] : null]
     .filter(Boolean)
     .join(' · ');
   return (
     <PressableScale
       feedback="card"
       accessibilityRole="button"
-      accessibilityLabel={`${changedToken ? '바뀐 약속, ' : ''}${course.title}, ${meta}${past ? `, 후기 ${progress.done}/${progress.total}` : ''}`}
+      accessibilityLabel={`${cancelled ? '취소된 약속, ' : changedToken ? '바뀐 약속, ' : ''}${courseName(course)}, ${meta}${past ? `, 후기 ${progress.done}/${progress.total}` : ''}`}
       accessibilityHint={changedToken ? '바뀐 약속을 보고 다시 담아요' : '코스를 열어 장소와 후기를 봐요'}
       onPress={() => router.push((changedToken ? receivedRoute(changedToken) : `/course/${course.id}`) as never)}
       style={styles.card}
     >
       <View style={styles.rowHeader}>
-        <Text style={styles.rowTitle}>{course.title}</Text>
-        {changedToken ? <Text style={styles.doneBadge}>바뀐 약속</Text> : null}
+        <Text style={styles.rowTitle}>{courseName(course)}</Text>
+        {cancelled ? <Text style={styles.doneBadge}>취소된 약속</Text> : changedToken ? <Text style={styles.doneBadge}>바뀐 약속</Text> : null}
         {course.isPublic ? <Text style={styles.doneBadge}>공개</Text> : null}
         {course.status === 'done' ? <Text style={styles.doneBadge}>다녀옴</Text> : null}
       </View>

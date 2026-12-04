@@ -11,17 +11,22 @@ import { KeyboardBlock, KeyboardFormScroll } from '@/components/KeyboardForm';
 import { LoginPrompt } from '@/components/LoginPrompt';
 import { Message } from '@/components/Message';
 import { PollPlaceCard, TextLink } from '@/components/PollPlaceCard';
+import { LinkRow, TextLink as ActionLink } from '@/components/friends/FriendUi';
+import { useSendPlan, type SendChoice } from '@/components/SendPlan';
 import { PromptInput } from '@/components/PromptInput';
 import { authDeps, useSession } from '@/lib/auth';
 import { haptic } from '@/lib/haptics';
 import {
+  candidateLine,
   addPick, areaNotice, clearPollDraft, describePollsFailure, EMPTY_CONDITIONS, keepPollDraft, KEYWORD_MAX, manualNames, mergeConditions, newRequestId, OPTIONS_MAX, OPTIONS_MIN, parseNotice, PINNED_COLUMNS, pinnedCandidates, POLL_KIND_LABEL, POLL_KINDS,
-  pollsClient, readPollDraft, REGION_MAX, regionChoices, removePick, savedIds, swapPick, syncSaved, takeHandoff, takeHandoffPrompt, withPinned, withPollsAuth, handoffLabel, type Candidate, type Conditions, type HandoffKind, type KakaoState, type Picks, type PollKind,
+  pollsClient, readPollDraft, REGION_MAX, regionChoices, removePick, savedIds, swapPick, syncSaved, withoutPlanned, type OwnerPoll, takeHandoff, takeHandoffPrompt, withPinned, withPollsAuth, handoffLabel, type Candidate, type Conditions, type HandoffKind, type KakaoState, type Picks, type PollKind,
   type SignedRegion,
 } from '@/lib/polls';
+import { planRoute, pollRoute } from '@/lib/directPlan';
 import { planSaved } from '@/lib/planReminderSync';
 import { sharePoll } from '@/lib/pollShare';
-import { supabase } from '@/lib/supabase';
+import { toPostPhotos } from '@/lib/postPhotos';
+import { supabase, SUPABASE_URL } from '@/lib/supabase';
 import { fontSize, fontWeight, lineHeight, radius, size, spacing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
@@ -59,12 +64,12 @@ function NewPoll({ userId }: { userId: string }) {
   // 홈에서 넘긴 문장과 둘 다 찜한 곳에서 넘긴 장소만 자동으로 실행한다 (외부 링크로 열면 빈 입력칸이나 고르던 후보)
   const [start] = useState(() => {
     const text = takeHandoffPrompt() ?? '';
-    const { ids: places, kind } = takeHandoff();
+    const { ids: places, kind, friend } = takeHandoff();
     const kept = places.length === 0 ? readPollDraft(userId) : null;
     // 같은 문장을 다시 눌렀으면 Claude를 호출하지 않고 고르던 후보를 다시 보여 준다
-    return { text, places, kind, draft: kept && (text === '' || (kept.picks && text === kept.text)) ? kept : null };
+    return { text, places, kind, friend, draft: kept && (text === '' || (kept.picks && text === kept.text)) ? kept : null };
   });
-  const { draft } = start;
+  const { draft, friend } = start;
   const { scheme, colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const [text, setText] = useState(draft?.text ?? start.text);
@@ -102,6 +107,29 @@ function NewPoll({ userId }: { userId: string }) {
   const condRef = useRef(cond);
   condRef.current = cond;
 
+  /** 이미 정한 약속. 읽지 못하면 비워 두고 추천에서 빼지 않는다 */
+  const planned = useRef<Promise<OwnerPoll[]>>(Promise.resolve([]));
+  useEffect(() => {
+    planned.current = withPollsAuth((t) => pollsClient.mine(t), authDeps).then((r) => (r.ok ? r.polls : [])).catch(() => []);
+  }, []);
+  /** 저장한 후보의 사진 (장소 id별). 읽지 못하면 사진 없이 보여 준다 */
+  const [photos, setPhotos] = useState<ReadonlyMap<string, string>>(new Map());
+  const savedKey = picks ? savedIds(picks).join() : '';
+  useEffect(() => {
+    if (!supabase || savedKey === '') return;
+    let live = true;
+    void supabase.from('places').select('id,posts(id,thumbnail_path,thumbnail_source_url)').in('id', savedKey.split(',')).then(({ data }) => {
+      if (!live || !data) return;
+      const rows = data as unknown as Array<{ id: string; posts: Record<string, unknown> | null }>;
+      const byPost = toPostPhotos(rows.map((r) => r.posts), SUPABASE_URL);
+      setPhotos(new Map(rows.flatMap((r) => {
+        const url = byPost.get(String(r.posts?.id));
+        return url ? [[r.id, url] as const] : [];
+      })));
+    });
+    return () => { live = false; };
+  }, [savedKey]);
+
   useEffect(() => {
     void (async () => {
       const r = await supabase?.from('places').select('address').not('address', 'is', null).limit(500);
@@ -116,6 +144,7 @@ function NewPoll({ userId }: { userId: string }) {
     setError(null);
     setPicks(null);
     const r = await withPollsAuth((t) => pollsClient.recommend(c, t), authDeps);
+    const polls = await planned.current;
     if (mine !== turn.current) return;
     setBusy(null);
     if (!r.ok) {
@@ -125,7 +154,7 @@ function NewPoll({ userId }: { userId: string }) {
     setKakao(r.kakao);
     setArea(r.area);
     setRegion(r.region);
-    const next = withPinned(pinnedRef.current, { picked: r.candidates, spares: r.spares });
+    const next = withPinned(pinnedRef.current, withoutPlanned({ picked: r.candidates, spares: r.spares }, polls, pinnedRef.current));
     if (next.picked.length === 0) {
       setError({ title: '조건에 맞는 곳을 찾지 못했어요', message: '동네 이름을 역이나 동으로 바꾸거나 종류를 넓혀 보세요.', at });
       return;
@@ -231,7 +260,11 @@ function NewPoll({ userId }: { userId: string }) {
   const regionOptions = useMemo(() => regions.map((r) => ({ value: r, label: r, accessibilityLabel: `지역 ${r}` })), [regions]);
 
   // 응답을 받지 못해 다시 보내도 투표가 두 개 생기지 않도록 같은 후보에는 같은 요청 id를 사용한다
-  const send = async (confirmedPlaceIds: string[]) => {
+  const choosing = useRef(false);
+  const sender = useSendPlan({ poll: null, draft: friend === null, onPoll: () => undefined, here: () => focused.current });
+  /** 앱 친구가 있으면 친구를 고르는 것이 먼저다 */
+  const toApp = friend !== null || sender.toApp;
+  const send = async (confirmedPlaceIds: string[], to: SendChoice) => {
     if (!picks || !region || sending.current) return;
     sending.current = true;
     setBusy('send');
@@ -252,9 +285,12 @@ function NewPoll({ userId }: { userId: string }) {
     sent.current = true;
     clearPollDraft();
     if (focused.current) {
-      await sharePoll(r.poll);
-      router.replace(`/poll/${r.poll.id}`);
-      void planSaved(r.poll.date);
+      // 친구 화면에서 시작했으면 그 친구의 앱으로 보내고, 보낼 수 없는 서버면 공유 창을 연다
+      let share = to.link || to.pairIds.length === 0 || !Array.isArray(r.poll.votePairIds);
+      if (to.pairIds.length > 0 && Array.isArray(r.poll.votePairIds)) await sender.deliver(r.poll, to.pairIds, () => { share = true; });
+      if (share && focused.current) await sharePoll(r.poll);
+      router.replace(pollRoute(r.poll.id, friend?.id ?? null) as never);
+      void planSaved(r.poll.date, false);
     }
     sending.current = false;
     setBusy(null);
@@ -276,18 +312,22 @@ function NewPoll({ userId }: { userId: string }) {
       : null;
   };
 
-  const onSend = () => {
-    if (!picks) return;
+  const onSend = async (link: boolean) => {
+    if (!picks || sending.current || choosing.current) return;
+    choosing.current = true;
+    const to: SendChoice | null = link ? { pairIds: [], link: true } : friend ? { pairIds: [friend.id], link: false } : await sender.choose();
+    choosing.current = false;
+    if (to === null) return;
     const manual = manualNames(picks.picked);
     const manualIds = picks.picked.filter((c) => c.manual).map((c) => c.place_id).filter((v): v is string => v !== null);
     if (manual.length === 0) {
-      void send([]);
+      void send([], to);
       return;
     }
     Alert.alert(
       '이 장소를 공개해도 될까요?',
       `직접 추가하거나 고친 곳: ${manual.join(', ')}\n\n링크를 받은 사람은 이름과 주소를 볼 수 있으니 집이나 회사 주소라면 빼 주세요.`,
-      [{ text: '돌아가기', style: 'cancel' }, { text: '공개하고 보내기', onPress: () => void send(manualIds) }],
+      [{ text: '돌아가기', style: 'cancel' }, { text: '공개하고 보내기', onPress: () => void send(manualIds, to) }],
     );
   };
 
@@ -310,6 +350,8 @@ function NewPoll({ userId }: { userId: string }) {
   };
 
   const count = picks?.picked.length ?? 0;
+  /** 저장한 한 곳만 남았으면 투표 없이 보낼 수 있다 */
+  const onlyId = count === 1 ? picks?.picked[0].place_id ?? null : null;
   const savedCount = picks?.picked.filter((c) => c.source === 'saved').length ?? 0;
 
   const notice = (at: Notice['at']) => (error?.at === at ? <Message tone="error" title={error.title} body={error.message} /> : null);
@@ -392,17 +434,21 @@ function NewPoll({ userId }: { userId: string }) {
           {areaNotice(area) ? <Text style={styles.hint}>{areaNotice(area)}</Text> : null}
           {kakao !== 'ok' ? <Text style={styles.hint}>카카오 검색 결과를 모두 가져오지 못해 찾은 곳만 보여 드려요.</Text> : null}
           {picks.picked.map((c, i) => (
-            <PollPlaceCard key={`${c.source}-${c.place_id ?? c.place_name}-${c.address ?? ''}`} place={c} line={c.reason} badge={pinned.some((p) => p.place_id === c.place_id) ? handoffLabel(start.kind) : c.source === 'saved' ? '저장한 곳' : undefined}>
+            <PollPlaceCard key={`${c.source}-${c.place_id ?? c.place_name}-${c.address ?? ''}`} place={c} line={candidateLine(c) || undefined} photo={c.place_id ? photos.get(c.place_id) : null} badge={pinned.some((p) => p.place_id === c.place_id) ? handoffLabel(start.kind) : c.source === 'saved' ? '저장한 곳' : undefined}>
               <TextLink label="바꾸기" a11y={`${c.place_name} 다른 곳으로 바꾸기`} disabled={busy !== null || picks.spares.length === 0} onPress={() => drop(c, swapPick(picks, i))} />
               <TextLink label="빼기" a11y={`${c.place_name} 후보에서 빼기`} disabled={busy !== null} onPress={() => drop(c, removePick(picks, i))} />
             </PollPlaceCard>
           ))}
           {count < OPTIONS_MAX && picks.spares.length > 0 ? <Button label="후보 하나 더 넣기" variant="secondary" disabled={busy !== null} onPress={() => setPicks(addPick(picks))} /> : null}
           {count < OPTIONS_MIN ? <Text style={styles.hint}>투표로 보내려면 후보가 {OPTIONS_MIN}곳 이상 있어야 해요.</Text> : null}
-          <Text style={styles.hint}>링크를 받은 사람은 장소의 이름, 주소, 종류, 지도 링크를 볼 수 있어요. 내 이름과 메모, 저장한 영상은 보이지 않아요. 약속 날짜가 끝나거나 7일이 지나면 마감해요. 만든 지 14일이 지나면 링크가 열리지 않고, 장소와 날짜를 정한 약속은 날짜 3일 뒤까지 열려요. 그 뒤에는 투표를 순서대로 지워요.</Text>
-          <Button label={busy === 'send' ? '링크 만드는 중…' : '투표로 보내기'} onPress={onSend} disabled={busy !== null || count < OPTIONS_MIN} accessibilityHint="투표 링크를 만들고 카카오톡 같은 앱으로 공유해요" />
+          {onlyId ? <Button label="같이 가자고 하기" disabled={busy !== null} onPress={() => router.push(planRoute({ placeId: onlyId }, friend?.id ?? null) as never)} /> : null}
+          <Text style={styles.hint}>링크를 받은 사람은 장소의 이름, 주소, 종류, 지도 링크를 볼 수 있어요. 내 이름과 메모, 저장한 영상은 보이지 않아요.</Text>
+          <Button label={busy === 'send' ? (toApp ? '보내는 중…' : '링크 만드는 중…') : friend ? `${friend.nickname} 님에게 투표 보내기` : toApp ? '친구에게 보내기' : '투표로 보내기'} variant={onlyId ? 'secondary' : 'primary'} onPress={() => void onSend(false)} disabled={busy !== null || count < OPTIONS_MIN || sender.looking} accessibilityHint={toApp ? '투표를 만들어 친구의 앱으로 보내요' : '투표 링크를 만들고 카카오톡 같은 앱으로 공유해요'} />
+          {toApp ? <LinkRow><ActionLink label="링크로 보내기" accessibilityLabel="친구의 앱 대신 투표 링크로 보내기" disabled={busy !== null || count < OPTIONS_MIN} onPress={() => void onSend(true)} /></LinkRow> : null}
+          <Text style={styles.small}>약속 날짜가 끝나거나 7일이 지나면 마감해요. 만든 지 14일이 지나면 링크가 열리지 않고, 장소와 날짜를 정한 약속은 날짜 3일 뒤까지 열려요. 그 뒤에는 투표를 순서대로 지워요.</Text>
         </View>
       ) : null}
+      {sender.status(() => undefined)}
       {notice('send')}
     </KeyboardFormScroll>
   );
@@ -424,6 +470,7 @@ const makeStyles = (c: Colors) =>
     block: { gap: spacing.lg },
     section: { gap: spacing.md },
     sectionTitle: { fontSize: fontSize.bodyLarge, fontWeight: fontWeight.bold, color: c.textPrimary },
+    small: { fontSize: fontSize.caption, lineHeight: lineHeight.body, color: c.textTertiary },
     hint: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textSecondary },
     field: { gap: spacing.sm },
     label: { fontSize: fontSize.caption, fontWeight: fontWeight.semibold, color: c.textSecondary },

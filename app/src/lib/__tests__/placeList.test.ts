@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { captionTitle, placeSubtitle, postSummaryParts, previewPlaces } from '../placeList.ts';
-import { matchedPlaceIndices } from '../postFilter.ts';
-import type { SavedPlace } from '../myPosts.ts';
+import { filterPlaces } from '../postFilter.ts';
+import type { SavedPlace, SavedPost } from '../myPosts.ts';
 
 const place = (name: string, address: string | null, category: string | null, visitedAt: string | null = null): SavedPlace => ({
   id: `id-${name}`,
@@ -91,19 +91,20 @@ test('previewPlaces: 숨길 장소가 1곳만 남으면 전부 보인다', () =>
   assert.deepEqual(previewPlaces(5, { expanded: false, matched: [1, 2, 3, 4] }), { indices: [0, 1, 2, 3, 4], hidden: 0 });
 });
 
-test('matchedPlaceIndices: 칩 조건은 한 장소가 함께, 검색어는 장소 이름·주소', () => {
-  const post = {
+test('filterPlaces: 칩 조건은 한 장소가 함께, 검색어는 장소 이름·주소·캡션', () => {
+  const post: SavedPost = {
+    id: 'p', platform: 'youtube', sourceUrl: null, caption: '캡션에만 있는 말', thumbnailPath: null, thumbnailUrl: null, createdAt: null,
     places: [
       place('카페 A', '서울 성동구 1', '카페'),
       place('식당 B', '서울 성동구 2', '한식'),
       place('카페 C', '서울 중구 3', '카페', '2026-12-01T00:00:00Z'),
     ],
   };
-  assert.deepEqual(matchedPlaceIndices(post, {}), []);
-  assert.deepEqual(matchedPlaceIndices(post, { category: '카페' }), [0, 2]);
-  assert.deepEqual(matchedPlaceIndices(post, { category: '카페', region: '서울 성동구' }), [0]);
-  assert.deepEqual(matchedPlaceIndices(post, { visit: 'visited' }), [2]);
-  assert.deepEqual(matchedPlaceIndices(post, { query: '식당' }), [1]);
-  assert.deepEqual(matchedPlaceIndices(post, { query: '중구' }), [2]);
-  assert.deepEqual(matchedPlaceIndices(post, { query: '캡션에만 있는 말' }), []);
+  assert.deepEqual(filterPlaces([post], {}).map((h) => h.index), [0, 1, 2]);
+  assert.deepEqual(filterPlaces([post], { category: '카페' }).map((h) => h.index), [0, 2]);
+  assert.deepEqual(filterPlaces([post], { category: '카페', region: '서울 성동구' }).map((h) => h.index), [0]);
+  assert.deepEqual(filterPlaces([post], { visit: 'visited' }).map((h) => h.index), [2]);
+  assert.deepEqual(filterPlaces([post], { query: '식당' }).map((h) => h.index), [1]);
+  assert.deepEqual(filterPlaces([post], { query: '중구' }).map((h) => h.index), [2]);
+  assert.deepEqual(filterPlaces([post], { query: '캡션에만 있는 말' }).map((h) => h.index), [0, 1, 2]);
 });

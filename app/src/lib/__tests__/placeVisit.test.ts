@@ -191,16 +191,16 @@ test('setPlaceVisit: 오류 분류, 예외는 retry, 행이 없으면 요청 상
   });
 });
 
-test('가 봤어요를 지우면 옛 예정일과 시듦을 다시 센 시각이 남지 않는다', async () => {
+test('가 봤어요를 지우면 예정일은 비우고 시듦의 기준은 그대로 둔다', async () => {
   const p = post([{ ...place('a'), visitedAt: '2026-11-01T00:00:00Z', visitNote: null, drawerOn: '2026-11-20', fadeFrom: '2026-10-01T00:00:00Z' }]);
   const before = visitOf(p.places[0]);
   const now = new Date('2026-12-02T00:00:00Z');
   const shown = withVisit(p, 'a', optimisticVisit(before, false, null, now)).places[0];
-  assert.deepEqual([shown.visitedAt, shown.drawerOn, shown.fadeFrom], [null, null, now.toISOString()]);
-  const r = await setPlaceVisit(async () => ({ data: { visited_at: null, visit_note: null, drawer_on: '2027-01-09', fade_from: '2026-12-02T00:00:01Z' }, error: null }), 'a', false, null);
+  assert.deepEqual([shown.visitedAt, shown.drawerOn, shown.fadeFrom], [null, null, '2026-10-01T00:00:00Z']);
+  const r = await setPlaceVisit(async () => ({ data: { visited_at: null, visit_note: null, drawer_on: '2026-11-20', fade_from: '2026-10-01T00:00:00Z' }, error: null }), 'a', false, null);
   assert.ok(r.ok);
   const done = withVisit(p, 'a', { ...before, ...r.visit }).places[0];
-  assert.deepEqual([done.drawerOn, done.fadeFrom], ['2027-01-09', '2026-12-02T00:00:01Z']);
+  assert.deepEqual([done.drawerOn, done.fadeFrom], ['2026-11-20', '2026-10-01T00:00:00Z']);
   // 실패하면 바꾸기 전 값으로
   assert.deepEqual(withVisit(withVisit(p, 'a', optimisticVisit(before, false, null, now)), 'a', before).places[0], p.places[0]);
   // 서랍 열이 없는 서버의 응답에는 값이 없다

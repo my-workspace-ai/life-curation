@@ -375,8 +375,8 @@ export const courseMap = {
   badgeMaxFontScale: 1.2,
   /** 방향 화살표 원 지름 */
   arrow: 20,
-  /** 핀이 화면 가장자리·시트에 붙지 않게 두는 여백 */
-  edge: { top: 64, side: 48, bottom: 28 },
+  /** 핀이 화면 가장자리·시트에 붙지 않게 두는 여백. 위는 "전체 보기" 버튼(12 + 44) 아래에 고른 핀(36 + 6)까지 들어오는 높이 */
+  edge: { top: 104, side: 48, bottom: 28 },
   /** 작은 지도 미리보기 높이와 안쪽 여백 */
   previewHeight: 200,
   previewEdge: { top: 48, side: 48, bottom: 24 },
@@ -391,6 +391,9 @@ export const courseMap = {
   /** 타임라인 세로줄 굵기 */
   railWidth: 2,
 } as const;
+
+/** 내 장소 지도 (components/SavedMap.ios.tsx): 이름표 핀의 절반이 들어오는 옆 여백, 아래 여백, 이름 최대 너비 */
+export const savedMap = { side: 60, bottom: 24, nameMaxWidth: 84, cardMaxRatio: 0.55, chipsMaxHeight: 184 } as const;
 
 /** 서랍 (components/DrawerEntry.tsx·DrawerRow.tsx). 설계: docs/product/bookmark-drawer.md 8절 */
 export const drawerMotion = {

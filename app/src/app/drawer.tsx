@@ -142,7 +142,7 @@ export default function DrawerScreen() {
                     {taken.length === 1 ? `꺼냈어요: ${taken[0].place.place_name ?? '이름 없는 장소'}` : `${taken.length}곳을 꺼냈어요.`}
                   </Text>
                   <LinkRow>
-                    {taken.length <= OPTIONS_MAX ? <TextLink label="같이 가자고 하기" accessibilityLabel="꺼낸 곳으로 같이 가자고 하기" onPress={() => void ask()} /> : null}
+                    {taken.length <= OPTIONS_MAX ? <TextLink label={taken.length > 1 ? '투표로 정하기' : '같이 가자고 하기'} accessibilityLabel={taken.length > 1 ? '꺼낸 곳 중에 투표로 정하기' : '꺼낸 곳으로 같이 가자고 하기'} onPress={() => void ask()} /> : null}
                     <TextLink label="닫기" accessibilityLabel="꺼낸 곳 안내 닫기" onPress={() => setTaken([])} />
                   </LinkRow>
                 </View>
@@ -170,7 +170,9 @@ export default function DrawerScreen() {
               <Button label="다시 시도" variant="secondary" onPress={() => void load()} />
             </Message>
           ) : (
-            <Message title="서랍이 비어 있어요" body="저장하고 한 달 넘게 안 간 곳이 이곳으로 내려와요. 지우지 않으니 언제든 다시 꺼낼 수 있어요." />
+            <Message title="서랍이 비어 있어요" body="저장하고 한 달 넘게 안 간 곳이 이곳으로 내려와요. 지우지 않으니 언제든 다시 꺼낼 수 있어요.">
+              <Button label="내 장소 보기" variant="secondary" onPress={() => router.dismissTo('/my')} />
+            </Message>
           )
         }
         renderSectionHeader={({ section }) => (

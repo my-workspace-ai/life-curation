@@ -21,13 +21,15 @@ import { PLATFORM_LABEL } from '@/lib/analyzeClient';
 import { authDeps, useSession } from '@/lib/auth';
 import { loadSavedPosts } from '@/lib/drawerClient';
 import { refreshDrawerNudges } from '@/lib/drawerNudgeSync';
+import { readPlanEndsNote, refreshPlanReminders } from '@/lib/planReminderSync';
 import { fadeBadgeLabel } from '@/lib/fading';
 import { alertFailure, haptic } from '@/lib/haptics';
 import { canShowNearby } from '@/lib/nearby';
 import { readPlaceDeadlineOf } from '@/lib/placeDeadline';
 import { OPEN_ALL_MAX } from '@/lib/placeList';
-import { formatSavedDate, postHeading, type SavedPlace, type SavedPost } from '@/lib/myPosts';
+import { formatSavedDate, postHeading, THUMBNAIL_BUCKET, userPlaceLabel, type SavedPlace, type SavedPost } from '@/lib/myPosts';
 import {
+  changesPlace,
   describePlacesFailure,
   LIMITS,
   placeInputFromSearchResult,
@@ -67,12 +69,15 @@ type NearbyTarget = { placeId: string; placeName: string };
  * 장소가 2곳 이하면 처음부터 펼쳐 두고, 수정·추가한 장소는 펼친다.
  * 조회·삭제는 supabase-js 직접(RLS), 추가·수정·검색은 places 함수 (docs/api-contract.md).
  * 쿼리 `place=<id>` 이면 그 장소를 펼치고 그곳으로 옮긴다 (알림, 서랍, 코스에서 진입. 이 게시물의 장소일 때만).
+ * `place`와 `note=1`이 함께 오면 다녀온 그 장소의 한 줄 기록 입력칸을 바로 연다.
  * 쿼리 `add=1` 이면 열자마자 추가 시트를 연다 (My Page 의 "장소 추가" 안내에서 진입).
  * 좌표가 있는 장소는 "주변 보기" 시트(places nearby)를 연다. 검색으로 좌표 있는 장소를 추가하면 그 카드 아래에 한 줄 안내를 띄운다.
  * "가 봤어요"는 rpc/set_place_visit 를 supabase-js 로 직접 부른다. 화면을 먼저 바꾸고 실패하면 되돌린다.
  */
 export default function PostScreen() {
-  const params = useLocalSearchParams<{ id: string; add?: string; place?: string }>();
+  const params = useLocalSearchParams<{ id: string; add?: string; place?: string; note?: string }>();
+  /** 한 줄 기록 입력칸까지 연다 */
+  const noteParam = params.note === '1';
   const placeParam = typeof params.place === 'string' ? params.place : null;
   const postId = typeof params.id === 'string' ? params.id : '';
   const session = useSession();
@@ -104,6 +109,7 @@ export default function PostScreen() {
   const [visitBusy, setVisitBusy] = useState<ReadonlySet<string>>(() => new Set());
   const [composer, setComposer] = useState<({ placeId: string } & VisitComposer) | null>(null);
   const [visitNotice, setVisitNotice] = useState<({ placeId: string } & VisitNotice) | null>(null);
+  const [deletingPost, setDeletingPost] = useState(false);
   // 펼친 장소 카드 (place id). 처음 읽을 때 장소가 OPEN_ALL_MAX 곳 이하면 모두 펼친다. 수정·추가한 장소는 펼친다
   const [openIds, setOpenIds] = useState<ReadonlySet<string> | null>(null);
 
@@ -156,9 +162,12 @@ export default function PostScreen() {
   useEffect(() => {
     if (!post || placeParam === null || placeParamDone.current) return;
     placeParamDone.current = true;
-    if (!post.places.some((p) => p.id === placeParam)) return;
+    const opened = post.places.find((p) => p.id === placeParam);
+    if (!opened) return;
     setOpenIds((prev) => new Set(prev ?? []).add(placeParam));
     setHighlight((h) => ({ id: placeParam, key: (h?.key ?? 0) + 1 }));
+    // 입력칸에 초점이 오면 KeyboardFormScroll 이 보이는 곳으로 옮긴다
+    if (noteParam && isVisited(opened)) return setComposer({ placeId: placeParam, error: null, saving: false, focus: true });
     // 펼쳐진 뒤의 위치로 옮긴다. 다시 읽어도 취소하지 않는다
     setTimeout(() => {
       const list = scroll.current;
@@ -166,7 +175,7 @@ export default function PostScreen() {
         list?.measureInWindow((_lx, top) => list.scrollTo({ y: Math.max(0, y - top - spacing.lg), animated: true }));
       });
     }, duration.slow);
-  }, [post, placeParam]);
+  }, [post, placeParam, noteParam]);
 
   const toggleOpen = (id: string) =>
     setOpenIds((prev) => {
@@ -271,9 +280,21 @@ export default function PostScreen() {
     return { title: d.title, message: d.message };
   };
 
+  const confirmEdit = (note: string) =>
+    new Promise<boolean>((resolve) => {
+      Alert.alert('이 장소를 고칠까요?', note, [
+        { text: '취소', style: 'cancel', onPress: () => resolve(false) },
+        { text: '고치기', style: 'destructive', onPress: () => resolve(true) },
+      ], { cancelable: false });
+    });
+
   const onSubmit = async (input: PlaceInput): Promise<SubmitError> => {
     if (!editor) return null;
     const target = editor;
+    if (target.mode === 'edit' && target.place.id && changesPlace(target.place, input)) {
+      const note = await readPlanEndsNote([target.place.id]);
+      if (note !== null && !(await confirmEdit(note))) return { title: '아직 저장하지 않았어요', message: '약속을 그대로 두려면 닫기를 눌러 주세요.' };
+    }
     const r =
       target.mode === 'add'
         ? await withPlacesAuth((t) => placesClient.add(post.id, input, t), authDeps)
@@ -293,6 +314,7 @@ export default function PostScreen() {
     }
     if (target.mode === 'edit' && target.place.id) {
       const id = target.place.id;
+      refreshPlanReminders();
       setHighlight((h) => ({ id, key: (h?.key ?? 0) + 1 }));
       setOpenIds((prev) => new Set(prev ?? []).add(id));
     }
@@ -316,10 +338,19 @@ export default function PostScreen() {
     router.push({ pathname: '/post/[id]', params: { id: targetPostId } });
   };
 
+  /** 끝나는 약속을 확인한 뒤 확인 창을 표시한다. 확인하는 동안 다시 누르거나 화면을 떠나면 표시하지 않는다 */
+  const withPlanNote = async (placeIds: readonly string[], body: string, show: (body: string) => void) => {
+    if (asking.current) return;
+    asking.current = true;
+    const note = await readPlanEndsNote(placeIds);
+    asking.current = false;
+    if (visible.current) show(note === null ? body : `${body}\n\n${note}`);
+  };
+
   const onDeletePlace = (place: SavedPlace) => {
     if (!place.id) return;
     const placeId = place.id;
-    Alert.alert(`'${place.place_name}' 장소를 삭제할까요?`, '이 게시물에서만 빠지고, 게시물은 그대로 남아요.', [
+    void withPlanNote([placeId], '이 게시물에서만 빠지고, 게시물은 그대로 남아요.', (body) => Alert.alert(`'${place.place_name}' 장소를 삭제할까요?`, body, [
       { text: '취소', style: 'cancel' },
       {
         text: '삭제',
@@ -327,7 +358,34 @@ export default function PostScreen() {
         // 누르는 즉시 서버에서 지우고, 카드는 날아간 뒤 onPlaceCardRemoved 가 목록에서 뺀다
         onPress: () => void startDeletePlace(placeId),
       },
-    ]);
+    ]));
+  };
+
+  const onDeletePost = () =>
+    void withPlanNote(post.places.flatMap((p) => p.id ?? []), '이 게시물에서 찾은 장소와 서랍에 있는 장소도 함께 삭제돼요.', (body) => Alert.alert('게시물을 삭제할까요?', body, [
+      { text: '취소', style: 'cancel' },
+      { text: '삭제', style: 'destructive', onPress: () => void deletePost() },
+    ]));
+
+  const deletePost = async () => {
+    if (!supabase || deletingPost) return;
+    setDeletingPost(true);
+    const { error: e } = await supabase.from('posts').delete().eq('id', post.id);
+    if (e) {
+      console.log(`[post] delete error=${e.message}`);
+      setDeletingPost(false);
+      alertFailure('삭제하지 못했어요', '잠시 뒤 다시 시도해 주세요.');
+      return;
+    }
+    if (post.thumbnailPath) {
+      // 파일 삭제 실패는 화면에 영향 없음
+      void supabase.storage.from(THUMBNAIL_BUCKET).remove([post.thumbnailPath]).then(({ error: se }) => {
+        if (se) console.log(`[post] thumbnail remove error=${se.message}`);
+      });
+    }
+    void refreshDrawerNudges();
+    refreshPlanReminders();
+    if (visible.current) router.dismissTo('/my');
   };
 
   const setRemoving = (placeId: string, on: boolean) =>
@@ -352,7 +410,7 @@ export default function PostScreen() {
       setRemoving(placeId, false);
       alertFailure('삭제하지 못했어요', '잠시 뒤 다시 시도해 주세요.');
       await load();
-    }
+    } else refreshPlanReminders();
     // 성공: 카드는 계속 날아가고, 끝나면 onPlaceCardRemoved 가 목록에서 뺀다
   };
 
@@ -392,6 +450,7 @@ export default function PostScreen() {
       // 서랍 열이 없는 서버의 응답이면 예정일은 바꾸기 전 값을 사용한다
       setPost((prev) => (prev ? withVisit(prev, placeId, { ...before, ...r.visit }) : prev));
       void refreshDrawerNudges();
+      refreshPlanReminders();
       return r;
     }
     console.log(`[post] visit error=${r.kind}`);
@@ -527,7 +586,7 @@ export default function PostScreen() {
                       composer={composer && composer.placeId === p.id ? composer : null}
                       notice={visitNotice && visitNotice.placeId === p.id ? visitNotice : null}
                       onToggle={() => onToggleVisit(p)}
-                      onOpenComposer={() => p.id && setComposer({ placeId: p.id, error: null, saving: false })}
+                      onOpenComposer={() => p.id && setComposer({ placeId: p.id, error: null, saving: false, focus: true })}
                       onSubmitNote={(text) => onSubmitNote(p, text)}
                       onSkipNote={() => setComposer(null)}
                       onDismissNotice={() => setVisitNotice(null)}
@@ -539,13 +598,13 @@ export default function PostScreen() {
                   }} />
                   {p.id ? (
                     <View style={styles.placeActions}>
-                      {p.origin === 'user' ? <Text style={styles.meta}>직접 고친 장소</Text> : <View />}
+                      {p.origin === 'user' ? <Text style={styles.meta}>{userPlaceLabel(p)}</Text> : <View />}
                       <View style={styles.actionButtons}>
                         <PressableScale
                           feedback="link"
                           accessibilityRole="button"
                           accessibilityLabel={`${p.place_name}, 같이 가자고 하기`}
-                          accessibilityHint="이곳을 넣은 투표를 만들어요"
+                          accessibilityHint="날짜와 친구를 골라 이곳으로 약속을 보내요"
                           onPress={() => void ask(p)}
                           hitSlop={spacing.sm}
                           style={styles.textButton}
@@ -631,6 +690,16 @@ export default function PostScreen() {
             }
           />
           {full ? <Text style={styles.meta}>게시물 하나에는 장소를 {LIMITS.placesPerPost}곳까지 저장할 수 있어요.</Text> : null}
+          <PressableScale
+            feedback="link"
+            accessibilityRole="button"
+            accessibilityState={{ disabled: deletingPost, busy: deletingPost }}
+            disabled={deletingPost}
+            onPress={onDeletePost}
+            style={styles.deletePost}
+          >
+            <Text style={styles.deleteText}>{deletingPost ? '삭제하는 중…' : '게시물 삭제'}</Text>
+          </PressableScale>
         </AnimatedLayout>
       </KeyboardFormScroll>
 
@@ -688,6 +757,7 @@ const makeStyles = (c: Colors) =>
     textButton: { paddingVertical: spacing.sm, paddingHorizontal: spacing.sm },
     link: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.accentText },
     deleteText: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.danger },
+    deletePost: { minHeight: size.minTouch, alignItems: 'center', justifyContent: 'center' },
     hint: {
       flexDirection: 'row',
       alignItems: 'center',

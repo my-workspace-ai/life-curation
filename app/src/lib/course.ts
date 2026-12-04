@@ -4,6 +4,9 @@
  * 설계: docs/product/course-and-review.md
  */
 import type { SavedPost } from './myPosts.ts';
+import { dateDayNumber, dayNumberToDate, localDayNumber } from './localDay.ts';
+import { KST_OFFSET_MINUTES } from './placeDeadline.ts';
+import { isVisited } from './placeVisit.ts';
 import { regionOf } from './postFilter.ts';
 
 // ---- 계약 타입 ----
@@ -28,6 +31,9 @@ export const SET_COURSE_STATUS_RPC = 'set_course_status';
 /** 저장한 코스의 날짜 바꾸기 (20261203020000) */
 export const SET_COURSE_DATE_RPC = 'set_course_date';
 export const SAVE_STOP_REVIEW_RPC = 'save_stop_review';
+
+/** 칸의 출처. 담은 약속의 칸은 만든 사람이 고른 곳이라 근처 추천이 아니다 */
+export const sourceLabel = (source: CourseStop['source'], received = false): string => (source === 'saved' ? '저장한 곳' : received ? '같이 갈 곳' : '근처 추천');
 
 /** 코스 미리보기 한 칸 (서버 CourseStop 그대로, save_course 에 다시 보낸다) */
 export interface CourseStop {
@@ -161,27 +167,39 @@ export interface CourseRegion {
   places: RegionPlace[];
 }
 
+/** 코스 후보가 될 수 있는 저장 장소: id·이름·좌표·동네가 있는 곳 */
+function candidateRows(posts: readonly SavedPost[]) {
+  return posts.flatMap((post) =>
+    post.places.flatMap((place) => {
+      const region = regionOf(place.address);
+      if (!place.id || !place.place_name || typeof place.lat !== 'number' || typeof place.lng !== 'number' || !region) return [];
+      return [{ id: place.id, place, region, key: place.place_name.replace(/\s+/g, '').toLowerCase() }];
+    }),
+  );
+}
+
+/** 후보가 될 저장 장소는 있지만 모두 다녀왔거나 끝났는지 */
+export const noneLeft = (posts: readonly SavedPost[], now: Date = new Date()): boolean => candidateRows(posts).length > 0 && courseRegions(posts, null, now).length === 0;
+
 /**
- * 저장 게시물 → 지역 선택지. 좌표·id 가 있는 장소만, 같은 이름은 한 번만(먼저 나온 것 = 최근 저장).
+ * 저장 게시물 → 지역 선택지. 이미 다녀온 곳, 같은 동네에서 다녀온 곳과 이름이 같은 곳, 코스 날짜(없으면 오늘, 한국) 전에 끝나는 곳은 뺀다
+ * (투표 추천과 같은 기준, supabase/functions/polls/handler.ts).
+ * 좌표·id 가 있는 장소만, 같은 이름은 한 번만(먼저 나온 것 = 최근 저장).
  * 지역당 최대 30곳 (서버 후보 상한). 장소 많은 순, 같으면 지역 이름 순.
  */
-export function courseRegions(posts: readonly SavedPost[]): CourseRegion[] {
+export function courseRegions(posts: readonly SavedPost[], date: string | null = null, now: Date = new Date()): CourseRegion[] {
+  const rows = candidateRows(posts);
+  const visited = new Set(rows.filter((r) => isVisited(r.place)).map((r) => `${r.region}|${r.key}`));
+  const day = date ?? dayNumberToDate(localDayNumber(now, KST_OFFSET_MINUTES));
   const map = new Map<string, { places: RegionPlace[]; names: Set<string> }>();
-  for (const post of posts) {
-    for (const p of post.places) {
-      if (!p.id || !p.place_name || typeof p.lat !== 'number' || typeof p.lng !== 'number') continue;
-      const region = regionOf(p.address);
-      if (!region) continue;
-      const entry = map.get(region) ?? { places: [], names: new Set<string>() };
-      const key = p.place_name.replace(/\s+/g, '').toLowerCase();
-      if (entry.names.has(key) || entry.places.length >= COURSE_CANDIDATES_MAX) {
-        map.set(region, entry);
-        continue;
-      }
-      entry.names.add(key);
-      entry.places.push({ id: p.id, name: p.place_name, category: p.category ?? null });
-      map.set(region, entry);
-    }
+  for (const { id, place: p, region, key } of rows) {
+    if (visited.has(`${region}|${key}`)) continue;
+    if (p.endsOn && dateDayNumber(p.endsOn) !== null && p.endsOn.slice(0, 10) < day) continue;
+    const entry = map.get(region) ?? { places: [], names: new Set<string>() };
+    map.set(region, entry);
+    if (entry.names.has(key) || entry.places.length >= COURSE_CANDIDATES_MAX) continue;
+    entry.names.add(key);
+    entry.places.push({ id, name: p.place_name as string, category: p.category ?? null });
   }
   return [...map.entries()]
     .map(([region, e]) => ({ region, places: e.places }))
@@ -328,6 +346,8 @@ export interface SavedCourse {
   createdAt: string | null;
   /** 링크에서 담은 약속의 token. 내 코스면 null, 담기와 날짜 바꾸기가 없는 서버면 undefined */
   receivedToken?: string | null;
+  /** 담은 약속을 보낸 사람이 취소했다 */
+  receivedCancelled?: boolean;
   stops: SavedCourseStop[];
 }
 
@@ -368,6 +388,7 @@ export function toSavedCourse(raw: unknown): SavedCourse | null {
     totalDistanceM: num(raw.total_distance_m) ?? 0,
     createdAt: str(raw.created_at),
     ...('received_token' in raw ? { receivedToken: str(raw.received_token) } : {}),
+    ...(str(raw.received_cancelled_at) ? { receivedCancelled: true } : {}),
     stops,
   };
 }
@@ -400,6 +421,13 @@ export function splitCourses(courses: readonly SavedCourse[], now: Date = new Da
 }
 
 /** 후기 남긴 칸 수 / 전체 칸 수 */
+/** 화면에 보여 줄 코스 이름. 약속에서 저절로 붙은 "성동구 약속"이고 한 곳뿐이면 장소 이름 */
+export const courseName = (c: Pick<SavedCourse, 'title' | 'stops'>): string =>
+  c.stops.length === 1 && c.title.endsWith(' 약속') ? c.stops[0].place_name : c.title;
+
+/** 걷는 거리를 보여 줄 만한 코스인지. 한 곳뿐이면 이동이 없다 */
+export const hasLegs = (c: Pick<SavedCourse, 'stops'>): boolean => c.stops.length > 1;
+
 export function reviewProgress(course: Pick<SavedCourse, 'stops'>): { done: number; total: number } {
   return { done: course.stops.filter((s) => s.review !== null).length, total: course.stops.length };
 }

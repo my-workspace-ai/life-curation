@@ -1,4 +1,4 @@
-import { Linking, StyleSheet, Text, View } from 'react-native';
+import { Alert, Linking, StyleSheet, Text, View } from 'react-native';
 
 import { Button } from '@/components/Button';
 import { FadingBookmark } from '@/components/FadingBookmark';
@@ -6,11 +6,13 @@ import type { PlaceBadgeInput } from '@/components/PlaceCard';
 import { PlaceGroup, type PlaceGroupCollapse } from '@/components/PlaceGroup';
 import { PressableScale } from '@/components/PressableScale';
 import { Thumbnail } from '@/components/Thumbnail';
+import { VisitToggle } from '@/components/VisitToggle';
 import { PLATFORM_LABEL } from '@/lib/analyzeClient';
 import { placeFadeStage, postFadeStage } from '@/lib/fading';
 import { formatSavedDate, postHeading, type SavedPlace, type SavedPost } from '@/lib/myPosts';
 import { readPlaceDeadlineOf } from '@/lib/placeDeadline';
 import { captionTitle, postSummaryParts } from '@/lib/placeList';
+import type { VisitToggle as Toggle } from '@/lib/useVisitToggle';
 import { fontSize, fontWeight, lineHeight, postCard, radius, size, spacing, type Colors } from '@/theme/tokens';
 import { useThemedStyles } from '@/theme/useTheme';
 
@@ -18,26 +20,33 @@ import { useThemedStyles } from '@/theme/useTheme';
  * 내 장소 목록의 게시물 카드 (1단) + 장소 묶음 (2단).
  * - 머리: 작은 썸네일 · "플랫폼 · 저장일" · 제목(캡션 첫 줄) · 요약(장소 수 · 대표 지역 · 다녀온 수). 누르면 게시물 상세
  * - 장소 묶음: 장소마다 한 줄. 많으면 앞 2곳 + "외 N곳 더 보기" (PlaceGroup)
- * - 바닥: 원본 영상 · 삭제 (글자 버튼)
+ * - 바닥: 원본 영상 (글자 버튼). 삭제는 머리를 길게 누르거나 게시물 상세에서 한다
  * - 시들어가는 책갈피: 카드 오른쪽 위 책갈피와 장소 행 왼쪽 띠가 저장 후 경과일에 따라 옅어진다 (lib/fading.ts). 다녀온 장소는 시듦 해제
  * - 장소 행에 마감 배지 ("12월 31일까지"·"끝났어요")
- * 머리만 눌리게 둔다. 카드 전체를 누를 수 있게 하면 안의 장소 행·삭제 버튼이 화면 낭독기에서 묶여 버린다.
+ * 머리만 눌리게 둔다. 카드 전체를 누를 수 있게 하면 안의 장소 행과 버튼이 화면 낭독기에서 묶여 버린다.
  */
 export function PostCard({
   post,
   collapse,
   badgesFor,
+  visit,
   drawerCount = 0,
   onOpen,
+  onOpenPlace,
+  onNote,
   onAddPlace,
   onDelete,
 }: {
   post: SavedPost;
   collapse: PlaceGroupCollapse;
   badgesFor: (place: SavedPlace, index: number) => PlaceBadgeInput;
+  visit: Toggle;
   /** 이 게시물에서 서랍으로 내려간 장소 수 (post.places 에는 없다) */
   drawerCount?: number;
   onOpen: () => void;
+  onOpenPlace: (place: SavedPlace) => void;
+  /** 한 줄 기록 입력칸을 연다 */
+  onNote: (place: SavedPlace) => void;
   onAddPlace: () => void;
   onDelete: () => void;
 }) {
@@ -55,6 +64,13 @@ export function PostCard({
     Linking.openURL(post.sourceUrl).catch(() => console.log('[my] source open failed'));
   };
 
+  const onMenu = () =>
+    Alert.alert(title, undefined, [
+      { text: '게시물 열기', onPress: onOpen },
+      { text: '게시물 삭제', style: 'destructive', onPress: onDelete },
+      { text: '취소', style: 'cancel' },
+    ]);
+
   return (
     <View style={styles.card}>
       {stage ? <FadingBookmark stage={stage} /> : null}
@@ -64,6 +80,9 @@ export function PostCard({
         accessibilityLabel={`${title}, ${meta}, ${summary}`}
         accessibilityHint="게시물을 열어 장소를 수정하거나 추가하고, 가 봤어요를 남겨요"
         onPress={onOpen}
+        onLongPress={onMenu}
+        accessibilityActions={[{ name: 'activate' }, { name: 'delete', label: '게시물 삭제' }]}
+        onAccessibilityAction={(e) => (e.nativeEvent.actionName === 'delete' ? onDelete() : onOpen())}
         style={styles.header}
       >
         <Thumbnail uri={post.thumbnailUrl} label={`${platformLabel} 게시물 썸네일`} small />
@@ -95,6 +114,7 @@ export function PostCard({
           badgesFor={badgesFor}
           deadlineFor={readPlaceDeadlineOf}
           fadeFor={(place) => placeFadeStage(post, place, now)}
+          renderExtra={(place) => <VisitToggle place={place} visit={visit} onMuted onNote={() => onNote(place)} />}
         />
       )}
 
@@ -111,16 +131,6 @@ export function PostCard({
             <Text style={styles.sourceText}>원본 영상</Text>
           </PressableScale>
         ) : null}
-        <PressableScale
-          feedback="link"
-          accessibilityRole="button"
-          accessibilityLabel={`${title} 게시물 삭제`}
-          onPress={onDelete}
-          hitSlop={spacing.xs}
-          style={styles.textButton}
-        >
-          <Text style={styles.deleteText}>삭제</Text>
-        </PressableScale>
       </View>
     </View>
   );
@@ -149,5 +159,4 @@ const makeStyles = (c: Colors) =>
     footer: { flexDirection: 'row', justifyContent: 'flex-end', gap: spacing.sm },
     textButton: { minHeight: size.minTouch, justifyContent: 'center', paddingHorizontal: spacing.sm },
     sourceText: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.textSecondary },
-    deleteText: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.danger },
   });

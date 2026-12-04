@@ -20,20 +20,22 @@ import { PressableScale } from '@/components/PressableScale';
 import { Thumbnail } from '@/components/Thumbnail';
 import { devLog } from '@/lib/devLog';
 import { analyze, describeFailure, PLATFORM_LABEL, TIMEOUT_MS, type AnalyzeOutcome, type AnalyzeSuccess } from '@/lib/analyzeClient';
-import { authDeps, signInWithKakao } from '@/lib/auth';
+import { authDeps, signInWithKakao, useSession } from '@/lib/auth';
 import { rememberAnalyzedLink } from '@/lib/clipboardLink';
 import { analyzeWithAuth } from '@/lib/analyzeWithAuth';
 import { LINK_SOURCE, shortLinkLabel } from '@/lib/analyzeDeepLink';
 import { alertFailure, haptic } from '@/lib/haptics';
 import { OPEN_ALL_MAX } from '@/lib/placeList';
 import { putWizardStep, wizardActive } from '@/lib/onboardingFlow';
-import { takeOutPost } from '@/lib/drawerClient';
+import { loadSavedPosts, takeOutPost } from '@/lib/drawerClient';
 import { refreshDrawerNudges } from '@/lib/drawerNudgeSync';
 import { extractUrlFromPayloads } from '@/lib/extractUrl';
 import { loadForgottenReminder, type ForgottenReminder } from '@/lib/forgottenReminder';
 import { markReminderShown } from '@/lib/reminderLogStorage';
 import { absorbShareReminderUsage, syncShareReminders } from '@/lib/shareReminderSync';
 import { withNetworkRetry } from '@/lib/networkRetry';
+import { formatSavedDate, type SavedPlace } from '@/lib/myPosts';
+import { alreadySaved, type AlreadySaved } from '@/lib/samePlace';
 import { saveNoticeOf, type SaveNotice } from '@/lib/saveNotice';
 import { authAvailable } from '@/lib/supabase';
 import { bookmark, fontSize, fontWeight, lineHeight, momentMotion, radius, size, skeletonWidth, spacing, timing, type Colors } from '@/theme/tokens';
@@ -67,6 +69,9 @@ export default function HandleShare() {
   const [loading, setLoading] = useState(false);
   const [outcome, setOutcome] = useState<AnalyzeOutcome | null>(null);
   const [notice, setNotice] = useState<SaveNotice | null>(null);
+  /** 방금 저장한 장소 가운데 다른 영상에서 이미 저장한 곳 */
+  const [again, setAgain] = useState<AlreadySaved<SavedPlace>[]>([]);
+  const userId = useSession()?.user.id ?? null;
   const [reminder, setReminder] = useState<ForgottenReminder | null>(null);
   const lastPayloadKey = useRef<string | null>(null);
   const currentUrl = useRef<string | null>(null);
@@ -167,13 +172,14 @@ export default function HandleShare() {
     setOutcome(null);
     setNotice(null);
     setReminder(null);
+    setAgain([]);
     analyzeWithAuth(targetUrl, { analyze: withNetworkRetry(analyze), ...authDeps }).then(({ outcome: res, authed, signedOut }) => {
       if (cancelled) return;
       console.log(`[analyze] user=${authed ? 'authed' : 'anon'}${signedOut ? ' (signed out after AUTH_INVALID)' : ''}`);
       if (res.ok) {
         console.log(`[analyze] platform=${res.platform} places=${res.places.length} saved=${res.saved ? (res.saved.existing ? 'existing' : 'new') : 'none'}`);
         devLog('[analyze] result=' + JSON.stringify({ url: res.sourceUrl, places: res.places, saved: res.saved }));
-        setNotice(saveNoticeOf(res.saved, { authed, signedOut, authAvailable }));
+        setNotice(saveNoticeOf(res.saved, { authed, placeCount: res.places.length, signedOut, authAvailable }));
       } else {
         console.log(`[analyze] error=${res.error.code}`);
       }
@@ -184,6 +190,23 @@ export default function HandleShare() {
       cancelled = true;
     };
   }, [targetUrl, attempt]);
+
+  // 같은 가게를 다른 영상에서 이미 저장했으면 알려 준다. 읽지 못하면 아무것도 보이지 않는다
+  useEffect(() => {
+    if (!outcome?.ok || notice?.kind !== 'saved' || !outcome.saved || !userId || outcome.places.length === 0) return;
+    const { postId } = outcome.saved;
+    const { places } = outcome;
+    let cancelled = false;
+    void loadSavedPosts(userId).then(
+      (r) => {
+        if (!cancelled && r.error === null) setAgain(alreadySaved(places, r.posts, postId));
+      },
+      () => console.log('[handle-share] already saved check failed'),
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [outcome, notice, userId]);
 
   // 새로 저장한 직후에만 잊은 장소 한 곳 (이미 저장한 게시물·비로그인·저장 실패면 없음)
   useEffect(() => {
@@ -242,7 +265,7 @@ export default function HandleShare() {
         <AnalyzingView />
       ) : outcome?.ok ? (
         <>
-          <ResultList data={outcome} notice={notice} wizard={wizard} onSignedIn={() => setAttempt((n) => n + 1)} />
+          <ResultList data={outcome} notice={notice} again={again} wizard={wizard} onSignedIn={() => setAttempt((n) => n + 1)} />
           {/* 저장 응답을 받은 뒤 따로 확인한다. 실패하거나 겹치지 않으면 아무것도 그리지 않는다 */}
           {notice?.kind === 'saved' && outcome.saved ? <SavedOverlapCard key={outcome.saved.postId} postId={outcome.saved.postId} /> : null}
           {reminder ? (
@@ -279,8 +302,8 @@ export default function HandleShare() {
           {failure?.retryable && targetUrl ? <Button label="다시 시도" onPress={() => setAttempt((n) => n + 1)} /> : null}
           {wizard ? (
             <>
-              {outcome?.ok ? <Button label="다음: 친구에게 보내기" variant={saved ? 'primary' : 'secondary'} onPress={nextStep} /> : null}
-              {saved ? null : <Button label="다른 링크로 해 보기" variant="secondary" onPress={() => router.dismissTo('/onboarding')} />}
+              {outcome?.ok ? <Button label="다음: 친구에게 보내기" variant={saved && outcome.places.length > 0 ? 'primary' : 'secondary'} onPress={nextStep} /> : null}
+              {saved && outcome?.ok && outcome.places.length > 0 ? null : <Button label="다른 링크로 해 보기" variant="secondary" onPress={() => router.dismissTo('/onboarding')} />}
             </>
           ) : (
             <Button label="다른 영상 분석하기" variant="secondary" onPress={() => router.dismissTo('/')} />
@@ -422,7 +445,7 @@ function SaveNoticeRow({ notice, postId, wizard, onSignedIn }: { notice: SaveNot
  * 요약 카드(장소 수·썸네일·플랫폼·저장 상태·캡션) + 찾은 장소 카드.
  * 장소는 내 장소와 같은 장소 행(PlaceGroup)으로 한 줄씩 보이고, 눌러서 주소·메뉴·지도를 펼친다. 2곳 이하면 처음부터 펼쳐 둔다.
  */
-function ResultList({ data, notice, wizard, onSignedIn }: { data: AnalyzeSuccess; notice: SaveNotice | null; wizard: boolean; onSignedIn: () => void }) {
+function ResultList({ data, notice, again, wizard, onSignedIn }: { data: AnalyzeSuccess; notice: SaveNotice | null; again: AlreadySaved<SavedPlace>[]; wizard: boolean; onSignedIn: () => void }) {
   const styles = useThemedStyles(makeStyles);
   const { places } = data;
 
@@ -430,7 +453,14 @@ function ResultList({ data, notice, wizard, onSignedIn }: { data: AnalyzeSuccess
     <View style={styles.list}>
       <SummaryCard data={data} notice={notice} wizard={wizard} onSignedIn={onSignedIn} />
       {places.length === 0 ? (
-        <Message title="캡션에서 장소를 찾지 못했어요" body="가게 이름이 캡션이 아닌 영상·사진 속에만 있으면 찾지 못할 수 있어요." />
+        <Message
+          title="캡션에서 가게 이름을 찾지 못했어요"
+          body={
+            data.saved
+              ? '이름이 영상이나 사진 속에만 있으면 찾지 못해요. 영상에서 본 가게 이름으로 검색해 추가해 주세요.'
+              : '이름이 영상이나 사진 속에만 있으면 찾지 못해요. 가게 이름을 적은 다른 영상으로 해 보세요.'
+          }
+        />
       ) : (
         <Card style={styles.placesCard}>
           <Text style={styles.placesTitle} accessibilityRole="header">
@@ -439,8 +469,39 @@ function ResultList({ data, notice, wizard, onSignedIn }: { data: AnalyzeSuccess
           <PlaceGroup places={places} initiallyOpen={places.length <= OPEN_ALL_MAX} itemEntering={staggeredEntering} />
         </Card>
       )}
+      {again.length > 0 ? <AlreadySavedCard items={again} wizard={wizard} /> : null}
       {wizard ? null : <AddPlaceAction postId={data.saved?.postId ?? null} empty={places.length === 0} canLogin={notice?.kind === 'login'} onSignedIn={onSignedIn} />}
     </View>
+  );
+}
+
+/** 같은 가게를 다른 영상에서 이미 저장했다는 안내. 합치지 않고 알려 주기만 한다 */
+function AlreadySavedCard({ items, wizard }: { items: AlreadySaved<SavedPlace>[]; wizard: boolean }) {
+  const styles = useThemedStyles(makeStyles);
+  return (
+    <Card style={styles.placesCard}>
+      <Text style={styles.placesTitle} accessibilityRole="header">
+        전에 저장한 곳이 있어요
+      </Text>
+      {items.map(({ place, postId, savedAt }) => {
+        const date = savedAt ? formatSavedDate(savedAt) : null;
+        const text = `${place.place_name} · ${[date ? `${date} 저장` : null, place.visitedAt ? '다녀옴' : null].filter(Boolean).join(' · ') || '다른 영상에서 저장'}`;
+        return wizard ? (
+          <Text key={postId + place.place_name} style={styles.muted}>{text}</Text>
+        ) : (
+          <PressableScale
+            key={postId + place.place_name}
+            feedback="link"
+            accessibilityRole="link"
+            accessibilityHint="먼저 저장한 게시물을 열어요"
+            onPress={() => router.push({ pathname: '/post/[id]', params: place.id ? { id: postId, place: place.id } : { id: postId } })}
+            style={styles.noticeLink}
+          >
+            <Text style={styles.link}>{text}</Text>
+          </PressableScale>
+        );
+      })}
+    </Card>
   );
 }
 
@@ -467,8 +528,8 @@ function SummaryCard({ data, notice, wizard, onSignedIn }: { data: AnalyzeSucces
   const styles = useThemedStyles(makeStyles);
   const { platform, places, caption, thumbnailUrl, sourceUrl } = data;
   const platformLabel = PLATFORM_LABEL[platform] ?? platform;
-  // 저장 순간 연출: 새로 저장 = strong, 이미 저장 = weak, 그 밖(비로그인·실패) = 없음
-  const moment = notice?.kind === 'saved' ? 'strong' : notice?.kind === 'existing' ? 'weak' : null;
+  // 저장 순간 연출: 새로 저장 = strong, 이미 저장했거나 장소가 없으면 weak, 그 밖(비로그인·실패) = 없음
+  const moment = notice?.kind === 'saved' && places.length > 0 ? 'strong' : notice?.kind === 'saved' || notice?.kind === 'existing' ? 'weak' : null;
 
   // 화면에 결과가 처음 뜰 때 한 번만 (결과마다 SummaryCard 가 새로 그려진다)
   useEffect(() => {

@@ -23,6 +23,15 @@ export const ONBOARDING_STEPS = 3;
 /** 마법사의 "예시 영상으로 해 보기" 링크 (캡션에 부산 가게 정보가 있는 실제 릴스) */
 export const ONBOARDING_SAMPLE_URL = 'https://www.instagram.com/reel/Des4beYB3_V/';
 
+/** 예시 게시물의 posts.post_key (서버 캐시 키와 같은 모양). 읽을 수 없는 링크면 null */
+export function samplePostKey(url: string = ONBOARDING_SAMPLE_URL): string | null {
+  const code = /^https:\/\/www\.instagram\.com\/(?:reel|p)\/([\w-]+)/.exec(url)?.[1];
+  return code ? `instagram:${code}` : null;
+}
+
+/** 초대에 미리 골라 둘 장소. 예시 영상의 장소는 고르지 않는다 */
+export const prePicked = (placeIds: readonly string[], sampleIds: ReadonlySet<string>): Set<string> => new Set(placeIds.filter((id) => !sampleIds.has(id)));
+
 /** 예시 링크로 분석 화면을 여는 라우터 경로 */
 export function sampleAnalyzePath(url: string = ONBOARDING_SAMPLE_URL): string {
   return `/handle-share?url=${encodeURIComponent(url)}`;

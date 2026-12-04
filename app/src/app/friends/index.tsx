@@ -61,12 +61,12 @@ function Friends() {
     setState(next);
     if (fresh.length > 0) {
       haptic('success');
-      AccessibilityInfo.announceForAccessibility(`${fresh[0].nickname}님과 연결됐어요`);
+      AccessibilityInfo.announceForAccessibility(`${fresh[0].nickname} 님과 연결됐어요`);
     }
     if (friend) {
       setConnected(friend);
       haptic('success');
-      AccessibilityInfo.announceForAccessibility(`${friend.nickname}님과 연결됐어요`);
+      AccessibilityInfo.announceForAccessibility(`${friend.nickname} 님과 연결됐어요`);
     } else {
       // 그사이 끊긴 친구의 안내를 남기지 않는다
       setConnected((c) => (c && next.friends.some((f) => f.id === c.id) ? c : null));
@@ -199,15 +199,17 @@ function Friends() {
     ]);
 
   const block = (target: { pairId: string } | { inviteId: string }, nickname: string) =>
-    Alert.alert(`${nickname}님을 차단할까요?`, '서로 초대를 쓸 수 없어요. 상대에게 알리지 않아요.', [
+    Alert.alert(`${nickname} 님을 차단할까요?`, '서로 초대를 쓸 수 없어요. 상대에게 알리지 않아요.', [
       { text: '취소', style: 'cancel' },
       { text: '차단', style: 'destructive', onPress: () => void run(() => friendsApi.block(target)) },
     ]);
 
-  const end = (pairId: string, nickname: string) =>
-    Alert.alert(`${nickname}님과 연결을 끊을까요?`, '겹친 곳이 양쪽에서 바로 사라져요. 상대에게 알리지 않아요.', [
-      { text: '취소', style: 'cancel' },
+  /** 새로 연결된 사람을 모를 때: 끊거나 차단한다 */
+  const stranger = (pairId: string, nickname: string) =>
+    Alert.alert(`${nickname} 님을 모르나요?`, '연결을 끊으면 겹친 곳이 양쪽에서 바로 사라져요. 차단하면 서로 초대도 쓸 수 없어요. 상대에게 알리지 않아요.', [
+      { text: '닫기', style: 'cancel' },
       { text: '연결 끊기', style: 'destructive', onPress: () => void run(() => friendsApi.disconnect(pairId), () => haptic('destructive')) },
+      { text: '차단', style: 'destructive', onPress: () => void run(() => friendsApi.block({ pairId })) },
     ]);
 
   const openNew = (pairId: string) => {
@@ -220,7 +222,7 @@ function Friends() {
 
   // 지금 보이지 않는 친구가 나중에 다시 보일 수 있다(계정 정지 해제). 이유를 구분하지 않고 완전히 끊을 수 있게 한다
   const endPast = (pairId: string, nickname: string) =>
-    Alert.alert(`${nickname}님과 완전히 끊을까요?`, '상대가 돌아와도 다시 연결되지 않아요. 이미 끊긴 연결이면 달라지는 것이 없어요.', [
+    Alert.alert(`${nickname} 님과 완전히 끊을까요?`, '상대가 돌아와도 다시 연결되지 않아요. 이미 끊긴 연결이면 달라지는 것이 없어요.', [
       { text: '취소', style: 'cancel' },
       { text: '끊기', style: 'destructive', onPress: () => void run(() => friendsApi.disconnect(pairId), () => haptic('destructive')) },
     ]);
@@ -249,20 +251,19 @@ function Friends() {
         .filter((f) => f.isNew)
         .map((f) => (
           <FriendSection key={f.id} title="새로 연결됐어요">
-            <Name>{`${f.nickname}님과 연결됐어요`}</Name>
-            <Muted>내가 보낸 초대를 수락했어요. 모르는 사람이면 바로 끊을 수 있어요.</Muted>
-            <Button label="둘 다 찜한 곳 보기" disabled={busy} accessibilityLabel={`${f.nickname}님과 둘 다 찜한 곳 보기`} onPress={() => openNew(f.id)} />
+            <Name>{`${f.nickname} 님과 연결됐어요`}</Name>
+            <Muted>내가 보낸 초대를 수락했어요.</Muted>
+            <Button label="둘 다 찜한 곳 보기" disabled={busy} accessibilityLabel={`${f.nickname} 님과 둘 다 찜한 곳 보기`} onPress={() => openNew(f.id)} />
             <LinkRow>
-              <TextLink disabled={busy} label="확인했어요" accessibilityLabel={`${f.nickname}님 연결 확인했어요`} onPress={() => void run(() => friendsApi.ackFriends([f.id]))} />
-              <TextLink disabled={busy} label="연결 끊기" danger accessibilityLabel={`${f.nickname} 연결 끊기`} onPress={() => end(f.id, f.nickname)} />
-              <TextLink disabled={busy} label="차단" danger accessibilityLabel={`${f.nickname} 차단`} onPress={() => block({ pairId: f.id }, f.nickname)} />
+              <TextLink disabled={busy} label="확인했어요" accessibilityLabel={`${f.nickname} 님 연결 확인했어요`} onPress={() => void run(() => friendsApi.ackFriends([f.id]))} />
+              <TextLink disabled={busy} label="모르는 사람이에요" accessibilityLabel={`${f.nickname} 님, 모르는 사람이에요. 연결을 끊거나 차단해요`} onPress={() => stranger(f.id, f.nickname)} />
             </LinkRow>
           </FriendSection>
         ))}
 
       {connected ? (
         <FriendSection title="연결됐어요">
-          <Name>{`${connected.nickname}님과 연결됐어요`}</Name>
+          <Name>{`${connected.nickname} 님과 연결됐어요`}</Name>
           <Muted>둘 다 찜한 곳이 있는지 바로 확인해 볼 수 있어요.</Muted>
           <Button
             label="둘 다 찜한 곳 보기"
@@ -288,7 +289,7 @@ function Friends() {
               maxLength={4}
               accessibilityLabel={`${r.nickname} 확인 숫자`}
             />
-            <Button label="연결하기" disabled={busy || (checks[r.id] ?? '').length !== 4} onPress={() => confirm(r.id)} accessibilityLabel={`${r.nickname}님과 연결하기`} />
+            <Button label="연결하기" disabled={busy || (checks[r.id] ?? '').length !== 4} onPress={() => confirm(r.id)} accessibilityLabel={`${r.nickname} 님과 연결하기`} />
           </FieldGroup>
           <LinkRow>
             <TextLink disabled={busy} label="모르는 사람이에요" accessibilityLabel={`${r.nickname}, 모르는 사람이에요. 수락 거절`} onPress={() => void run(() => friendsApi.cancelInvite(r.id))} />
@@ -332,7 +333,15 @@ function Friends() {
                 void load();
               }}
             />
-            <TextLink label="닫기" accessibilityLabel="초대 보내기 닫기" onPress={() => setComposing(false)} />
+            <TextLink
+              label="닫기"
+              accessibilityLabel="초대 보내기 닫기"
+              onPress={() => {
+                setComposing(false);
+                // 만들었지만 보내지 않은 초대를 목록에서 다시 보내거나 취소할 수 있게 한다
+                void load();
+              }}
+            />
           </>
         ) : (
           <Button label="친구 초대하기" disabled={busy} onPress={() => setComposing(true)} />
@@ -352,7 +361,7 @@ function Friends() {
           );
         })}
         <Divider />
-        <FriendRow label="초대를 받았나요?" value="초대 글이나 코드를 붙여 넣어요" onPress={() => router.push('/friends/join')} />
+        <FriendRow label="초대 코드 입력" value="초대 글이나 코드를 붙여 넣어요" onPress={() => router.push('/friends/join')} />
       </FriendSection>
 
       <FriendSection title="보이는 범위">

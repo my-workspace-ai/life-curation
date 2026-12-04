@@ -356,7 +356,7 @@ const makeStyles = (c: Colors) =>
     muted: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textSecondary },
     stops: { gap: spacing.md },
     review: { gap: spacing.xs, backgroundColor: c.surfaceMuted, borderRadius: radius.md, padding: spacing.md },
-    stars: { fontSize: fontSize.bodyLarge, color: c.accent },
+    stars: { fontSize: fontSize.bodyLarge, color: c.accentText },
     actions: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
     reportButton: { paddingVertical: spacing.md, paddingHorizontal: spacing.lg },
     reportText: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.danger },

@@ -134,7 +134,7 @@ interface Pt {
 
 const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
 
-function project(c: LatLng): Pt {
+export function project(c: LatLng): Pt {
   // 극에서는 투영이 무한대가 된다
   const s = Math.sin((clamp(c.latitude, -MAX_LAT, MAX_LAT) * Math.PI) / 180);
   return { x: c.longitude / 360 + 0.5, y: 0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI) };

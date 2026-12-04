@@ -1,94 +1,137 @@
-import { useCallback, useRef, useState } from 'react';
+import { Fragment, useCallback, useImperativeHandle, useRef, useState, type Ref } from 'react';
 import { router } from 'expo-router';
-import { Keyboard, StyleSheet } from 'react-native';
+import { AccessibilityInfo, Keyboard, StyleSheet } from 'react-native';
 
 import { Card } from '@/components/Card';
-import { Divider, FriendRow } from '@/components/friends/FriendUi';
-import { homeFriendLine, type FriendState } from '@/lib/friends';
+import { Divider, FriendRow, LinkRow, TextLink } from '@/components/friends/FriendUi';
+import { NextTogether } from '@/components/NextTogether';
+import type { FriendState } from '@/lib/friends';
 import { friendsApi } from '@/lib/friendsApi';
-import { homePlan } from '@/lib/planReminder';
+import { homeAppointments, homeChangedLine, homeMissedLine, homeOverlapLine, homeReceivedLines, homeTimingLines, shownPolls, type HomeLine, type HomeMissedLine } from '@/lib/homeNext';
+import type { SavedPost } from '@/lib/myPosts';
+import { setLater } from '@/lib/planLater';
 import { loadPlans, steady } from '@/lib/planReminderSync';
 import { homePoll, homePollLine, pollTitle, type OwnerPoll } from '@/lib/polls';
 import { peekInbox } from '@/lib/receivedApi';
-import { homeChanged, homeReceived } from '@/lib/receivedPlans';
+import { homeCancelled } from '@/lib/receivedPlans';
 import { useForegroundFocus } from '@/lib/useForegroundFocus';
 import { spacing } from '@/theme/tokens';
 
+interface Found {
+  uid: string;
+  friends: FriendState | null;
+  poll: OwnerPoll | null;
+  plans: HomeLine[];
+  missed: HomeMissedLine | null;
+  received: HomeLine[];
+  changed: HomeLine | null;
+  cancelled: HomeLine | null;
+}
+
+export interface HomeNextHandle {
+  reload: () => Promise<void>;
+}
+
 /**
- * 홈의 이어서 하기: 새로 받았거나 담지 않은 약속, 바뀐 약속, 오늘이나 내일의 약속, 친구 연결의 다음 할 일, 진행 중인 투표. 알림이 없는 일을 다시 찾을 수 있게 한다.
- * 친구 이름과 수, 장소 이름은 보여 주지 않고, 읽지 못하면 소개 문구만 남긴다.
+ * 홈의 다음 할 일: 오늘과 다가오는 약속, 바뀌거나 취소된 약속, 받은 약속과 투표, 다녀왔는지 물을 지난 약속, 곧 끝나거나 곧 잊힐 곳, 둘 다 찜한 곳, 진행 중인 투표.
+ * 같은 약속은 한 줄만 보인다 (lib/homeNext.ts). 읽지 못한 줄은 보이지 않는다.
  */
-export function HomeNext({ userId }: { userId: string | null }) {
-  const [found, setFound] = useState<{ uid: string; friends: FriendState | null; poll: OwnerPoll | null; plan: ReturnType<typeof homePlan>; received: ReturnType<typeof homeReceived>; changed: ReturnType<typeof homeChanged> } | null>(null);
+export function HomeNext({ userId, posts, ref }: { userId: string | null; posts: SavedPost[] | null; ref?: Ref<HomeNextHandle> }) {
+  const [found, setFound] = useState<Found | null>(null);
+  /** 방금 "다음에 갈게요"를 누른 약속. 화면을 떠날 때까지 이어서 할 일을 보여 준다 */
+  const [later, setLaterLine] = useState<{ uid: string; line: HomeMissedLine } | null>(null);
   const turn = useRef(0);
 
-  const load = useCallback(() => {
+  const reload = useCallback(async () => {
     if (userId === null) return;
     const mine = ++turn.current;
-    void (async () => {
-      const box = peekInbox().catch(() => null);
-      const [friends, plans, inbox] = await Promise.all([friendsApi.state(), loadPlans(box).catch(() => null), box]);
-      if (mine !== turn.current) return;
-      const plan = plans?.complete ? homePlan(steady(plans), plans.polls, plans.visits, new Date()) : null;
-      // 약속 줄이 여는 투표를 아래에 한 번 더 보여 주지 않는다
-      const poll = plans ? homePoll(plans.polls.filter((p) => `/poll/${p.id}` !== plan?.route), plans.visits) : null;
-      setFound({ uid: userId, friends: friends.ok ? friends.value : null, poll, plan, received: homeReceived(inbox), changed: homeChanged(inbox) });
-    })();
+    const box = peekInbox().catch(() => null);
+    const [friends, plans, inbox] = await Promise.all([friendsApi.state(), loadPlans(box).catch(() => null), box]);
+    if (mine !== turn.current) return;
+    const now = new Date();
+    const friend = friends.ok ? friends.value : null;
+    const courses = plans?.complete ? steady(plans) : [];
+    const shown = plans?.complete ? homeAppointments(courses, plans.polls, plans.visits, inbox, friend, now, plans.times) : { list: [], lines: [] };
+    const missed = plans?.complete ? homeMissedLine(courses, plans.polls, plans.visits, plans.later, inbox, friend, now) : null;
+    // 약속 줄이 여는 투표를 아래에 한 번 더 보여 주지 않는다
+    const used = plans ? shownPolls(missed ? [...shown.list, { kind: missed.route.startsWith('/poll/') ? 'poll' : 'course', id: missed.id }] : shown.list, courses, plans.polls) : new Set<string>();
+    const poll = plans ? homePoll(plans.polls.filter((p) => !used.has(p.id)), plans.visits) : null;
+    setFound({ uid: userId, friends: friend, poll, plans: shown.lines, missed, received: homeReceivedLines(inbox, now), changed: homeChangedLine(inbox, now), cancelled: homeCancelled(inbox, now) });
   }, [userId]);
+  const load = useCallback(() => void reload().catch(() => console.log('[home] next load failed')), [reload]);
+  useImperativeHandle(ref, () => ({ reload }), [reload]);
   const leave = useCallback(() => {
     turn.current += 1;
+    setLaterLine(null);
   }, []);
   useForegroundFocus(load, leave);
 
   // 로그아웃하거나 계정이 바뀌면 앞 회원의 값을 그리지 않는다
   const mine = found !== null && found.uid === userId ? found : null;
+  /** 이 날짜의 약속은 더 묻지 않는다. 다시 읽으면서 다음 날 알림도 지운다 */
+  const goLater = async () => {
+    const missed = mine?.missed;
+    if (!missed || !mine) return;
+    setLaterLine({ uid: mine.uid, line: missed });
+    AccessibilityInfo.announceForAccessibility('다음에 가기로 했어요. 날짜를 다시 잡거나 또 같이 갈 곳을 볼 수 있어요');
+    setFound((f) => (f && f.missed?.id === missed.id ? { ...f, missed: null } : f));
+    await setLater(missed.id, missed.date, true);
+    load();
+  };
+  const put = later !== null && later.uid === userId ? later.line : null;
+  const go = (route: string) => {
+    Keyboard.dismiss();
+    router.push(route as never);
+  };
+  const row = (line: HomeLine | null | undefined) =>
+    line ? (
+      <Fragment key={`${line.label} ${line.route}`}>
+        <FriendRow
+          label={line.label}
+          value={line.value}
+          hint={line.hint}
+          onPress={() => {
+            Keyboard.dismiss();
+            router.push(line.route as never);
+          }}
+        />
+        <Divider />
+      </Fragment>
+    ) : null;
   return (
     <Card style={styles.card}>
-      {mine?.received ? (
+      {[...(mine?.plans ?? []), mine?.changed, mine?.cancelled, ...(mine?.received ?? [])].map((l) => row(l))}
+      {mine?.missed ? (
         <>
           <FriendRow
-            label="받은 약속"
-            value={mine.received.value}
-            hint="받은 약속을 열어요"
+            label={mine.missed.label}
+            value={mine.missed.value}
+            hint={mine.missed.hint}
             onPress={() => {
               Keyboard.dismiss();
-              if (mine.received) router.push(mine.received.route as never);
+              if (mine.missed) router.push(mine.missed.route as never);
             }}
           />
+          <LinkRow>
+            <TextLink label="다음에 갈게요" accessibilityLabel={`${mine.missed.label} 다음에 갈게요`} onPress={() => void goLater()} />
+          </LinkRow>
           <Divider />
         </>
       ) : null}
-      {mine?.changed ? (
+      {put ? (
         <>
-          <FriendRow
-            label="바뀐 약속"
-            value={mine.changed.value}
-            hint="바뀐 약속을 보고 다시 담아요"
-            onPress={() => {
-              Keyboard.dismiss();
-              if (mine.changed) router.push(mine.changed.route as never);
-            }}
-          />
+          <FriendRow label="다음에 가기로 했어요" value={put.value} hint="약속을 열어요" onPress={() => go(put.route)} />
+          <LinkRow>
+            <TextLink label="날짜 다시 잡기" accessibilityLabel={`${put.value} 날짜 다시 잡기`} onPress={() => go(`${put.route}?date=1`)} />
+            {put.friendId ? <TextLink label="또 같이 갈 곳" accessibilityLabel="또 같이 갈 곳 보기" onPress={() => go(`/friends/${put.friendId}`)} /> : <NextTogether />}
+          </LinkRow>
           <Divider />
         </>
       ) : null}
-      {mine?.plan ? (
-        <>
-          <FriendRow
-            label={mine.plan.label}
-            value={mine.plan.value}
-            hint="약속을 열어요"
-            onPress={() => {
-              Keyboard.dismiss();
-              if (mine.plan) router.push(mine.plan.route as never);
-            }}
-          />
-          <Divider />
-        </>
-      ) : null}
+      {posts ? homeTimingLines(posts, new Date()).map((l) => row(l)) : null}
       <FriendRow
         label="둘 다 찜한 곳"
-        value={homeFriendLine(mine?.friends ?? null)}
+        value={homeOverlapLine(mine?.friends ?? null)}
         hint="친구를 연결하고 둘 다 찜한 곳을 봐요"
         onPress={() => {
           Keyboard.dismiss();
