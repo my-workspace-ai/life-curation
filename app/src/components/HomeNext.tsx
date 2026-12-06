@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useImperativeHandle, useRef, useState, type Ref } from 'react';
+import { Fragment, useCallback, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from 'react';
 import { router } from 'expo-router';
 import { AccessibilityInfo, Keyboard, StyleSheet } from 'react-native';
 
@@ -39,6 +39,7 @@ export interface HomeNextHandle {
 /**
  * 홈의 다음 할 일: 오늘과 다가오는 약속, 바뀌거나 취소된 약속, 받은 약속과 투표, 연결 요청, 다녀왔는지 물을 지난 약속, 곧 끝나거나 곧 잊힐 곳, 둘 다 찜한 곳, 진행 중인 투표.
  * 같은 약속은 한 줄만 보인다 (lib/homeNext.ts). 읽지 못한 줄은 보이지 않는다.
+ * 할 일이 하나도 없으면 카드를 그리지 않는다. 둘 다 찜한 곳은 연결한 친구나 기다리는 연결이 있을 때만 보인다 (docs/product/ux-simplify.md 3-1절).
  */
 export function HomeNext({ userId, posts, ref }: { userId: string | null; posts: SavedPost[] | null; ref?: Ref<HomeNextHandle> }) {
   const [found, setFound] = useState<Found | null>(null);
@@ -87,75 +88,57 @@ export function HomeNext({ userId, posts, ref }: { userId: string | null; posts:
     Keyboard.dismiss();
     router.push(route as never);
   };
-  const row = (line: HomeLine | null | undefined) =>
-    line ? (
-      <Fragment key={`${line.label} ${line.route}`}>
-        <FriendRow
-          label={line.label}
-          value={line.value}
-          hint={line.hint}
-          onPress={() => {
-            Keyboard.dismiss();
-            router.push(line.route as never);
-          }}
-        />
-        <Divider />
+  const lineRow = (line: HomeLine) => (
+    <FriendRow
+      key={`${line.label} ${line.route}`}
+      label={line.label}
+      value={line.value}
+      hint={line.hint}
+      onPress={() => go(line.route)}
+    />
+  );
+  const timing = posts ? homeTimingLines(posts, new Date()) : [];
+  // 친구를 연결하지 않았으면 홈에서 친구 기능을 소개하지 않는다 (진입은 "같이 가기" 탭)
+  const friend = mine?.friends ?? null;
+  const friendNews = friend !== null && friend.friends.length + friend.requests.length + friend.waiting.length > 0;
+  const lines = [...(mine?.plans ?? []), mine?.changed, mine?.cancelled, ...(mine?.received ?? []), mine?.connect].filter((l): l is HomeLine => l != null);
+  const missed = mine?.missed ?? null;
+  const items: ReactNode[] = [
+    ...lines.map(lineRow),
+    missed ? (
+      <Fragment key="missed">
+        <FriendRow label={missed.label} value={missed.value} hint={missed.hint} onPress={() => go(missed.route)} />
+        <LinkRow>
+          <TextLink label="다음에 갈게요" accessibilityLabel={`${missed.label} 다음에 갈게요`} onPress={() => void goLater()} />
+        </LinkRow>
       </Fragment>
-    ) : null;
+    ) : null,
+    put ? (
+      <Fragment key="later">
+        <FriendRow label="다음에 가기로 했어요" value={put.value} hint="약속을 열어요" onPress={() => go(put.route)} />
+        <LinkRow>
+          <TextLink label="날짜 다시 잡기" accessibilityLabel={`${put.value} 날짜 다시 잡기`} onPress={() => go(`${put.route}?date=1`)} />
+          {put.friendId ? <TextLink label="또 같이 갈 곳" accessibilityLabel="또 같이 갈 곳 보기" onPress={() => go(`/friends/${put.friendId}`)} /> : <NextTogether />}
+        </LinkRow>
+      </Fragment>
+    ) : null,
+    ...timing.map(lineRow),
+    friendNews ? (
+      <FriendRow key="overlap" label="둘 다 찜한 곳" value={homeOverlapLine(friend)} hint="연결한 친구와 둘 다 찜한 곳을 봐요" onPress={() => go('/friends')} />
+    ) : null,
+    mine?.poll ? (
+      <FriendRow key="poll" label={pollTitle(mine.poll)} value={homePollLine(mine.poll)} hint="보낸 투표의 결과를 봐요" onPress={() => go(`/poll/${mine.poll?.id}`)} />
+    ) : null,
+  ].filter((n) => n !== null);
+  if (items.length === 0) return null;
   return (
     <Card style={styles.card}>
-      {[...(mine?.plans ?? []), mine?.changed, mine?.cancelled, ...(mine?.received ?? []), mine?.connect].map((l) => row(l))}
-      {mine?.missed ? (
-        <>
-          <FriendRow
-            label={mine.missed.label}
-            value={mine.missed.value}
-            hint={mine.missed.hint}
-            onPress={() => {
-              Keyboard.dismiss();
-              if (mine.missed) router.push(mine.missed.route as never);
-            }}
-          />
-          <LinkRow>
-            <TextLink label="다음에 갈게요" accessibilityLabel={`${mine.missed.label} 다음에 갈게요`} onPress={() => void goLater()} />
-          </LinkRow>
-          <Divider />
-        </>
-      ) : null}
-      {put ? (
-        <>
-          <FriendRow label="다음에 가기로 했어요" value={put.value} hint="약속을 열어요" onPress={() => go(put.route)} />
-          <LinkRow>
-            <TextLink label="날짜 다시 잡기" accessibilityLabel={`${put.value} 날짜 다시 잡기`} onPress={() => go(`${put.route}?date=1`)} />
-            {put.friendId ? <TextLink label="또 같이 갈 곳" accessibilityLabel="또 같이 갈 곳 보기" onPress={() => go(`/friends/${put.friendId}`)} /> : <NextTogether />}
-          </LinkRow>
-          <Divider />
-        </>
-      ) : null}
-      {posts ? homeTimingLines(posts, new Date()).map((l) => row(l)) : null}
-      <FriendRow
-        label="둘 다 찜한 곳"
-        value={homeOverlapLine(mine?.friends ?? null)}
-        hint="친구를 연결하고 둘 다 찜한 곳을 봐요"
-        onPress={() => {
-          Keyboard.dismiss();
-          router.push('/friends');
-        }}
-      />
-      {mine?.poll ? (
-        <>
-          <Divider />
-          <FriendRow
-            label={pollTitle(mine.poll)}
-            value={homePollLine(mine.poll)}
-            hint="보낸 투표의 결과를 봐요"
-            onPress={() => {
-              Keyboard.dismiss();
-              if (mine.poll) router.push(`/poll/${mine.poll.id}`);
-            }}
-          />
-        </>
-      ) : null}
+      {items.map((n, k) => (
+        <Fragment key={k}>
+          {k > 0 ? <Divider /> : null}
+          {n}
+        </Fragment>
+      ))}
     </Card>
   );
 }

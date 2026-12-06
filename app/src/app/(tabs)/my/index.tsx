@@ -136,7 +136,7 @@ function LoginPanel() {
           본 영상 속 장소를{'\n'}내 장소에 모아 두세요
         </Text>
         <Text style={styles.muted}>
-          카카오로 로그인하면 공유해서 분석한 게시물과 장소가 자동으로 저장돼요. 로그인하지 않아도 분석은 할 수 있어요.
+          카카오로 로그인하면 공유한 영상에서 찾은 장소가 자동으로 저장돼요. 로그인하지 않아도 장소 찾기는 할 수 있어요.
         </Text>
         <KakaoLoginButton onPress={onLogin} loading={busy} />
       </View>
@@ -593,20 +593,7 @@ function SavedList({ userId }: { userId: string }) {
             )}
           </Animated.View>
         ) : null}
-        {onMap || filtering ? null : (
-          <PressableScale
-            feedback="link"
-            accessibilityRole="button"
-            accessibilityHint="네이버 지도에 저장한 리스트를 내 장소로 옮겨요"
-            onPress={openNaverImport}
-            hitSlop={spacing.xs}
-            style={styles.importLink}
-          >
-            <Text style={styles.importLinkText} lineBreakStrategyIOS="hangul-word">
-              네이버 지도에서 가져오기
-            </Text>
-          </PressableScale>
-        )}
+        {/* 네이버 지도 가져오기는 빈 화면과 설정 "저장 방법"에 둔다 (docs/product/ux-simplify.md 3-2절) */}
         <View style={styles.sectionHeader}>
           <Text style={styles.sectionTitle} accessibilityRole="header" accessibilityLiveRegion="polite">
             {activeRepeat ? `저장한 영상 ${hitCount}개` : filtering ? `찾은 장소 ${hitCount}곳` : `장소 ${placeCount}곳`}
@@ -740,7 +727,6 @@ function SavedList({ userId }: { userId: string }) {
               body="영상 앱에서 공유 → Life Curation을 선택하면 분석한 장소가 여기에 저장돼요."
             >
               <Button label="예시 영상으로 해 보기" onPress={() => router.push(sampleAnalyzePath() as never)} />
-              <Button label="홈에서 링크 붙여넣기" variant="secondary" onPress={() => router.navigate('/')} />
               <Button label="네이버 지도에서 가져오기" variant="secondary" onPress={openNaverImport} />
             </Message>
           ) : error ? undefined : (
@@ -845,8 +831,6 @@ const makeStyles = (c: Colors) =>
     repeatFilterText: { flex: 1, fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.textPrimary },
     repeatFilterClear: { minHeight: size.minTouch, justifyContent: 'center', paddingHorizontal: spacing.md },
     repeatFilterClearText: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.accentText },
-    importLink: { alignSelf: 'flex-start', minHeight: size.minTouch, justifyContent: 'center' },
-    importLinkText: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.accentText },
     importNotice: {
       flexDirection: 'row',
       alignItems: 'center',

@@ -213,15 +213,17 @@ test('같이 가자고 하기: 누른 곳 먼저, 같은 지역의 안 가 본 �
   assert.deepEqual(planPlaceIds([...all, place('z', null)], place('y', null)), ['y']);
 });
 
-test('홈과 설정에서 친구 화면으로 가고 홈은 친구 상태만 읽는다', () => {
+test('홈과 같이 가기 탭에서 친구 화면으로 가고 홈은 친구 상태만 읽는다', () => {
   const read = (f: string) => readFileSync(new URL(f, import.meta.url), 'utf8');
   const home = read('../../app/(tabs)/(home)/index.tsx');
   assert.equal(/friendsApi|friendAlerts|friendPush/.test(home), false);
   const next = read('../../components/HomeNext.tsx');
-  assert.match(next, /router\.push\('\/friends'\)/);
+  assert.match(next, /go\('\/friends'\)/);
   assert.deepEqual([...next.matchAll(/friendsApi\.(\w+)/g)].map((m) => m[1]), ['state']);
   assert.equal(/friendAlerts|friendPush|nickname|place_name/.test(next), false);
-  assert.match(read('../../app/(tabs)/settings/index.tsx'), /router\.push\('\/friends'\)/);
+  // 친구 진입은 설정이 아니라 같이 가기 탭에 둔다 (docs/product/ux-simplify.md 3-3절)
+  assert.match(read('../../app/(tabs)/course/index.tsx'), /router\.push\('\/friends'\)/);
+  assert.equal(/'\/friends'/.test(read('../../app/(tabs)/settings/index.tsx')), false);
 });
 
 test('로그인 오류면 세션을 한 번만 갱신하고 다시 부른다', async () => {

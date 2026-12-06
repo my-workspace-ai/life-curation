@@ -3,6 +3,8 @@ import { router } from 'expo-router';
 import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { Button } from '@/components/Button';
+import { Card } from '@/components/Card';
+import { Divider, FriendRow, TextLink } from '@/components/friends/FriendUi';
 import { KakaoLoginButton } from '@/components/KakaoLoginButton';
 import { Message } from '@/components/Message';
 import { Appear } from '@/components/Motion';
@@ -24,9 +26,9 @@ import {
 import { authDeps } from '@/lib/auth';
 import type { FriendState } from '@/lib/friends';
 import { friendsApi } from '@/lib/friendsApi';
-import { withNames } from '@/lib/homeNext';
+import { homeOverlapLine, withNames } from '@/lib/homeNext';
 import { ownCoursesReady } from '@/lib/ownCoursesStore';
-import { loosePlans, planDateOf, planName, pollsClient, pollsReady, decidedPlaceIds, withPollsAuth, type OwnerPoll } from '@/lib/polls';
+import { loosePlans, planDateOf, planName, pollsClient, pollsReady, decidedPlaceIds, putHandoffPrompt, readPollDraft, withPollsAuth, type OwnerPoll } from '@/lib/polls';
 import { readVisits } from '@/lib/pollVisits';
 import { peekInbox } from '@/lib/receivedApi';
 import { cancelledCourseIds, changedPlans, receivedRoute, receivedTimes } from '@/lib/receivedPlans';
@@ -37,7 +39,8 @@ import { fontSize, fontWeight, lineHeight, radius, spacing, type Colors } from '
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
 /**
- * 코스 탭 (/course): 새 코스 만들기 버튼 + 다가오는 코스·지난 코스 목록.
+ * 같이 가기 탭 (/course, 이전 이름 "코스"): 주요 행동은 "코스 만들기" 하나다. 문장 추천·투표는 글자 링크,
+ * 친구와 투표·약속 목록은 한 카드의 두 줄로 들어간다. 아래에 보낸 약속·다가오는 코스·지난 코스 목록 (docs/product/ux-simplify.md 3-3절).
  * courses(+course_stops·reviews)는 supabase-js 로 직접 읽는다 (RLS: 본인 행만). 코스를 누르면 /course/[id].
  * 설계: docs/product/course-and-review.md 7절.
  */
@@ -87,9 +90,9 @@ function CourseLogin() {
     >
       <View style={styles.card}>
         <Text style={styles.title} accessibilityRole="header">
-          저장한 곳으로{'\n'}하루 코스를 짜 드려요
+          저장한 곳에{'\n'}같이 가요
         </Text>
-        <Text style={styles.muted}>카카오로 로그인하고 장소를 저장하면, 동네를 골라 점심·볼거리·카페·저녁 코스를 만들 수 있어요.</Text>
+        <Text style={styles.muted}>카카오로 로그인하면 저장한 동네로 하루 코스를 짜고, 친구에게 보내 약속을 잡을 수 있어요.</Text>
         <KakaoLoginButton onPress={onLogin} loading={busy} />
       </View>
       {error ? <Message tone="error" title="로그인하지 못했어요" body={error} /> : null}
@@ -108,7 +111,14 @@ function CourseList() {
   const [times, setTimes] = useState<ReadonlyMap<string, string>>(new Map());
   /** 코스로 만들지 않은 내 약속과 보낸 친구 */
   const [plans, setPlans] = useState<OwnerPoll[]>([]);
-  const [friends, setFriends] = useState<FriendState['friends']>([]);
+  const [friendState, setFriendState] = useState<FriendState | null>(null);
+  const friends = friendState?.friends ?? [];
+  const session = useSession();
+  const userId = session?.user.id ?? null;
+  /** 서버가 투표까지 보낼 준비가 됐는지. 준비됐을 때만 추천·투표 진입을 보인다 */
+  const [ready, setReady] = useState(pollsReady.last);
+  /** 추천 화면에서 고르던 후보나 쓰던 문장이 남아 있으면 이어 가는 링크의 문구 */
+  const [draftLabel, setDraftLabel] = useState<string | null>(null);
   const [error, setError] = useState<{ title: string; message: string } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -133,24 +143,32 @@ function CourseList() {
     setError(null);
     const list = toSavedCourses(data);
     setCourses(list);
+    void friendsApi
+      .state()
+      .then((s) => {
+        if (mine === turn.current && s.ok) setFriendState(s.value);
+      })
+      .catch(() => undefined);
     void (async () => {
-      if (!(await pollsReady.check())) return;
+      const draft = readPollDraft(userId);
+      setDraftLabel(draft === null ? null : draft.picks ? '고르던 후보 이어서 보기' : '쓰던 문장 이어서 쓰기');
+      const isReady = await pollsReady.check();
+      if (mine !== turn.current) return;
+      setReady(isReady);
+      if (!isReady) return;
       const r = await withPollsAuth((t) => pollsClient.mine(t), authDeps);
       if (mine !== turn.current || !r.ok) return;
       const [visits] = await Promise.all([readVisits(decidedPlaceIds(r.polls)), ownCoursesReady()]);
       if (mine !== turn.current) return;
       const loose = loosePlans(r.polls, visits, data);
       setPlans(loose);
-      if (!loose.some((p) => p.sentPairIds?.length)) return;
-      const s = await friendsApi.state();
-      if (mine === turn.current && s.ok) setFriends(s.value.friends);
     })().catch(() => undefined);
     const box = list.some((c) => c.receivedToken && c.status === 'planned') ? await peekInbox().catch(() => null) : null;
     if (mine !== turn.current || !box) return;
     setChanged(new Set(changedPlans(box).map((p) => p.courseId)));
     setCancelled(cancelledCourseIds(box));
     setTimes(receivedTimes(box));
-  }, []);
+  }, [userId]);
 
   useForegroundFocus(load, NOOP);
 
@@ -176,12 +194,30 @@ function CourseList() {
     >
       <View style={styles.card}>
         <Text style={styles.title} accessibilityRole="header">
-          어디로 가 볼까요?
+          저장한 곳에{'\n'}같이 가요
         </Text>
-        <Text style={styles.muted}>저장한 동네를 고르면 점심 → 볼거리 → 카페 → 저녁 순서로 동선을 짜 드려요. 빈 칸은 근처 가게로 채워요.</Text>
-        <Button label="새 코스 만들기" onPress={() => router.push('/course/new')} />
-        <Button label="다른 사람 코스 둘러보기" variant="secondary" onPress={() => router.push('/course/explore')} />
+        <Text style={styles.muted}>저장한 동네로 하루 코스를 짜고, 친구에게 보내 약속을 잡아요.</Text>
+        <Button label="코스 만들기" onPress={() => router.push('/course/new')} />
+        {ready ? (
+          <TextLink
+            label={draftLabel ?? '문장으로 추천 받고 투표 보내기'}
+            onPress={() => {
+              putHandoffPrompt('');
+              router.push('/poll/new');
+            }}
+          />
+        ) : null}
       </View>
+
+      <Card style={styles.hub}>
+        <FriendRow label="친구" value={homeOverlapLine(friendState)} hint="친구를 연결하고 둘 다 찜한 곳을 봐요" onPress={() => router.push('/friends')} />
+        {ready ? (
+          <>
+            <Divider />
+            <FriendRow label="투표와 약속" value="보낸 투표와 친구에게 받은 약속을 봐요." hint="투표와 약속 목록을 열어요" onPress={() => router.push('/poll')} />
+          </>
+        ) : null}
+      </Card>
 
       {error ? (
         <Message tone="error" title={error.title} body={error.message}>
@@ -204,6 +240,7 @@ function CourseList() {
       {upcoming.length > 0 ? <Section title="다가오는 코스" courses={upcoming} changed={changed} cancelled={cancelled} times={times} /> : null}
       {past.length > 0 ? <Section title="지난 코스" courses={past} changed={changed} cancelled={cancelled} times={times} past /> : null}
       {ended.length > 0 ? <Section title="취소된 약속" courses={ended} changed={changed} cancelled={cancelled} times={times} /> : null}
+      <TextLink label="다른 사람 코스 둘러보기" onPress={() => router.push('/course/explore')} />
     </ScrollView>
   );
 }
@@ -276,6 +313,7 @@ const makeStyles = (c: Colors) =>
   StyleSheet.create({
     flex: { flex: 1, backgroundColor: c.background },
     padded: { padding: spacing.xl, gap: spacing.lg },
+    hub: { gap: spacing.md, paddingVertical: spacing.lg },
     centerFill: { alignItems: 'center', justifyContent: 'center' },
     card: {
       backgroundColor: c.surface,

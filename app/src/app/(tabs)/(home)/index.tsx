@@ -8,9 +8,8 @@ import { ClipboardSuggestion } from '@/components/ClipboardSuggestion';
 import { HomeNext, type HomeNextHandle } from '@/components/HomeNext';
 import { KeyboardFormScroll } from '@/components/KeyboardForm';
 import { TextLink } from '@/components/friends/FriendUi';
-import { PromptCard } from '@/components/PromptCard';
 import { devLog } from '@/lib/devLog';
-import { displayNameOf, useSession } from '@/lib/auth';
+import { useSession } from '@/lib/auth';
 import { loadSavedPosts } from '@/lib/drawerClient';
 import { extractFirstUrl } from '@/lib/extractUrl';
 import { alertFailure } from '@/lib/haptics';
@@ -27,7 +26,10 @@ import { useTheme, useThemedStyles } from '@/theme/useTheme';
 let remembered: { uid: string; posts: SavedPost[] } | null = null;
 
 /**
- * 저장한 곳이 있는 회원은 다음 할 일부터 본다. 소개 문구와 설명은 처음 쓰는 사람(로그인 전, 저장 0개)에게만 보인다.
+ * 홈의 주요 행동은 "영상 링크로 장소 찾기" 하나다 (docs/product/ux-simplify.md 3-1절).
+ * 같이 갈 곳 정하기(문장 추천·투표)는 "같이 가기" 탭으로 옮겼다.
+ * 링크 칸을 맨 위에 두고 다음 할 일은 그 아래에 둔다 (할 일을 늦게 읽어도 링크 칸이 밀려 내려가지 않는다).
+ * 소개 문구와 설명은 처음 쓰는 사람(로그인 전, 저장 0개)에게만 보인다.
  * 처음 쓰는 사람에게는 링크 칸을 먼저 보여 준다. 당기면 저장한 곳과 다음 할 일을 새로 읽는다.
  * 저장했는지 확인하기 전이거나 읽지 못하면 소개 문구를 보이지 않는다.
  */
@@ -71,12 +73,7 @@ export default function Home() {
   useForegroundFocus(load, leave);
   const posts = saved !== null && saved.uid === userId ? saved.posts : null;
   const first = session === null || posts?.length === 0;
-  const loginStatus =
-    session === undefined
-      ? '로그인 상태 확인 중…'
-      : session
-        ? `${displayNameOf(session)} 님으로 로그인됨 · 분석하면 자동 저장돼요`
-        : '카카오로 로그인하면 분석한 장소가 자동으로 저장돼요';
+  const loginStatus = '로그인하면 찾은 장소가 내 장소에 자동으로 저장돼요.';
 
   const onAnalyze = () => {
     const url = extractFirstUrl(input);
@@ -114,14 +111,10 @@ export default function Home() {
           </View>
         ) : null}
 
-        {!first ? nextCard : null}
-
         <Card style={styles.inputCard}>
-          {first ? (
-            <Text style={styles.cardTitle} accessibilityRole="header">
-              영상 링크로 분석하기
-            </Text>
-          ) : null}
+          <Text style={styles.cardTitle} accessibilityRole="header">
+            영상 링크로 장소 찾기
+          </Text>
           <View style={styles.inputRow}>
             <TextInput
               value={input}
@@ -152,48 +145,29 @@ export default function Home() {
             </Text>
           ) : null}
           {first ? <TextLink label="예시 영상으로 해 보기" onPress={() => router.push(sampleAnalyzePath() as never)} /> : null}
+          {first && authAvailable && session === null ? (
+            <>
+              <Text style={styles.step}>{loginStatus}</Text>
+              {/* 로그인 화면은 내 장소 탭에 하나만 둔다 */}
+              <TextLink label="카카오로 로그인하기" onPress={() => router.navigate('/my')} />
+            </>
+          ) : null}
         </Card>
 
-        {first ? nextCard : null}
-        {first && authAvailable ? <PromptCard userId={userId} /> : null}
-
-        {!first && authAvailable ? <PromptCard userId={userId} compact /> : null}
-
         {first ? (
-          <>
-            <Card style={styles.compactCard}>
-              <Text style={styles.cardTitle} accessibilityRole="header">
-                영상 앱에서 바로 공유하기
-              </Text>
-              <Text style={styles.step}>1. YouTube, Instagram, TikTok에서 영상을 열어요</Text>
-              <Text style={styles.step}>2. 공유 버튼을 누르고 Life Curation을 선택해요</Text>
-              <Button
-                label="더 빠르게 저장하는 방법"
-                variant="secondary"
-                onPress={() => router.navigate('/settings')}
-                accessibilityHint="공유 목록 즐겨찾기, 링크 복사, 단축어 사용법을 보여 줘요"
-              />
-            </Card>
-
-            {authAvailable ? (
-              <Card style={styles.compactCard}>
-                <Text style={styles.cardTitle} accessibilityRole="header">
-                  내 장소
-                </Text>
-                <Text style={styles.step} accessibilityLiveRegion="polite">
-                  {loginStatus}
-                </Text>
-                <Button
-                  label={session ? '내 장소 보기' : '카카오로 로그인하고 저장하기'}
-                  variant="secondary"
-                  // 같은 탭 묶음 안이라 navigate 로 내 장소 탭으로 바꾼다
-                  onPress={() => router.navigate('/my')}
-                  accessibilityHint="저장한 게시물과 장소 목록으로 이동해요"
-                />
-              </Card>
-            ) : null}
-          </>
+          <Card style={styles.compactCard}>
+            <Text style={styles.cardTitle} accessibilityRole="header">
+              영상 앱에서 바로 공유하기
+            </Text>
+            <Text style={styles.step}>1. YouTube, Instagram, TikTok에서 영상을 열어요</Text>
+            <Text style={styles.step}>2. 공유 버튼을 누르고 Life Curation을 선택해요</Text>
+            <TextLink
+              label="더 빠르게 저장하는 방법"
+              onPress={() => router.navigate({ pathname: '/settings', params: { guide: '1' } })}
+            />
+          </Card>
         ) : null}
+        {nextCard}
       </KeyboardFormScroll>
     </View>
   );

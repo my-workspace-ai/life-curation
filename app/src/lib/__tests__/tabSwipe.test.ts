@@ -10,7 +10,8 @@ const move = (m: Partial<SwipeMove>): SwipeMove => ({
   dx: -40, dy: 2, startX: 200, width: W, elapsedMs: 60, touches: 1, blocked: false, ...m,
 });
 
-test('TAB_ORDER: 홈 → 내 장소 → 코스 → 설정', () => {
+test('TAB_ORDER: 홈 → 내 장소 → 같이 가기 → 설정', () => {
+  assert.deepEqual(TAB_ORDER.map((t) => t.label), ['홈', '내 장소', '같이 가기', '설정']);
   assert.deepEqual(TAB_ORDER.map((t) => t.name), ['(home)', 'my', 'course', 'settings']);
   assert.deepEqual(TAB_ORDER.map((t) => t.href), ['/', '/my', '/course', '/settings']);
   assert.equal(tabIndexOf('course'), 2);

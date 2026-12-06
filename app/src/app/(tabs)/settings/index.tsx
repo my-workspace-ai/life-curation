@@ -1,5 +1,5 @@
-import { useCallback, useState, type ReactNode } from 'react';
-import { router, useFocusEffect } from 'expo-router';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import Constants from 'expo-constants';
 import { ActivityIndicator, Alert, Platform, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 
@@ -28,55 +28,39 @@ const SCHEME_A11Y_LABEL: Record<ColorSchemePreference, string> = {
 };
 
 /**
- * 설정 탭 (/settings): 의견 보내기 / 카카오 계정(이름·로그아웃 또는 로그인) / 관리자 링크(최고 관리자만) / 친구(둘 다 찜한 곳) / 더 빠르게 저장하기(앱을 열지 않고 저장 상태 + 안내) / 코스(차로 다니는지) / 화면 모드 / 처음 안내 다시 보기 / 앱 버전.
+ * 설정 탭 (/settings): 계정(이름·로그아웃 또는 로그인) / 관리자 링크(최고 관리자만) / 저장 방법(앱을 열지 않고 저장, 접힌 빠른 저장 안내, 네이버 지도 가져오기) / 알림 / 코스(차로 다니는지) / 화면 모드 / 도움말(처음 안내, 의견 보내기) / 앱 버전.
+ * 친구는 "같이 가기" 탭으로 옮겼다 (docs/product/ux-simplify.md 3-4절).
  */
 export default function SettingsScreen() {
   const styles = useThemedStyles(makeStyles);
   const [sent, setSent] = useState(false);
   useFocusEffect(useCallback(() => setSent(feedbackSent.recent()), []));
   const version = Constants.expoConfig?.version;
+  // 홈의 "더 빠르게 저장하는 방법"에서 오면 안내를 펼친 채로 보여 준다
+  const { guide } = useLocalSearchParams<{ guide?: string }>();
+  const [guideOpen, setGuideOpen] = useState(guide === '1');
+  useEffect(() => {
+    if (guide === '1') setGuideOpen(true);
+  }, [guide]);
 
   return (
     <ScrollView style={styles.flex} contentContainerStyle={styles.container}>
-      {authAvailable ? (
-        <Section title="의견">
-          <PressableScale feedback="row" accessibilityRole="button" accessibilityLabel={sent ? '의견 보내기, 방금 의견을 보냈어요' : '의견 보내기'} onPress={() => router.push('/feedback')} style={styles.row}>
-            <View style={styles.rowTextGroup}>
-              <Text style={styles.rowLabel}>의견 보내기</Text>
-              {sent ? <Text style={styles.metaLabel}>방금 의견을 보냈어요</Text> : null}
-            </View>
-            <Text style={styles.chevron} importantForAccessibility="no" accessibilityElementsHidden>
-              ›
-            </Text>
-          </PressableScale>
-        </Section>
-      ) : null}
       {authAvailable ? <AccountSection /> : null}
-      {authAvailable ? (
-        <Section title="친구">
-          <PressableScale
-            feedback="row"
-            accessibilityRole="button"
-            accessibilityLabel="친구, 둘 다 찜한 곳"
-            accessibilityHint="친구를 연결하고 둘 다 찜한 곳을 봐요"
-            onPress={() => router.push('/friends')}
-            style={styles.row}
-          >
-            <Text style={styles.rowLabel}>둘 다 찜한 곳</Text>
-            <Text style={styles.chevron} importantForAccessibility="no" accessibilityElementsHidden>
-              ›
-            </Text>
-          </PressableScale>
-        </Section>
-      ) : null}
-      <Section title="더 빠르게 저장하기">
+      <Section title="저장 방법">
         {Platform.OS === 'ios' && authAvailable ? (
           <>
             <BackgroundShareCard />
             <View style={styles.divider} />
           </>
         ) : null}
-        <FasterSaveGuide />
+        <Row label="더 빠르게 저장하는 방법" hint="공유 목록 즐겨찾기, 링크 복사, 단축어 사용법" expanded={guideOpen} onPress={() => setGuideOpen((v) => !v)} />
+        {guideOpen ? <FasterSaveGuide /> : null}
+        {authAvailable ? (
+          <>
+            <View style={styles.divider} />
+            <Row label="네이버 지도에서 가져오기" hint="네이버 지도에 저장한 리스트를 내 장소로 옮겨요" onPress={() => router.push('/import/naver')} />
+          </>
+        ) : null}
       </Section>
       {authAvailable ? (
         <Section title="알림">
@@ -86,19 +70,13 @@ export default function SettingsScreen() {
       {authAvailable ? <CarSection /> : null}
       <SchemeSection />
       <Section title="도움말">
-        <PressableScale
-          feedback="row"
-          accessibilityRole="button"
-          accessibilityLabel="처음 안내 다시 보기"
-          accessibilityHint="공유로 장소를 저장하는 방법을 다시 보여 줘요"
-          onPress={() => router.push('/onboarding')}
-          style={styles.row}
-        >
-          <Text style={styles.rowLabel}>처음 안내 다시 보기</Text>
-          <Text style={styles.chevron} importantForAccessibility="no" accessibilityElementsHidden>
-            ›
-          </Text>
-        </PressableScale>
+        <Row label="처음 안내 다시 보기" hint="공유로 장소를 저장하는 방법을 다시 보여 줘요" onPress={() => router.push('/onboarding')} />
+        {authAvailable ? (
+          <>
+            <View style={styles.divider} />
+            <Row label="의견 보내기" meta={sent ? '방금 의견을 보냈어요' : undefined} onPress={() => router.push('/feedback')} />
+          </>
+        ) : null}
       </Section>
       {version ? (
         <Section title="앱 정보">
@@ -109,6 +87,31 @@ export default function SettingsScreen() {
         </Section>
       ) : null}
     </ScrollView>
+  );
+}
+
+/** 누르면 다른 화면으로 가거나(›) 아래를 펼치는(expanded 지정 시) 한 줄 */
+function Row({ label, hint, meta, expanded, onPress }: { label: string; hint?: string; meta?: string; expanded?: boolean; onPress: () => void }) {
+  const styles = useThemedStyles(makeStyles);
+  const toggle = expanded !== undefined;
+  return (
+    <PressableScale
+      feedback="row"
+      accessibilityRole="button"
+      accessibilityLabel={meta ? `${label}, ${meta}` : label}
+      accessibilityHint={hint}
+      accessibilityState={toggle ? { expanded } : undefined}
+      onPress={onPress}
+      style={styles.row}
+    >
+      <View style={styles.rowTextGroup}>
+        <Text style={styles.rowLabel}>{label}</Text>
+        {meta ? <Text style={styles.metaLabel}>{meta}</Text> : null}
+      </View>
+      <Text style={styles.chevron} importantForAccessibility="no" accessibilityElementsHidden>
+        {toggle ? (expanded ? '⌃' : '⌄') : '›'}
+      </Text>
+    </PressableScale>
   );
 }
 

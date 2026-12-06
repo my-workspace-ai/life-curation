@@ -8,7 +8,7 @@ import { tabSwipe } from '../theme/tokens.ts';
 export const TAB_ORDER = [
   { name: '(home)', href: '/', label: '홈' },
   { name: 'my', href: '/my', label: '내 장소' },
-  { name: 'course', href: '/course', label: '코스' },
+  { name: 'course', href: '/course', label: '같이 가기' },
   { name: 'settings', href: '/settings', label: '설정' },
 ] as const;
 
