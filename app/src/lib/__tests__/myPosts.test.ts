@@ -2,6 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   formatSavedDate,
+  postHeading,
+  sourceLinkText,
   isMissingColumnError,
   POSTS_SELECT,
   POSTS_SELECT_LEGACY,
@@ -318,4 +320,11 @@ test('직접 추가한 장소와 나중에 바뀐 장소의 표시를 구분한�
   assert.equal(userPlaceLabel({ savedAt: at, updatedAt: at }), '직접 추가한 장소');
   assert.equal(userPlaceLabel({ savedAt: at, updatedAt: '2026-12-05T00:00:00+00:00' }), '직접 넣거나 고친 장소');
   assert.equal(userPlaceLabel({ savedAt: null, updatedAt: null }), '직접 넣거나 고친 장소');
+});
+
+test('네이버 지도 리스트 게시물: 라벨·제목·원본 링크 글자', () => {
+  assert.equal(postHeading('naver_list'), '네이버 지도 리스트');
+  assert.equal(postHeading('youtube'), 'YouTube 게시물');
+  assert.equal(sourceLinkText('naver_list').short, '네이버 지도');
+  assert.equal(sourceLinkText('instagram').short, '원본 영상');
 });

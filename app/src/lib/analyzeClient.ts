@@ -4,8 +4,12 @@
 
 // ---- 계약 타입 (docs/api-contract.md 그대로) ----
 export type Platform = 'youtube' | 'tiktok' | 'instagram';
-/** 저장한 게시물의 출처. friend 는 친구 초대에서 저장해 원본 영상이 없다 (analyze 응답에는 없다) */
-export type SavedPlatform = Platform | 'friend';
+/**
+ * 저장한 게시물의 출처 (analyze 응답에는 없다).
+ * friend 는 친구 초대에서 저장해 원본 영상이 없다. naver_list 는 네이버 지도 리스트를 가져온 게시물이다
+ * (caption = 리스트 이름, 썸네일 없음, source_url = 네이버 지도 리스트 주소)
+ */
+export type SavedPlatform = Platform | 'friend' | 'naver_list';
 
 export type AnalyzeErrorCode =
   | 'UNSUPPORTED_URL'
@@ -187,7 +191,7 @@ export function isPlatform(v: unknown): v is Platform {
 }
 
 export function isSavedPlatform(v: unknown): v is SavedPlatform {
-  return v === 'friend' || isPlatform(v);
+  return v === 'friend' || v === 'naver_list' || isPlatform(v);
 }
 
 /** 성공 응답의 각 필드를 화면이 믿고 쓸 수 있게 정규화 (형식이 어긋난 값은 빈 값으로) */
@@ -291,6 +295,7 @@ export const PLATFORM_LABEL: Record<SavedPlatform, string> = {
   tiktok: 'TikTok',
   instagram: 'Instagram',
   friend: '친구',
+  naver_list: '네이버 지도',
 };
 
 // ---- 오류 표시용 (순수 함수) ----

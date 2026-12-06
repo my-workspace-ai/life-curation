@@ -30,6 +30,7 @@ import { putWizardStep, wizardActive } from '@/lib/onboardingFlow';
 import { loadSavedPosts, takeOutPost } from '@/lib/drawerClient';
 import { refreshDrawerNudges } from '@/lib/drawerNudgeSync';
 import { extractUrlFromPayloads } from '@/lib/extractUrl';
+import { isKakaoMapLink, isNaverMapLink } from '@/lib/naverList';
 import { loadForgottenReminder, type ForgottenReminder } from '@/lib/forgottenReminder';
 import { markReminderShown } from '@/lib/reminderLogStorage';
 import { absorbShareReminderUsage, syncShareReminders } from '@/lib/shareReminderSync';
@@ -48,6 +49,7 @@ import { useTheme, useThemedStyles } from '@/theme/useTheme';
  * - 홈의 테스트 입력·복사한 링크 카드 → ?url= 파라미터로 진입, 바로 분석
  * - 단축어 딥링크(lifecuration://analyze) → ?url=&source=link 로 진입. 웹페이지·다른 앱도 이 링크를 열 수 있으므로
  *   바로 분석하지 않고 확인 카드("장소 찾기")를 누른 뒤에 분석한다 (사용자 모르게 저장·비용이 생기지 않게)
+ * - 네이버 지도 링크(naver.me·map.naver.com)는 분석하지 않고 /import/naver 로 바꿔 연다
  * - 로그인 상태면 사용자 토큰으로 호출 → 백엔드가 자동 저장 (AUTH_INVALID 처리는 analyzeWithAuth.ts)
  * - 홈·내 장소로 갈 때는 dismissTo 로 아래에 깔린 탭으로 돌아간다 (push 하면 탭 묶음이 하나 더 쌓인다)
  * - 저장 순간: 새로 저장했으면 요약 카드에 책갈피가 꽂히고 "기억해 둘게요" + 성공 햅틱, 이미 저장한 게시물이면 옅은 책갈피만.
@@ -88,6 +90,13 @@ export default function HandleShare() {
 
   /** 새 URL 이면 분석 대상으로, 지금 분석 중이거나 방금 분석한 URL 이면 무시 */
   const acceptUrl = (url: string, source: string) => {
+    // 네이버 지도 링크는 분석하지 않고 리스트 가져오기 화면으로 바꿔 연다 (계약 "네이버 지도 리스트 가져오기").
+    // 카카오맵 링크도 같은 화면으로 보내 가져올 수 없다는 안내를 보여 준다
+    if (isNaverMapLink(url) || isKakaoMapLink(url)) {
+      devLog(`[handle-share] naver list url=${url} (${source})`);
+      router.replace({ pathname: '/import/naver', params: { url, at: String(Date.now()) } });
+      return;
+    }
     if (url === currentUrl.current) {
       // 분석이나 저장에 실패한 링크를 다시 공유했으면 다시 시도한다
       if (canRetry.current) {

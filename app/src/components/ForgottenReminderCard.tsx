@@ -62,12 +62,16 @@ export function ForgottenReminderCard({ reminder, onOpenPlace, recordShown = tru
       <View style={styles.actions}>
         {c.sourceUrl ? (
           <View style={styles.action}>
-            <Button
-              label="영상 다시 보기"
-              variant="secondary"
-              onPress={openVideo}
-              accessibilityLabel={platform ? `${platform}에서 ${c.placeName} 영상 다시 보기` : `${c.placeName} 영상 다시 보기`}
-            />
+            {c.platform === 'naver_list' ? (
+              <Button label="네이버 지도 리스트" variant="secondary" onPress={openVideo} accessibilityLabel={`${c.placeName}, 가져온 네이버 지도 리스트 열기`} />
+            ) : (
+              <Button
+                label="영상 다시 보기"
+                variant="secondary"
+                onPress={openVideo}
+                accessibilityLabel={platform ? `${platform}에서 ${c.placeName} 영상 다시 보기` : `${c.placeName} 영상 다시 보기`}
+              />
+            )}
           </View>
         ) : null}
         {onOpenPlace ? (

@@ -440,8 +440,8 @@ export function planWhen(date: string | null, now: Date = new Date(), time: stri
 const nameKey = (n: string | null): string => (n ?? '').replace(/\s+/g, '').toLowerCase();
 
 /** 이 친구가 보낸 약속 중 이 장소의 것. 친구 화면에서 새로 가자고 하기 전에 보여 준다 */
-export function shareOfPlace(box: Inbox | null, pairId: string, placeName: string): SharedPlan | null {
-  return sharesOfPair(box, pairId).find((s) => nameKey(s.placeName) === nameKey(placeName)) ?? null;
+export function shareOfPlace(box: Inbox | null, pairId: string, placeName: string, now: Date = new Date()): SharedPlan | null {
+  return sharesOfPair(box, pairId, now).find((s) => nameKey(s.placeName) === nameKey(placeName)) ?? null;
 }
 
 /** 이 친구가 보낸 열린 투표. 투표했으면 뒤로 간다 */

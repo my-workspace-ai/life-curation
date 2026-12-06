@@ -9,6 +9,7 @@ import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
 import { cardEntering, cardExiting } from '@/components/Motion';
 import { devLog } from '@/lib/devLog';
+import { isKakaoMapLink, isNaverMapLink } from '@/lib/naverList';
 import {
   classifyClipboardText,
   EMPTY_MEMORY,
@@ -131,6 +132,8 @@ export function ClipboardSuggestion() {
         // 이미 찾아본 링크면 저장해 둔 결과가 바로 열린다 (외부 호출 없음)
         devLog(`[home] clipboard url=${read.url} seen=${seen}`);
         router.push({ pathname: '/handle-share', params: { url: read.url } });
+      } else if (read.kind === 'unsupported' && (isNaverMapLink(read.url) || isKakaoMapLink(read.url))) {
+        router.push({ pathname: '/import/naver', params: { url: read.url } });
       } else if (read.kind === 'unsupported') {
         setNotice('YouTube, Instagram, TikTok 링크만 찾을 수 있어요.');
       } else {

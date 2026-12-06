@@ -62,6 +62,7 @@ export default function RootLayout() {
           <Stack.Screen name="poll/[id]" options={{ title: '투표' }} />
           <Stack.Screen name="admin" options={{ title: '관리자' }} />
           <Stack.Screen name="feedback" options={{ title: '의견 보내기' }} />
+          <Stack.Screen name="import/naver" options={{ title: '네이버 지도에서 가져오기' }} />
           <Stack.Screen
             name="onboarding"
             // 분석 결과와 초대 화면이 위에 쌓이고 뒤로 오면 이어지도록 모달로 띄우지 않는다

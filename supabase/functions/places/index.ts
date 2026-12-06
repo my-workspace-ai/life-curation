@@ -2,6 +2,7 @@
 import { handlePlaces } from "./handler.ts";
 import { createPostgrestStore } from "../_shared/store.ts";
 import { createParkingSource } from "../_shared/parking.ts";
+import { createNaverEvidenceSink } from "../_shared/naverList.ts";
 import { settingsFromStore } from "../_shared/settings.ts";
 import { CachedJwks } from "../_shared/jwt.ts";
 import { normalizeSupabaseUrl } from "../_shared/supabase.ts";
@@ -24,6 +25,9 @@ const supabaseUrl = normalizeSupabaseUrl(Deno.env.get("SUPABASE_URL"));
 const jwks = supabaseUrl ? new CachedJwks(supabaseUrl, fetchFn) : null;
 
 // 주차장 요금 표(parking_lots)는 API 역할 권한이 없어 service_role로 읽는다. 없으면 parking은 카카오 위치만 준다
+// 네이버 리스트에서 가져온 장소의 친구 겹침 증거 (service_role 전용 RPC naver_list_evidence). 없으면 가져온 장소는 겹침 비교에서 빠진다
+const naverEvidence = createNaverEvidenceSink({ supabaseUrl, serviceRoleKey: Deno.env.get("SUPABASE_SERVICE_ROLE_KEY"), fetch: fetchFn });
+
 const parkingSource = createParkingSource({ supabaseUrl, serviceRoleKey: Deno.env.get("SUPABASE_SERVICE_ROLE_KEY"), fetch: fetchFn });
 
 Deno.serve((req: Request) =>
@@ -36,6 +40,7 @@ Deno.serve((req: Request) =>
     store,
     jwks,
     parkingSource,
+    naverEvidence,
     // 관리자 화면에서 바꾼 한도 (app_settings). 60초 캐시, 못 읽으면 코드 기본값
     settings,
   })

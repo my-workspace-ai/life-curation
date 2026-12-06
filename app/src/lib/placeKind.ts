@@ -21,8 +21,44 @@ const ERRAND_WORDS = /미용|헤어|네일|피부|왁싱|마사지|스파(?!게�
 /** 함께 적힌 종류를 나누는 글자 ("이자카야/일식", "카페, 와인바") */
 const KIND_SEPARATOR = /[/,·+&]/;
 
+/**
+ * 네이버 지도 리스트에서 가져온 장소의 업종(`mcidName`, docs/api-contract.md "네이버 지도 리스트 가져오기")은
+ * 낱말 판정으로는 틀리는 값이 있다 ("BAR"는 영어, "여행"·"생활,편의"는 낱말에 없어 식사가 된다).
+ * 업종 이름 전체가 같을 때만 여기서 정한다. 쉼표·공백 차이는 무시한다. 없는 값은 아래 낱말 판정으로 간다.
+ * 위 정규식과 달리 서버(_shared/course.ts)에는 아직 없다.
+ */
+const NAVER_KIND: Readonly<Record<string, StopKind | 'bar' | null>> = {
+  BAR: 'bar',
+  '술집': 'bar',
+  '음식점': 'meal',
+  '카페': 'cafe',
+  '카페,디저트': 'cafe',
+  '여행': 'sight',
+  '여행,명소': 'sight',
+  '문화,예술': 'sight',
+  '스포츠,레저': 'sight',
+  '숙박': null,
+  '생활,편의': null,
+  '생활': null,
+  '교육,학문': null,
+  '공공,사회기관': null,
+  '금융,보험': null,
+  '자동차': null,
+  '병원,의료': null,
+  '기타': null,
+};
+
+function naverKind(category: string): StopKind | 'bar' | null | undefined {
+  const key = category.trim().replace(/\s*[,/·]\s*/g, ',').replace(/\s+/g, '');
+  if (Object.hasOwn(NAVER_KIND, key)) return NAVER_KIND[key];
+  const upper = key.toUpperCase();
+  return upper === 'BAR' ? 'bar' : undefined;
+}
+
 /** 술집을 구분한 종류 */
 export function classify(category: string): StopKind | 'bar' | null {
+  const naver = naverKind(category);
+  if (naver !== undefined) return naver;
   const parts = category.split(KIND_SEPARATOR).map((p) => p.trim()).filter((p) => p !== '');
   const [first = ''] = parts;
   // 술집이나 숙소가 다른 종류와 함께 적히면 첫 종류를 따른다. 술 이름은 첫 종류가 술이 아닐 때만

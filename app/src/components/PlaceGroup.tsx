@@ -19,11 +19,14 @@ export interface PlaceGroupCollapse {
   onToggle: () => void;
   /** 필터에 걸린 장소 순서 (접혀 있어도 보인다) */
   matched?: readonly number[];
+  /** 펼쳐도 다 못 그린 장소(previewPlaces 의 expandedLimit 초과)를 볼 곳을 연다. 없으면 그 줄을 두지 않는다 */
+  onMore?: () => void;
 }
 
 /**
  * 게시물 안 장소 묶음 (2단). 연한 회색 면 위에 장소 행(PlaceRow)을 구분선으로 나눠 쌓는다.
- * - 장소가 많으면(lib/placeList.previewPlaces) 앞 몇 곳만 보이고 마지막 줄 "외 N곳 더 보기"로 펼친다
+ * - 장소가 많으면(lib/placeList.previewPlaces) 앞 몇 곳만 보이고 마지막 줄 "외 N곳 더 보기"로 펼친다.
+ *   펼쳐도 상한을 넘는 곳은 "나머지 N곳은 게시물에서 보기"(collapse.onMore)로 보낸다
  * - 장소 행을 누르면 그 장소의 상세(주소·메뉴·지도)만 펼친다
  * 처음 그릴 때는 등장 애니메이션 없이, 펼쳐서 새로 보이는 행만 옅게 나타난다. itemEntering 을 주면 처음부터 그 애니메이션으로 나타난다.
  */
@@ -98,6 +101,20 @@ export function PlaceGroup<P extends Place>({
   const body = (
     <Animated.View layout={cardLayout} style={styles.group}>
       {rows}
+      {collapse?.expanded && collapse.onMore && preview.hidden > 0 ? (
+        <>
+          <View style={styles.separator} />
+          <PressableScale
+            feedback="link"
+            accessibilityRole="button"
+            accessibilityLabel={`나머지 장소 ${preview.hidden}곳은 게시물에서 보기`}
+            onPress={collapse.onMore}
+            style={styles.more}
+          >
+            <Text style={styles.moreText}>{`나머지 ${preview.hidden}곳은 게시물에서 보기`}</Text>
+          </PressableScale>
+        </>
+      ) : null}
       {showToggle && collapse ? (
         <>
           <View style={styles.separator} />

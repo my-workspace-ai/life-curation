@@ -567,7 +567,7 @@ function savedCandidates(rows: unknown): Map<string, Candidate> {
     if (!isObject(row)) continue;
     const q = encodeURIComponent(str(row.place_name) ?? '');
     const c = toCandidate({
-      ...row, source: 'saved', place_id: row.id, manual: row.origin !== 'ai', reason: '같이 가려고 고른 곳이에요',
+      ...row, source: 'saved', place_id: row.id, manual: row.origin === 'user', reason: '같이 가려고 고른 곳이에요',
       naver_map_url: row.naver_map_url ?? `https://map.naver.com/p/search/${q}`, kakao_map_url: row.kakao_map_url ?? `https://map.kakao.com/link/search/${q}`,
     });
     if (c?.place_id) found.set(c.place_id, c);

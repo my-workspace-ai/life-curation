@@ -15,6 +15,8 @@ check(ShareCore.isSupported(URL(string: "https://www.instagram.com/reel/C1/")!),
 check(ShareCore.isSupported(URL(string: "https://vm.tiktok.com/x")!), "틱톡 단축 지원")
 check(!ShareCore.isSupported(URL(string: "https://notyoutube.com/x")!), "비슷한 호스트 거부")
 check(!ShareCore.isSupported(URL(string: "https://example.com")!), "다른 사이트 거부")
+check(!ShareCore.isSupported(URL(string: "https://naver.me/5aj4wlfG")!), "네이버 단축 링크는 백그라운드 저장 안 함 (앱의 가져오기 화면)")
+check(!ShareCore.isSupported(URL(string: "https://map.naver.com/p/favorite/myPlace/folder/0123456789abcdef0123456789abcdef")!), "네이버 지도 리스트는 백그라운드 저장 안 함")
 check(ShareCore.dedupeKey(URL(string: "https://www.instagram.com/reel/C1/?igsh=x")!) == "instagram.com/reel/C1", "중복 키: 쿼리·www·끝 슬래시 제외")
 check(ShareCore.dedupeKey(URL(string: "https://m.youtube.com/watch?v=abc&t=3")!) == "youtube.com/watch?v=abc", "중복 키: watch 는 v 포함")
 

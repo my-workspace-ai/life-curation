@@ -74,12 +74,17 @@ export async function selectPostsWithFallback(run: (select: string) => PromiseLi
   }
 }
 
-export type PlaceOrigin = 'ai' | 'user';
+/** 'ai' = 분석으로 찾음, 'user' = 사용자가 추가·수정, 'naver' = 네이버 지도 리스트에서 가져옴 */
+export type PlaceOrigin = 'ai' | 'user' | 'naver';
+
+function isPlaceOrigin(v: unknown): v is PlaceOrigin {
+  return v === 'ai' || v === 'user' || v === 'naver';
+}
 
 /** 저장된 장소 (편집용 id·출처 포함). id 가 없는 행은 편집 버튼을 숨긴다 */
 export interface SavedPlace extends Place {
   id: string | null;
-  /** 'ai' = 분석으로 찾음, 'user' = 사용자가 추가·수정. 마이그레이션 전 서버면 null */
+  /** 장소를 얻은 경로 (PlaceOrigin). 마이그레이션 전 서버면 null */
   origin: PlaceOrigin | null;
   updatedAt: string | null;
   /**
@@ -114,7 +119,7 @@ export function toSavedPlace(raw: unknown): SavedPlace | null {
   return {
     ...base,
     id: typeof raw.id === 'string' && raw.id !== '' ? raw.id : null,
-    origin: raw.origin === 'ai' || raw.origin === 'user' ? raw.origin : null,
+    origin: isPlaceOrigin(raw.origin) ? raw.origin : null,
     updatedAt: typeof raw.updated_at === 'string' ? raw.updated_at : null,
     visitedAt: typeof raw.visited_at === 'string' && raw.visited_at !== '' ? raw.visited_at : null,
     visitNote: typeof raw.visit_note === 'string' && raw.visit_note.trim() !== '' ? raw.visit_note : null,
@@ -196,9 +201,17 @@ function timeOf(iso: string | null): number {
   return Number.isFinite(t) ? t : 0;
 }
 
-/** 캡션이 없는 게시물의 제목 */
+/** 캡션이 없는 게시물의 제목 (네이버 리스트는 caption 이 리스트 이름이라 보통 쓰이지 않는다) */
 export function postHeading(platform: SavedPlatform): string {
-  return platform === 'friend' ? '친구 초대에서 저장한 곳' : `${PLATFORM_LABEL[platform]} 게시물`;
+  if (platform === 'friend') return '친구 초대에서 저장한 곳';
+  if (platform === 'naver_list') return '네이버 지도 리스트';
+  return `${PLATFORM_LABEL[platform]} 게시물`;
+}
+
+/** 원본 링크 버튼 글자. 네이버 리스트는 영상이 아니라 네이버 지도의 리스트를 연다 */
+export function sourceLinkText(platform: SavedPlatform): { short: string; long: string } {
+  if (platform === 'naver_list') return { short: '네이버 지도', long: '네이버 지도에서 리스트 열기' };
+  return { short: '원본 영상', long: '원본 영상 열기' };
 }
 
 /** 저장 날짜 표시 `2026.12.01` (기기 시간대). 읽을 수 없으면 null */

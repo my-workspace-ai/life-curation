@@ -97,7 +97,7 @@ export function draftPool(rows: unknown, o: PollOption, date: string | null = nu
     if (far > DRAFT_RADIUS_M) continue;
     const q = encodeURIComponent(place_name);
     out.push({
-      far, kind, manual: r.origin !== 'ai',
+      far, kind, manual: r.origin === 'user',
       stop: {
         source: 'saved', place_id: id, place_name, address: str(r.address), category, lat, lng, leg_distance_m: null,
         naver_map_url: str(r.naver_map_url) ?? `https://map.naver.com/p/search/${q}`, kakao_map_url: str(r.kakao_map_url) ?? `https://map.kakao.com/link/search/${q}`,

@@ -9,7 +9,7 @@ import { Thumbnail } from '@/components/Thumbnail';
 import { VisitToggle } from '@/components/VisitToggle';
 import { PLATFORM_LABEL } from '@/lib/analyzeClient';
 import { placeFadeStage, postFadeStage } from '@/lib/fading';
-import { formatSavedDate, postHeading, type SavedPlace, type SavedPost } from '@/lib/myPosts';
+import { formatSavedDate, postHeading, sourceLinkText, type SavedPlace, type SavedPost } from '@/lib/myPosts';
 import { readPlaceDeadlineOf } from '@/lib/placeDeadline';
 import { captionTitle, postSummaryParts } from '@/lib/placeList';
 import type { VisitToggle as Toggle } from '@/lib/useVisitToggle';
@@ -19,7 +19,8 @@ import { useThemedStyles } from '@/theme/useTheme';
 /**
  * 내 장소 목록의 게시물 카드 (1단) + 장소 묶음 (2단).
  * - 머리: 작은 썸네일 · "플랫폼 · 저장일" · 제목(캡션 첫 줄) · 요약(장소 수 · 대표 지역 · 다녀온 수). 누르면 게시물 상세
- * - 장소 묶음: 장소마다 한 줄. 많으면 앞 2곳 + "외 N곳 더 보기" (PlaceGroup)
+ * - 장소 묶음: 장소마다 한 줄. 많으면 앞 2곳 + "외 N곳 더 보기" (PlaceGroup). 펼쳐도 앞 PLACE_EXPANDED_LIMIT 곳까지만 그리고
+ *   나머지는 게시물 상세로 보낸다 (네이버 지도 리스트는 한 게시물에 500곳까지 있다)
  * - 바닥: 원본 영상 (글자 버튼). 삭제는 머리를 길게 누르거나 게시물 상세에서 한다
  * - 시들어가는 책갈피: 카드 오른쪽 위 책갈피와 장소 행 왼쪽 띠가 저장 후 경과일에 따라 옅어진다 (lib/fading.ts). 다녀온 장소는 시듦 해제
  * - 장소 행에 마감 배지 ("12월 31일까지"·"끝났어요")
@@ -54,6 +55,7 @@ export function PostCard({
   const platformLabel = PLATFORM_LABEL[post.platform] ?? post.platform;
   const date = formatSavedDate(post.createdAt);
   const title = captionTitle(post.caption) ?? postHeading(post.platform);
+  const source = sourceLinkText(post.platform);
   const summary = [...postSummaryParts(post), drawerCount > 0 ? `서랍에 ${drawerCount}곳` : null].filter(Boolean).join(' · ');
   const meta = date ? `${platformLabel} · ${date} 저장` : platformLabel;
   const now = new Date();
@@ -110,7 +112,7 @@ export function PostCard({
       ) : (
         <PlaceGroup
           places={post.places}
-          collapse={collapse}
+          collapse={{ ...collapse, onMore: onOpen }}
           badgesFor={badgesFor}
           deadlineFor={readPlaceDeadlineOf}
           fadeFor={(place) => placeFadeStage(post, place, now)}
@@ -123,12 +125,12 @@ export function PostCard({
           <PressableScale
             feedback="link"
             accessibilityRole="link"
-            accessibilityLabel={`${platformLabel} 원본 영상 열기`}
+            accessibilityLabel={post.platform === 'naver_list' ? source.long : `${platformLabel} ${source.long}`}
             onPress={openSource}
             hitSlop={spacing.xs}
             style={styles.textButton}
           >
-            <Text style={styles.sourceText}>원본 영상</Text>
+            <Text style={styles.sourceText}>{source.short}</Text>
           </PressableScale>
         ) : null}
       </View>

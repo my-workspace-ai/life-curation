@@ -5,7 +5,9 @@ import Foundation
 enum ShareCore {
   // MARK: - 링크
 
-  /// app/src/lib/clipboardLink.ts supportedPlatformOf 와 같은 호스트
+  /// app/src/lib/clipboardLink.ts supportedPlatformOf 와 같은 호스트.
+  /// 네이버 지도(naver.me·map.naver.com) 리스트 링크는 analyze 대상이 아니라 넣지 않는다. 지원하지 않는 링크라 앱을 열고,
+  /// 앱의 분석 화면이 리스트 가져오기 화면(/import/naver)으로 바꿔 연다 (app/src/lib/naverList.ts isNaverMapLink)
   static let supportedHosts = ["youtube.com", "youtu.be", "instagram.com", "tiktok.com"]
 
   /// 공유 텍스트에서 첫 http(s) 링크

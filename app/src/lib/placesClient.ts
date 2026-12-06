@@ -6,6 +6,7 @@ import { parseRetryAfter } from './analyzeClient.ts';
 import { toSavedPlace, type SavedPlace } from './myPosts.ts';
 import { parseCourseBody, type CoursePlan, type CourseSlot, type Transport } from './course.ts';
 import { parseParkingBody, type ParkingPoint, type ParkingSpot } from './parking.ts';
+import { parseImportBody, parsePreviewBody, type NaverListImport, type NaverListPreview } from './naverList.ts';
 
 // ---- 계약 타입 ----
 export type PlacesErrorCode =
@@ -16,7 +17,11 @@ export type PlacesErrorCode =
   | 'RATE_LIMITED'
   | 'SEARCH_FAILED'
   | 'CONFIG_MISSING'
-  | 'SERVICE_UNAVAILABLE';
+  | 'SERVICE_UNAVAILABLE'
+  // 네이버 지도 리스트 가져오기
+  | 'NOT_A_LIST'
+  | 'LIST_UNAVAILABLE'
+  | 'NAVER_FAILED';
 
 /** 앱 쪽에서만 생기는 실패 (계약 형식의 응답을 못 받음) */
 export type PlacesClientErrorCode =
@@ -96,6 +101,10 @@ export type CourseOutcome = { ok: true; plan: CoursePlan } | PlacesFailure;
 /** parking action 결과 (계약 "주차장 — parking action"). spots 는 points 순서와 같다 */
 export type ParkingOutcome = { ok: true; spots: ParkingSpot[] } | PlacesFailure;
 
+/** naver-list-preview·naver-list-import 결과 (계약 "네이버 지도 리스트 가져오기") */
+export type NaverPreviewOutcome = { ok: true; list: NaverListPreview } | PlacesFailure;
+export type NaverImportOutcome = ({ ok: true } & NaverListImport) | PlacesFailure;
+
 /** 코스에 반드시 넣고 남은 칸을 그 주변에서 채울 곳 (계약 "약속 장소 주변") */
 export interface CourseAnchor {
   place_id: string | null;
@@ -123,6 +132,10 @@ export const LIMITS = {
 export const PLACES_TIMEOUT_MS = 15_000;
 /** 취향 문장을 넣은 course 요청 시간 상한 */
 export const COURSE_TASTE_TIMEOUT_MS = 25_000;
+/** 네이버 호출 8초 + 리스트 전체 읽기 + 여유 */
+export const NAVER_PREVIEW_TIMEOUT_MS = 20_000;
+/** 미리보기 + 최대 300곳 저장 RPC */
+export const NAVER_IMPORT_TIMEOUT_MS = 40_000;
 export const PLACES_NETWORK_RETRY_DELAYS_MS = [700, 2000];
 
 export interface PlacesConfig {
@@ -160,6 +173,9 @@ const SERVER_CODES: ReadonlySet<string> = new Set<PlacesErrorCode>([
   'SEARCH_FAILED',
   'CONFIG_MISSING',
   'SERVICE_UNAVAILABLE',
+  'NOT_A_LIST',
+  'LIST_UNAVAILABLE',
+  'NAVER_FAILED',
 ]);
 
 /** 검색 결과 하나 → SearchResult. 이름이 없으면 null. 좌표는 둘 다 있을 때만 */
@@ -359,6 +375,22 @@ export function createPlacesClient(config: PlacesConfig) {
       if (spots === null || spots.length !== points.length) return failure('INVALID_RESPONSE', '잠시 후 다시 시도해 주세요.');
       return { ok: true, spots };
     },
+    /** 네이버 지도 리스트 미리보기 (읽기만 하므로 네트워크 오류는 짧게 다시 보낸다) */
+    async naverListPreview(url: string, accessToken: string | null): Promise<NaverPreviewOutcome> {
+      const r = await call({ action: 'naver-list-preview', url }, accessToken, true, NAVER_PREVIEW_TIMEOUT_MS);
+      if (r.kind === 'fail') return r.failure;
+      const list = parsePreviewBody(r.body);
+      if (list === null) return failure('INVALID_RESPONSE', '잠시 후 다시 시도해 주세요.');
+      return { ok: true, list };
+    },
+    /** 네이버 지도 리스트 가져오기. 저장이라 자동으로 다시 보내지 않는다 (한도를 쓰고, 화면에서 다시 누를 수 있다) */
+    async naverListImport(url: string, accessToken: string | null): Promise<NaverImportOutcome> {
+      const r = await call({ action: 'naver-list-import', url }, accessToken, false, NAVER_IMPORT_TIMEOUT_MS);
+      if (r.kind === 'fail') return r.failure;
+      const done = parseImportBody(r.body);
+      if (done === null) return failure('INVALID_RESPONSE', '잠시 후 다시 시도해 주세요.');
+      return { ok: true, ...done };
+    },
   };
 }
 
@@ -411,6 +443,9 @@ const ERROR_TITLE: Record<PlacesFailureCode, string> = {
   SEARCH_FAILED: '장소를 검색하지 못했어요',
   CONFIG_MISSING: '서버 설정이 비어 있어요',
   SERVICE_UNAVAILABLE: '잠시 후 다시 시도해 주세요',
+  NOT_A_LIST: '리스트 링크가 아니에요',
+  LIST_UNAVAILABLE: '리스트를 열 수 없어요',
+  NAVER_FAILED: '네이버 지도에 연결하지 못했어요',
   NOT_DEPLOYED: '장소 편집을 아직 쓸 수 없어요',
   UNAUTHORIZED: '서버가 요청을 거부했어요',
   TIMEOUT: '응답이 너무 늦어요',

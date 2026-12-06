@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { router, useLocalSearchParams, useNavigation } from 'expo-router';
-import { ActivityIndicator, Alert, Keyboard, Platform, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View, type FlatListInstance } from 'react-native';
+import { router, useFocusEffect, useLocalSearchParams, useNavigation } from 'expo-router';
+import { AccessibilityInfo, ActivityIndicator, Alert, Keyboard, Platform, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View, type FlatListInstance } from 'react-native';
 import Animated from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-screens/experimental';
 
@@ -35,6 +35,7 @@ import { dismissIntro, readIntroDismissed, readLastSeen, writeLastSeen } from '@
 import { fadeBadgeLabel } from '@/lib/fading';
 import { alertFailure } from '@/lib/haptics';
 import { THUMBNAIL_BUCKET, type SavedPlace, type SavedPost } from '@/lib/myPosts';
+import { importDoneTitle, importNoticeBox, NAVER_LIST_PRIVATE_AGAIN, type ImportNotice } from '@/lib/naverList';
 import {
   categoryOptions,
   emptyPostHits,
@@ -76,6 +77,7 @@ import { useTheme, useThemedStyles } from '@/theme/useTheme';
  * 계정(이름·로그아웃)과 관리자 링크는 설정 탭(/settings)에 있다.
  * posts·places 는 supabase-js 로 직접 읽고 지운다 (RLS: 본인 행만). 계정 삭제는 추후.
  * 게시물을 누르면 /post/[id] (장소 수정·삭제·추가). 돌아오면 다시 읽어 최신으로 보여 준다.
+ * "네이버 지도에서 가져오기"는 /import/naver 를 연다. 가져온 뒤 돌아오면 저장한 수와 비공개로 돌려도 된다는 안내를 맨 위에 한 번 보여 준다.
  */
 export default function MyPage() {
   const session = useSession();
@@ -227,6 +229,23 @@ function SavedList({ userId }: { userId: string }) {
 
   // 처음 열 때, 게시물 화면에서 돌아올 때, 앱이 앞으로 돌아올 때 다시 읽는다 (장소 수정·삭제, 앱 밖에서 저장한 게시물). 검색어와 필터는 그대로 둔다
   useForegroundFocus(load, NOOP);
+
+  // 네이버 지도 리스트를 가져온 뒤 돌아왔으면 결과를 맨 위에 보여 준다
+  const [imported, setImported] = useState<ImportNotice | null>(null);
+  useFocusEffect(
+    useCallback(() => {
+      const notice = importNoticeBox.take();
+      if (!notice) return;
+      setImported(notice);
+      toTop(false);
+      AccessibilityInfo.announceForAccessibility(`${importDoneTitle(notice.added, notice.again)}. ${NAVER_LIST_PRIVATE_AGAIN}`);
+    }, [toTop]),
+  );
+  const openNaverImport = () => {
+    Keyboard.dismiss();
+    setImported(null);
+    router.push('/import/naver');
+  };
 
   // 알림에서 왔으면 시기 필터를 걸어 해당하는 곳만 보여 준다. 해당하는 곳이 없으면 필터는 걸리지 않는다
   const { timing: timingParam } = useLocalSearchParams<{ timing?: string }>();
@@ -574,6 +593,20 @@ function SavedList({ userId }: { userId: string }) {
             )}
           </Animated.View>
         ) : null}
+        {onMap || filtering ? null : (
+          <PressableScale
+            feedback="link"
+            accessibilityRole="button"
+            accessibilityHint="네이버 지도에 저장한 리스트를 내 장소로 옮겨요"
+            onPress={openNaverImport}
+            hitSlop={spacing.xs}
+            style={styles.importLink}
+          >
+            <Text style={styles.importLinkText} lineBreakStrategyIOS="hangul-word">
+              네이버 지도에서 가져오기
+            </Text>
+          </PressableScale>
+        )}
         <View style={styles.sectionHeader}>
           <Text style={styles.sectionTitle} accessibilityRole="header" accessibilityLiveRegion="polite">
             {activeRepeat ? `저장한 영상 ${hitCount}개` : filtering ? `찾은 장소 ${hitCount}곳` : `장소 ${placeCount}곳`}
@@ -686,8 +719,9 @@ function SavedList({ userId }: { userId: string }) {
           )
         }
         ListHeaderComponent={
-          error || filters ? (
+          error || filters || imported ? (
             <View style={styles.listHeader}>
+              {imported ? <ImportedNotice notice={imported} onClose={() => setImported(null)} /> : null}
               {error ? <Message tone="error" title="저장한 장소를 불러오지 못했어요" body={error} /> : null}
               {filters}
             </View>
@@ -707,6 +741,7 @@ function SavedList({ userId }: { userId: string }) {
             >
               <Button label="예시 영상으로 해 보기" onPress={() => router.push(sampleAnalyzePath() as never)} />
               <Button label="홈에서 링크 붙여넣기" variant="secondary" onPress={() => router.navigate('/')} />
+              <Button label="네이버 지도에서 가져오기" variant="secondary" onPress={openNaverImport} />
             </Message>
           ) : error ? undefined : (
             <View style={styles.centerBlock}>
@@ -721,6 +756,35 @@ function SavedList({ userId }: { userId: string }) {
 }
 
 const NOOP = () => {};
+
+/** 네이버 지도 리스트를 가져온 결과. 닫거나 다른 곳을 누를 때까지 맨 위에 남는다 */
+function ImportedNotice({ notice, onClose }: { notice: ImportNotice; onClose: () => void }) {
+  const styles = useThemedStyles(makeStyles);
+  return (
+    <AnimatedCard>
+      <View style={styles.importNotice}>
+        <View style={styles.importNoticeText}>
+          <Text style={styles.importNoticeTitle} lineBreakStrategyIOS="hangul-word">
+            {importDoneTitle(notice.added, notice.again)}
+          </Text>
+          <Text style={styles.importNoticeBody} lineBreakStrategyIOS="hangul-word">
+            {NAVER_LIST_PRIVATE_AGAIN}
+          </Text>
+        </View>
+        <PressableScale
+          feedback="link"
+          accessibilityRole="button"
+          accessibilityLabel="가져오기 안내 닫기"
+          onPress={onClose}
+          hitSlop={spacing.sm}
+          style={styles.repeatFilterClear}
+        >
+          <Text style={styles.repeatFilterClearText}>닫기</Text>
+        </PressableScale>
+      </View>
+    </AnimatedCard>
+  );
+}
 
 /** 목록 한 줄: 게시물 카드 또는 조건에 맞는 장소 */
 type Row = { key: string; post: SavedPost; hit?: undefined } | { key: string; post?: undefined; hit: PlaceHit };
@@ -781,6 +845,20 @@ const makeStyles = (c: Colors) =>
     repeatFilterText: { flex: 1, fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.textPrimary },
     repeatFilterClear: { minHeight: size.minTouch, justifyContent: 'center', paddingHorizontal: spacing.md },
     repeatFilterClearText: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.accentText },
+    importLink: { alignSelf: 'flex-start', minHeight: size.minTouch, justifyContent: 'center' },
+    importLinkText: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.accentText },
+    importNotice: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.md,
+      backgroundColor: c.accentMuted,
+      borderRadius: radius.md,
+      paddingVertical: spacing.md,
+      paddingLeft: spacing.lg,
+    },
+    importNoticeText: { flex: 1, gap: spacing.xs },
+    importNoticeTitle: { fontSize: fontSize.body, lineHeight: lineHeight.body, fontWeight: fontWeight.bold, color: c.accentOnMuted },
+    importNoticeBody: { fontSize: fontSize.caption, lineHeight: lineHeight.body, color: c.accentOnMuted },
     searchInput: {
       flex: 1,
       minHeight: size.minTouch,

@@ -14,6 +14,13 @@ export const PLACE_PREVIEW_LIMIT = 2;
  * 이 수 이상일 때만 접는다. 3곳이면 "외 1곳"을 위해 한 줄을 접는 셈이라 접는 이득보다 한 번 더 누르는 수고가 크다.
  */
 export const PLACE_COLLAPSE_MIN = 4;
+/**
+ * 내 장소 목록에서 "외 N곳 더 보기"를 펼쳐도 그리는 최대 장소 수. 네이버 지도 리스트는 한 게시물에 500곳까지 있어
+ * 목록 한 칸에 다 그리면 느려진다. 넘는 곳은 게시물 상세에서 본다
+ */
+export const PLACE_EXPANDED_LIMIT = 20;
+/** 게시물 상세에서 한 번에 더 그리는 장소 수 ("N곳 더 보기") */
+export const POST_PLACE_PAGE = 30;
 /** 장소가 이 수 이하면 장소 상세를 처음부터 펼쳐 둔다 (결과 화면·게시물 상세). 더 많으면 한 줄 요약으로 접어 둔다 */
 export const OPEN_ALL_MAX = 2;
 
@@ -78,7 +85,8 @@ export interface PlacePreview {
 
 /**
  * 장소 목록 중 지금 보여 줄 장소.
- * - 펼쳤거나 장소가 collapseMin 곳보다 적으면 전부
+ * - 장소가 collapseMin 곳보다 적거나, 펼쳤고 expandedLimit 곳 이하면 전부
+ * - 펼쳤지만 expandedLimit 곳보다 많으면 걸린 장소 + 앞에서부터 expandedLimit 곳 (나머지는 게시물 상세에서)
  * - 접힌 상태: 필터에 걸린 장소(matched)를 먼저, 남는 자리는 앞에서부터 채워 limit 곳. 걸린 장소가 limit 보다 많으면 걸린 장소는 모두 보인다
  *   (검색·필터로 찾은 장소가 "외 N곳" 안에 숨지 않게)
  */
@@ -89,14 +97,16 @@ export function previewPlaces(
     matched = [],
     limit = PLACE_PREVIEW_LIMIT,
     collapseMin = PLACE_COLLAPSE_MIN,
-  }: { expanded: boolean; matched?: readonly number[]; limit?: number; collapseMin?: number },
+    expandedLimit = PLACE_EXPANDED_LIMIT,
+  }: { expanded: boolean; matched?: readonly number[]; limit?: number; collapseMin?: number; expandedLimit?: number },
 ): PlacePreview {
   const all = Array.from({ length: Math.max(0, total) }, (_, i) => i);
-  if (expanded || total < collapseMin) return { indices: all, hidden: 0 };
+  if (total < collapseMin || (expanded && total <= expandedLimit)) return { indices: all, hidden: 0 };
 
+  const cap = expanded ? expandedLimit : limit;
   const shown = new Set(matched.filter((i) => Number.isInteger(i) && i >= 0 && i < total));
   for (const i of all) {
-    if (shown.size >= limit) break;
+    if (shown.size >= cap) break;
     shown.add(i);
   }
   const indices = [...shown].sort((a, b) => a - b);

@@ -83,8 +83,8 @@ test('목록 줄과 겹친 곳의 받은 약속', () => {
   const mine = { token: T, course_id: 'c1', title: '성수 약속', date: null, place_name: '가', stop_count: 1, changed: true, replaceable: true };
   assert.equal(receivedLine(box({ shares: [], plans: [mine] })), '바뀐 약속이 있어요');
   assert.equal(planLine({ date: null, placeName: '가', stopCount: 3 }, NOW), '날짜는 아직 정하지 않았어요 · 가 외 2곳');
-  assert.equal(shareOfPlace(box(), 'p1', ' 연무장곳간 ')?.shareId, 's1');
-  assert.equal(shareOfPlace(box(), 'p2', '연무장 곳간'), null);
+  assert.equal(shareOfPlace(box(), 'p1', ' 연무장곳간 ', NOW)?.shareId, 's1');
+  assert.equal(shareOfPlace(box(), 'p2', '연무장 곳간', NOW), null);
   assert.equal(sharesOfPair(box(), 'p1', new Date('2026-12-06T03:00:00Z')).length, 0);
   assert.equal(shareRoute({ courseId: 'c1', token: T }), '/course/c1');
   assert.equal(changedPlan(box({ plans: [mine] }), 'c1')?.token, T);

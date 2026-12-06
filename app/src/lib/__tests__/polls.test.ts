@@ -98,6 +98,9 @@ test('둘 다 찜한 곳은 앱 안에서 id만 넘기고 내용은 본인 장�
   const list = pinnedCandidates([row('b', { origin: 'user' }), row('a', { kakao_map_url: null }), row('c', { place_name: '집a' })], ['a', 'x', 'b', 'c']);
   assert.deepEqual(list.map((c) => [c.place_id, c.manual, c.source]), [['a', false, 'saved'], ['b', true, 'saved']], '없는 장소와 같은 가게는 뺀다');
   assert.ok(list[0].kakao_map_url.startsWith('https://map.kakao.com/'));
+  // 네이버 지도 리스트에서 가져온 곳은 AI 장소처럼 자동 채우기 대상이다 (직접 넣은 곳 = origin 'user' 만)
+  assert.equal(pinnedCandidates([row('n', { origin: 'naver' })], ['n'])[0].manual, false);
+  assert.equal(pinnedCandidates([row('o', { origin: null })], ['o'])[0].manual, false);
   assert.deepEqual(pinnedCandidates(null, ['a']), []);
 });
 

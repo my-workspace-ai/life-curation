@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { captionTitle, placeSubtitle, postSummaryParts, previewPlaces } from '../placeList.ts';
+import { captionTitle, PLACE_EXPANDED_LIMIT, placeSubtitle, postSummaryParts, previewPlaces } from '../placeList.ts';
 import { filterPlaces } from '../postFilter.ts';
 import type { SavedPlace, SavedPost } from '../myPosts.ts';
 
@@ -107,4 +107,17 @@ test('filterPlaces: 칩 조건은 한 장소가 함께, 검색어는 장소 이�
   assert.deepEqual(filterPlaces([post], { query: '식당' }).map((h) => h.index), [1]);
   assert.deepEqual(filterPlaces([post], { query: '중구' }).map((h) => h.index), [2]);
   assert.deepEqual(filterPlaces([post], { query: '캡션에만 있는 말' }).map((h) => h.index), [0, 1, 2]);
+});
+
+test('previewPlaces: 장소가 아주 많으면 펼쳐도 상한까지만 그린다 (네이버 지도 리스트)', () => {
+  const big = previewPlaces(500, { expanded: true });
+  assert.equal(big.indices.length, PLACE_EXPANDED_LIMIT);
+  assert.equal(big.hidden, 500 - PLACE_EXPANDED_LIMIT);
+  assert.deepEqual(big.indices.slice(0, 3), [0, 1, 2]);
+  // 필터에 걸린 뒤쪽 장소는 펼쳐도 보인다
+  assert.ok(previewPlaces(500, { expanded: true, matched: [420] }).indices.includes(420));
+  // 상한 이하면 전부
+  assert.deepEqual(previewPlaces(PLACE_EXPANDED_LIMIT, { expanded: true }).hidden, 0);
+  // 접힌 상태는 그대로 앞 2곳
+  assert.deepEqual(previewPlaces(500, { expanded: false }), { indices: [0, 1], hidden: 498 });
 });

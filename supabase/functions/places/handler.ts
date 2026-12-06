@@ -24,6 +24,11 @@ import { tasteEventRow } from "../_shared/events.ts";
 import type { TasteLimits } from "../_shared/courseTaste.ts";
 import { DEFAULT_PARKING_LIMITS, PARKING_KAKAO_SIZE, PARKING_QUOTA_PREFIX, PARKING_RADIUS_M, parkingCandidates, parseParkingPoints, pickParking, toParkingLotRow } from "../_shared/parking.ts";
 import type { ParkingLotRow, ParkingPoint, ParkingSource, ParkingSpot } from "../_shared/parking.ts";
+import {
+  DEFAULT_NAVER_LIMITS, NAVER_QUOTA_PREFIX, NAVER_TIMEOUT_MS, NaverListError, fetchNaverList, importPlaceInput, listPostKey, listSourceUrl,
+  parseNaverListLink, planImport, resolveShortLink,
+} from "../_shared/naverList.ts";
+import type { NaverEvidenceSink, NaverFailCode, ParsedNaverList, SavedRef } from "../_shared/naverList.ts";
 import { applySearchSettings, applyTasteSettings, readSettings } from "../_shared/settings.ts";
 import type { SettingsSource } from "../_shared/settings.ts";
 import type { MapLinks } from "../_shared/maps.ts";
@@ -42,7 +47,13 @@ export type PlacesErrorCode =
   | "SEARCH_FAILED"
   | "CONFIG_MISSING"
   /** auth 서버·DB 일시 장애 */
-  | "SERVICE_UNAVAILABLE";
+  | "SERVICE_UNAVAILABLE"
+  /** naver.me가 리스트가 아닌 곳을 가리킴 */
+  | "NOT_A_LIST"
+  /** 네이버 리스트가 없거나 비공개 */
+  | "LIST_UNAVAILABLE"
+  /** 네이버 호출 실패·시간 초과·응답 형식 다름 */
+  | "NAVER_FAILED";
 
 export const PLACES_ERROR_STATUS: Record<PlacesErrorCode, number> = {
   BAD_REQUEST: 400,
@@ -53,6 +64,9 @@ export const PLACES_ERROR_STATUS: Record<PlacesErrorCode, number> = {
   SEARCH_FAILED: 502,
   CONFIG_MISSING: 500,
   SERVICE_UNAVAILABLE: 503,
+  NOT_A_LIST: 400,
+  LIST_UNAVAILABLE: 404,
+  NAVER_FAILED: 502,
 };
 
 /** 사용자당 search 한도 (KST 고정 창). 0 이하 = 제한 없음 */
@@ -101,6 +115,10 @@ export interface PlacesDeps {
   parkingLimits?: SearchLimits;
   /** parking_lots 조회 (service_role, _shared/parking.ts). 없거나 실패하면 요금 없이 카카오 위치만 준다 */
   parkingSource?: ParkingSource | null;
+  /** 네이버 리스트 가져오기 전용 한도 (기본 시간 10회·하루 20회, 미리보기·가져오기 합산). 다른 버킷과 따로 센다 */
+  naverLimits?: SearchLimits;
+  /** 가져온 장소의 친구 겹침 증거 기록 (service_role, _shared/naverList.ts). 없거나 실패하면 저장만 하고 겹침 비교에서 빠진다 */
+  naverEvidence?: NaverEvidenceSink | null;
   /** 관리자가 바꾼 한도 (app_settings, _shared/settings.ts). 값이 있으면 위 세 한도보다 우선. 못 읽으면 위 값 그대로 */
   settings?: SettingsSource | null;
   now?: () => Date;
@@ -128,7 +146,7 @@ export interface SavedPlace {
   lng: number | null;
   naver_map_url: string;
   kakao_map_url: string;
-  origin: "ai" | "user";
+  origin: "ai" | "user" | "naver";
   created_at: string;
   updated_at: string;
 }
@@ -190,6 +208,8 @@ type Body =
   | { ok: true; place: SavedPlace }
   | NearbyBody
   | { ok: true; spots: ParkingSpot[] }
+  | NaverPreviewBody
+  | NaverImportBody
   | { ok: false; error: { code: PlacesErrorCode; message: string } };
 
 function json(body: Body, status: number, extraHeaders: Record<string, string> = {}): Response {
@@ -315,7 +335,7 @@ export function rowToSavedPlace(body: unknown): SavedPlace | null {
     lng,
     naver_map_url: r.naver_map_url,
     kakao_map_url: r.kakao_map_url,
-    origin: r.origin === "ai" ? "ai" : "user",
+    origin: r.origin === "ai" || r.origin === "naver" ? r.origin : "user",
     created_at: strOrNull(r.created_at) ?? "",
     updated_at: strOrNull(r.updated_at) ?? "",
   };
@@ -362,6 +382,9 @@ const RPC_MESSAGES: Record<PlacesErrorCode, string> = {
   SEARCH_FAILED: "",
   CONFIG_MISSING: "",
   SERVICE_UNAVAILABLE: "잠시 후 다시 시도해 주세요",
+  NOT_A_LIST: "",
+  LIST_UNAVAILABLE: "",
+  NAVER_FAILED: "",
 };
 
 async function callPlaceRpc(ctx: SupabaseCtx, fn: "add_place" | "update_place", body: Record<string, unknown>): Promise<SavedPlace> {
@@ -405,7 +428,7 @@ export interface SearchQuotaItem {
   retryAfterSeconds: number;
 }
 
-type QuotaScope = "search" | "course" | "parking";
+type QuotaScope = "search" | "course" | "parking" | "naver";
 
 /** 사용자 검색 카운터 (KST 고정 창, 하루 → 시간 순). 한도 0 이하는 뺀다 */
 export function searchQuotaPlan(userId: string, limits: SearchLimits, now: Date, prefix = SEARCH_QUOTA_PREFIX, scope: QuotaScope = "search"): SearchQuotaItem[] {
@@ -427,7 +450,7 @@ export function courseQuotaPlan(userId: string, courseLimits: SearchLimits, sear
 }
 
 export function searchLimitMessage(kind: "hour" | "day", retryAfterSeconds: number, scope: QuotaScope = "search"): string {
-  const what = scope === "course" ? "코스 짜기" : scope === "parking" ? "주차장 찾기" : "검색";
+  const what = scope === "course" ? "코스 짜기" : scope === "parking" ? "주차장 찾기" : scope === "naver" ? "리스트 가져오기" : "검색";
   return kind === "hour"
     ? `${what}가 너무 많아요. ${Math.max(1, Math.ceil(retryAfterSeconds / 60))}분 뒤에 다시 시도해 주세요`
     : `오늘 ${what} 한도를 다 썼어요. 내일 다시 시도해 주세요`;
@@ -566,8 +589,11 @@ async function runPlaces(req: Request, deps: PlacesDeps, log: (l: string) => voi
       return await course(body, deps, log, userId, ctx);
     case "parking":
       return await parking(body, deps, log, userId);
+    case "naver-list-preview":
+    case "naver-list-import":
+      return await naverList(action, body, deps, log, userId, ctx, secrets);
     default:
-      throw new PlacesFailure("BAD_REQUEST", "action은 search·add·update·nearby·course·parking 중 하나여야 합니다");
+      throw new PlacesFailure("BAD_REQUEST", "action은 search·add·update·nearby·course·parking·naver-list-preview·naver-list-import 중 하나여야 합니다");
   }
 }
 
@@ -600,11 +626,11 @@ export const NEARBY_BOX_ROWS_MAX = 1000;
 const PLACE_ROW_COLUMNS = "id,post_id,place_name,address,category,lat,lng";
 
 /** 사용자 토큰으로 PostgREST GET → 행 배열. 오류는 add/update RPC와 같은 규칙(rpcErrorCode) */
-async function restSelect(ctx: SupabaseCtx, what: string, params: URLSearchParams): Promise<unknown[]> {
+async function restSelect(ctx: SupabaseCtx, what: string, params: URLSearchParams, table: "places" | "posts" = "places"): Promise<unknown[]> {
   const secrets = [ctx.token, ctx.anonKey];
   let res: Response;
   try {
-    res = await ctx.fetch(`${ctx.url}/rest/v1/places?${params}`, {
+    res = await ctx.fetch(`${ctx.url}/rest/v1/${table}?${params}`, {
       method: "GET",
       headers: authHeaders(ctx, { Accept: "application/json" }),
       signal: AbortSignal.timeout(RPC_TIMEOUT_MS),
@@ -1114,4 +1140,221 @@ async function parking(body: Record<string, unknown>, deps: PlacesDeps, log: (l:
       (fails.length ? ` detail=${JSON.stringify(truncate(redact(fails.join(" / "), [apiKey]), LOG_TEXT_MAX))}` : ""),
   );
   return json({ ok: true, spots }, 200);
+}
+
+// ---------------------------------------------------------------- 네이버 지도 리스트 가져오기
+
+export interface NaverPreviewBody {
+  ok: true;
+  list: { name: string; total: number; importable: number; already_saved: number; skipped: number };
+}
+
+export interface NaverImportBody {
+  ok: true;
+  /** 새 리스트인데 저장한 곳이 없으면 null (게시물을 만들지 않는다) */
+  postId: string | null;
+  added: number;
+  already_saved: number;
+  skipped: number;
+  truncated: number;
+}
+
+/** 이미 저장한 장소를 읽는 쪽수 (PostgREST 최대 1,000행 × 10쪽). 넘으면 앞부분만 보고, 나머지 중복은 import_naver_list가 거른다 */
+export const NAVER_SAVED_PAGE_ROWS = 1000;
+export const NAVER_SAVED_PAGES_MAX = 10;
+
+const NAVER_MESSAGES: Record<NaverFailCode, string> = {
+  NOT_A_LIST: "리스트 공유 링크만 가져올 수 있어요",
+  LIST_UNAVAILABLE: "리스트를 열 수 없어요. 네이버 지도에서 전체 공개로 바꿨는지 확인해 주세요",
+  NAVER_FAILED: "네이버 지도에서 리스트를 읽지 못했어요. 잠시 후 다시 시도해 주세요",
+};
+
+/** 회원당 naver_list 게시물 상한 (import_naver_list가 확인한다). 넘으면 SQLSTATE NAVER_LIST_LIMIT_SQLSTATE */
+export const NAVER_LIST_POSTS_MAX = 50;
+export const NAVER_LIST_LIMIT_SQLSTATE = "NLLIM";
+export const NAVER_LIST_LIMIT_MESSAGE = "가져온 리스트가 너무 많아요. 안 쓰는 리스트를 지운 뒤 다시 해 주세요";
+
+/** 네이버 리스트 한도: 전용 버킷만 1 쓴다 (미리보기·가져오기 합산, 다른 액션과 따로) */
+async function consumeNaverQuota(deps: PlacesDeps, userId: string, log: (l: string) => void): Promise<void> {
+  if (!deps.store) return;
+  const now = (deps.now ?? (() => new Date()))();
+  await consumeSearchQuota(deps.store, searchQuotaPlan(userId, deps.naverLimits ?? DEFAULT_NAVER_LIMITS, now, NAVER_QUOTA_PREFIX, "naver"), log);
+}
+
+/** 내 장소 중 중복 판정에 필요한 열 (RLS + user_id 조건). complete=false면 상한까지만 읽었다 */
+async function readSavedRefs(ctx: SupabaseCtx, userId: string): Promise<{ refs: SavedRef[]; complete: boolean }> {
+  const refs: SavedRef[] = [];
+  for (let page = 0; page < NAVER_SAVED_PAGES_MAX; page++) {
+    const raw = await restSelect(ctx, "naver saved", new URLSearchParams({
+      select: "post_id,naver_place_id,place_name,lat,lng",
+      user_id: `eq.${userId}`,
+      order: "id",
+      limit: String(NAVER_SAVED_PAGE_ROWS),
+      offset: String(page * NAVER_SAVED_PAGE_ROWS),
+    }));
+    for (const r of raw) {
+      if (!isObject(r) || typeof r.place_name !== "string") continue;
+      let lat = numOrNull(r.lat);
+      let lng = numOrNull(r.lng);
+      if (lat === null || lng === null) lat = lng = null;
+      refs.push({ post_id: strOrNull(r.post_id), naver_place_id: strOrNull(r.naver_place_id), place_name: r.place_name, lat, lng });
+    }
+    if (raw.length < NAVER_SAVED_PAGE_ROWS) return { refs, complete: true };
+  }
+  return { refs, complete: false };
+}
+
+/** 이 리스트를 전에 가져온 게시물 id (없으면 null) */
+async function findListPost(ctx: SupabaseCtx, userId: string, shareId: string): Promise<string | null> {
+  const raw = await restSelect(ctx, "naver post", new URLSearchParams({
+    select: "id",
+    user_id: `eq.${userId}`,
+    post_key: `eq.${listPostKey(shareId)}`,
+    limit: "1",
+  }), "posts");
+  const row = raw[0];
+  return isObject(row) && typeof row.id === "string" ? row.id : null;
+}
+
+interface ImportRpcResult {
+  post_id: string | null;
+  added: number;
+  already_saved: number;
+  truncated: number;
+}
+
+const count = (v: unknown): number | null => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : null);
+
+/** import_naver_list 응답 → 결과. 모양이 다르면 null. post_id는 저장한 곳이 없는 새 리스트면 null */
+export function parseImportResult(body: unknown): ImportRpcResult | null {
+  const row = Array.isArray(body) ? body[0] : body;
+  if (!isObject(row) || !(row.post_id === null || isUuid(row.post_id))) return null;
+  const added = count(row.added);
+  const already = count(row.already_saved);
+  const truncated = count(row.truncated);
+  if (added === null || already === null || truncated === null) return null;
+  // 게시물 없이 저장했다는 응답은 모양이 다르다
+  if (row.post_id === null && added > 0) return null;
+  return { post_id: row.post_id as string | null, added, already_saved: already, truncated };
+}
+
+/** PostgREST 오류 본문의 SQLSTATE (없으면 null) */
+function errorSqlState(bodyText: string): string | null {
+  try {
+    const b = JSON.parse(bodyText) as { code?: unknown };
+    return typeof b?.code === "string" ? b.code : null;
+  } catch {
+    return null;
+  }
+}
+
+async function callImportRpc(ctx: SupabaseCtx, body: Record<string, unknown>): Promise<ImportRpcResult> {
+  const secrets = [ctx.token, ctx.anonKey];
+  let res: Response;
+  try {
+    res = await ctx.fetch(`${ctx.url}/rest/v1/rpc/import_naver_list`, {
+      method: "POST",
+      headers: authHeaders(ctx, { "Content-Type": "application/json", Accept: "application/json" }),
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(RPC_TIMEOUT_MS),
+    });
+  } catch (e) {
+    throw new PlacesFailure("SERVICE_UNAVAILABLE", RPC_MESSAGES.SERVICE_UNAVAILABLE, `import_naver_list 호출 실패 (${errorName(e)}): ${safeDetail(e, secrets)}`);
+  }
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    // 회원당 리스트 상한 (고유 SQLSTATE)
+    if (errorSqlState(text) === NAVER_LIST_LIMIT_SQLSTATE) {
+      throw new PlacesFailure("LIMIT_EXCEEDED", NAVER_LIST_LIMIT_MESSAGE, `import_naver_list HTTP ${res.status}: naver_list 게시물 ${NAVER_LIST_POSTS_MAX}개`);
+    }
+    const code = rpcErrorCode(res.status, text);
+    // 22023(입력 형식)은 핸들러가 같은 상한으로 먼저 거르므로 버그다. 없음 오류는 이 RPC에 없다
+    const mapped: PlacesErrorCode = code === "AUTH_REQUIRED" || code === "BAD_REQUEST" ? code : "SERVICE_UNAVAILABLE";
+    throw new PlacesFailure(mapped, RPC_MESSAGES[mapped], `import_naver_list HTTP ${res.status}: ${redact(text, secrets)}`);
+  }
+  let parsed: unknown;
+  try {
+    parsed = await res.json();
+  } catch (e) {
+    throw new PlacesFailure("SERVICE_UNAVAILABLE", RPC_MESSAGES.SERVICE_UNAVAILABLE, `import_naver_list 응답 JSON 파싱 실패: ${safeDetail(e, secrets)}`);
+  }
+  const result = parseImportResult(parsed);
+  if (!result) throw new PlacesFailure("SERVICE_UNAVAILABLE", RPC_MESSAGES.SERVICE_UNAVAILABLE, "import_naver_list 응답 모양이 다름");
+  return result;
+}
+
+/**
+ * naver-list-preview·naver-list-import (계약 "네이버 지도 리스트 가져오기"). 링크 형식 검증(BAD_REQUEST, 한도 안 씀) → 한도 → 네이버 호출(합쳐 8초)
+ * → 내 장소와 비교 → (가져오기) 증거 기록 → import_naver_list. 로그에는 수만 남긴다 (링크·공유 ID·리스트 주인·장소 이름 없음).
+ */
+async function naverList(
+  action: "naver-list-preview" | "naver-list-import", body: Record<string, unknown>, deps: PlacesDeps, log: (l: string) => void,
+  userId: string, ctx: SupabaseCtx, secrets: Array<string | undefined>,
+): Promise<Response> {
+  const link = parseNaverListLink(body.url);
+  if (!link) throw new PlacesFailure("BAD_REQUEST", "url은 naver.me 또는 map.naver.com 리스트 링크(500자 이하)여야 합니다");
+  if (link.kind === "short") secrets.push(link.code);
+  else secrets.push(link.shareId);
+  await consumeNaverQuota(deps, userId, log);
+
+  // 내 장소는 네이버 호출과 함께 읽는다 (네이버가 실패하면 결과를 버린다)
+  const savedP = readSavedRefs(ctx, userId);
+  savedP.catch(() => {});
+  const signal = AbortSignal.timeout(NAVER_TIMEOUT_MS);
+  let shareId: string;
+  let list: ParsedNaverList;
+  let postP: Promise<string | null> | null = null;
+  try {
+    shareId = link.kind === "share" ? link.shareId : await resolveShortLink(link, deps.fetch, signal);
+    secrets.push(shareId);
+    postP = findListPost(ctx, userId, shareId);
+    postP.catch(() => {});
+    list = await fetchNaverList(shareId, deps.fetch, signal);
+  } catch (e) {
+    if (e instanceof NaverListError) throw new PlacesFailure(e.code, NAVER_MESSAGES[e.code], e.detail);
+    throw e;
+  }
+  const [saved, postId] = await Promise.all([savedP, postP]);
+  const postPlaceCount = postId ? saved.refs.filter((r) => r.post_id === postId).length : 0;
+  const plan = planImport(list.items, saved.refs, postPlaceCount);
+  const skipped = list.skipped + plan.duplicates;
+  const counts = `total=${list.total} skipped=${skipped} saved_rows=${saved.refs.length}${saved.complete ? "" : "+"}`;
+
+  if (action === "naver-list-preview") {
+    log(`[places] naver preview link=${link.kind} ${counts} importable=${plan.toImport.length} already=${plan.alreadySaved} truncated=${plan.truncated}`);
+    return json({
+      ok: true,
+      list: { name: list.name, total: list.total, importable: plan.toImport.length, already_saved: plan.alreadySaved, skipped },
+    }, 200);
+  }
+
+  const places = plan.toImport.map(importPlaceInput);
+  // 새로 저장할 곳이 없으면 RPC를 부르지 않는다 (장소 없는 게시물을 만들지 않는다). 전에 가져온 게시물이 있으면 그 게시물
+  if (places.length === 0) {
+    log(`[places] naver import link=${link.kind} ${counts} sent=0 added=0 already=${plan.alreadySaved} truncated=${plan.truncated} post=${postId ?? "none"}`);
+    return json({ ok: true, postId, added: 0, already_saved: plan.alreadySaved, skipped, truncated: plan.truncated }, 200);
+  }
+  // 친구 겹침 증거는 저장보다 먼저 남긴다 (저장 직후의 비교가 증거를 찾을 수 있게). 실패해도 저장은 한다
+  let evidence = "off";
+  if (deps.naverEvidence && places.length > 0) {
+    try {
+      await deps.naverEvidence.add(shareId, places);
+      evidence = "ok";
+    } catch (e) {
+      evidence = `error(${errorName(e)})`;
+    }
+  }
+  const result = await callImportRpc(ctx, {
+    p_share_id: shareId,
+    p_name: list.name,
+    p_source_url: listSourceUrl(shareId),
+    p_places: places,
+  });
+  const alreadySaved = plan.alreadySaved + result.already_saved;
+  const truncated = plan.truncated + result.truncated;
+  log(
+    `[places] naver import link=${link.kind} ${counts} sent=${places.length} added=${result.added} already=${alreadySaved} ` +
+      `truncated=${truncated} evidence=${evidence} post=${result.post_id ?? "none"}`,
+  );
+  return json({ ok: true, postId: result.post_id, added: result.added, already_saved: alreadySaved, skipped, truncated }, 200);
 }

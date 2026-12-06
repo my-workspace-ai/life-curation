@@ -26,8 +26,8 @@ import { fadeBadgeLabel } from '@/lib/fading';
 import { alertFailure, haptic } from '@/lib/haptics';
 import { canShowNearby } from '@/lib/nearby';
 import { readPlaceDeadlineOf } from '@/lib/placeDeadline';
-import { OPEN_ALL_MAX } from '@/lib/placeList';
-import { formatSavedDate, postHeading, THUMBNAIL_BUCKET, userPlaceLabel, type SavedPlace, type SavedPost } from '@/lib/myPosts';
+import { OPEN_ALL_MAX, POST_PLACE_PAGE } from '@/lib/placeList';
+import { formatSavedDate, postHeading, sourceLinkText, THUMBNAIL_BUCKET, userPlaceLabel, type SavedPlace, type SavedPost } from '@/lib/myPosts';
 import {
   changesPlace,
   describePlacesFailure,
@@ -67,6 +67,7 @@ type NearbyTarget = { placeId: string; placeName: string };
  * 게시물 상세 (My Page 에서 진입): 요약 + 장소 목록(수정·삭제) + 장소 추가.
  * 장소 카드는 머리(번호·이름·카테고리·지역)만 보이고 눌러서 상세·가 봤어요·주변 보기·수정·삭제를 펼친다 (PlaceRow).
  * 장소가 2곳 이하면 처음부터 펼쳐 두고, 수정·추가한 장소는 펼친다.
+ * 장소가 많으면(네이버 지도 리스트, 최대 500곳) 앞 POST_PLACE_PAGE 곳만 그리고 "N곳 더 보기"로 이어 그린다.
  * 조회·삭제는 supabase-js 직접(RLS), 추가·수정·검색은 places 함수 (docs/api-contract.md).
  * 쿼리 `place=<id>` 이면 그 장소를 펼치고 그곳으로 옮긴다 (알림, 서랍, 코스에서 진입. 이 게시물의 장소일 때만).
  * `place`와 `note=1`이 함께 오면 다녀온 그 장소의 한 줄 기록 입력칸을 바로 연다.
@@ -112,6 +113,8 @@ export default function PostScreen() {
   const [deletingPost, setDeletingPost] = useState(false);
   // 펼친 장소 카드 (place id). 처음 읽을 때 장소가 OPEN_ALL_MAX 곳 이하면 모두 펼친다. 수정·추가한 장소는 펼친다
   const [openIds, setOpenIds] = useState<ReadonlySet<string> | null>(null);
+  // 그리는 장소 수. 네이버 지도 리스트는 한 게시물에 500곳까지 있어 POST_PLACE_PAGE 곳씩 더 그린다
+  const [shownCount, setShownCount] = useState(POST_PLACE_PAGE);
 
   const scroll = useRef<ScrollViewInstance | null>(null);
   const target = useRef<HostInstance>(null);
@@ -162,8 +165,11 @@ export default function PostScreen() {
   useEffect(() => {
     if (!post || placeParam === null || placeParamDone.current) return;
     placeParamDone.current = true;
-    const opened = post.places.find((p) => p.id === placeParam);
-    if (!opened) return;
+    const openedAt = post.places.findIndex((p) => p.id === placeParam);
+    if (openedAt < 0) return;
+    const opened = post.places[openedAt];
+    // 아직 그리지 않은 뒤쪽 장소면 그곳까지 그린다
+    setShownCount((n) => Math.max(n, openedAt + 1));
     setOpenIds((prev) => new Set(prev ?? []).add(placeParam));
     setHighlight((h) => ({ id: placeParam, key: (h?.key ?? 0) + 1 }));
     // 입력칸에 초점이 오면 KeyboardFormScroll 이 보이는 곳으로 옮긴다
@@ -540,8 +546,14 @@ export default function PostScreen() {
               <Text style={styles.summaryText}>{post.places.length > 0 ? `장소 ${post.places.length}곳` : '찾은 장소 없음'}</Text>
               {date ? <Text style={styles.meta}>{date} 저장</Text> : null}
               {post.sourceUrl ? (
-                <PressableScale feedback="link" accessibilityRole="link" accessibilityLabel={`${platformLabel} 원본 영상 열기`} onPress={openSource} style={styles.sourceLink}>
-                  <Text style={styles.link}>원본 영상 열기</Text>
+                <PressableScale
+                  feedback="link"
+                  accessibilityRole="link"
+                  accessibilityLabel={post.platform === 'naver_list' ? sourceLinkText(post.platform).long : `${platformLabel} ${sourceLinkText(post.platform).long}`}
+                  onPress={openSource}
+                  style={styles.sourceLink}
+                >
+                  <Text style={styles.link}>{sourceLinkText(post.platform).long}</Text>
                 </PressableScale>
               ) : null}
             </View>
@@ -561,7 +573,7 @@ export default function PostScreen() {
             </AnimatedCard>
           ) : null}
 
-          {post.places.map((p, i) => (
+          {post.places.slice(0, shownCount).map((p, i) => (
             <AnimatedCard
               key={p.id ?? `${i}-${p.place_name}`}
               style={styles.placeBlock}
@@ -679,6 +691,15 @@ export default function PostScreen() {
             </AnimatedCard>
           ))}
         </LayoutAnimationConfig>
+
+        {post.places.length > shownCount ? (
+          <Button
+            label={`${Math.min(POST_PLACE_PAGE, post.places.length - shownCount)}곳 더 보기`}
+            variant="secondary"
+            onPress={() => setShownCount((n) => n + POST_PLACE_PAGE)}
+            accessibilityHint={`아직 ${post.places.length - shownCount}곳이 더 있어요`}
+          />
+        ) : null}
 
         <AnimatedLayout style={styles.placeBlock}>
           <Button

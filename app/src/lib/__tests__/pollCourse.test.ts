@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { arrangeSaved, kindOfCategory as serverKind, TRANSPORT_RULES } from '../../../../supabase/functions/_shared/course.ts';
 import type { CourseSlot, CourseStop } from '../course.ts';
+import { classify } from '../placeKind.ts';
 import type { OwnerPoll, PollOption, PollsFailure } from '../polls.ts';
 import {
   addStop, anchorRequest, mergePool, openSlots,
@@ -34,6 +35,7 @@ test('후보: 걸어갈 수 있고 안 가 본 곳만 가까운 순으로', () =
   ];
   assert.deepEqual(draftPool(rows, opt()).map((c) => c.stop.place_id), ['a', 'b']);
   assert.equal(draftPool([row('u', '한식', { origin: 'user' })], opt())[0].manual, true);
+  assert.equal(draftPool([row('n', '음식점', { origin: 'naver' })], opt())[0].manual, false);
   assert.match(draftPool([row('u', '한식', { naver_map_url: null })], opt())[0].stop.naver_map_url, /^https:\/\/map\.naver\.com\//);
   assert.deepEqual(draftPool(rows, opt({ lat: null, lng: null })), []);
   assert.equal(decidedCategory([row('d', '와인바')], opt()), '와인바');
@@ -296,4 +298,33 @@ test('늦은 약속: 지난 칸을 요청하지 않고 만날 곳을 저녁에 �
   assert.equal(worthPlanning(late, opt({ category: '카페' }), '2026-12-05'), true);
   assert.equal(worthPlanning(poll({ planTime: '12:00', planDate: '2026-12-05' }), opt({ category: '한식' }), '2026-12-05'), true);
   assert.equal(worthPlanning(poll(), opt({ category: '한식' }), '2026-12-05'), true);
+});
+
+test('종류: 네이버 지도 업종(mcidName) 이름', () => {
+  const CASES: Record<string, Array<string>> = {
+    bar: ['BAR', 'bar', ' BAR '],
+    sight: ['여행', '여행,명소', '문화,예술', '스포츠,레저'],
+    cafe: ['카페', '카페,디저트', '카페, 디저트'],
+    meal: ['음식점'],
+  };
+  for (const [kind, list] of Object.entries(CASES)) for (const c of list) assert.equal(classify(c), kind, c);
+  for (const c of ['숙박', '생활,편의', '교육,학문', '공공,사회기관', '금융,보험', '자동차', '병원,의료', '기타']) assert.equal(classify(c), null, c);
+  // 코스 칸에는 술집을 넣지 않는다
+  assert.equal(kindOfCategory('BAR'), null);
+  assert.equal(kindOfCategory('여행'), 'sight');
+  // 네이버 이름이 아닌 말은 낱말 판정 그대로
+  assert.equal(classify('여행 카페'), 'cafe');
+  assert.equal(classify('한식'), 'meal');
+});
+
+test('네이버 업종 표는 앱과 서버가 같게 분류한다', () => {
+  const keys = (path: string) => {
+    const src = readFileSync(new URL(path, import.meta.url), 'utf8');
+    const body = src.slice(src.indexOf('const NAVER_KIND'), src.indexOf('};', src.indexOf('const NAVER_KIND')));
+    return [...body.matchAll(/^\s+['"]?([^'":]+)['"]?:/gm)].map((m) => m[1]);
+  };
+  const own = keys('../placeKind.ts');
+  assert.deepEqual(own, keys('../../../../supabase/functions/_shared/course.ts'));
+  assert.ok(own.length > 10);
+  for (const c of [...own, 'bar', '카페 / 디저트', '생활 · 편의', '여행, 명소']) assert.equal(kindOfCategory(c), serverKind(c), c);
 });
