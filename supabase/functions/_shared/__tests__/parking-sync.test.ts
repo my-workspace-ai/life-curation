@@ -110,6 +110,28 @@ test("parking-sync: 페이지를 받아 upsert하고 다음 페이지를 알려 
   assert.ok(!out.includes(DATA_KEY) && !out.includes(encodeURIComponent(DATA_KEY)) && !out.includes(SERVICE));
 });
 
+test("parking-sync: 실제 응답처럼 response 래퍼 없이 { header, body }가 오고 items.item이 배열이어도 읽는다", async () => {
+  const upserts: unknown[][] = [];
+  const { fetch } = fakeFetch([
+    [/api\.data\.go\.kr/, () => jsonResponse({
+      header: { resultCode: "00", resultMsg: "NORMAL SERVICE." },
+      body: { items: { item: [item(), item({ prkplceNo: "123-1-000002" })] }, totalCount: String(PARKING_PAGE_ROWS * 2), numOfRows: String(PARKING_PAGE_ROWS), pageNo: "1" },
+    })],
+    [/\/rest\/v1\/parking_lots\?on_conflict=lot_no$/, (_u, init) => {
+      upserts.push(JSON.parse(String(init?.body)));
+      return new Response(null, { status: 201 });
+    }],
+  ]);
+  const { d } = deps(fetch, { maxPages: 1 });
+  const res = await handleParkingSync(call({ page: 1 }), d);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.upserted, 2);
+  assert.equal(body.total_count, PARKING_PAGE_ROWS * 2);
+  assert.equal(body.next_page, 2);
+  assert.equal(upserts[0].length, 2);
+});
+
 test("parking-sync: 마지막 페이지에서 끝나고, 이번에 받은 행이 충분하면 오래된 행을 지운다", async () => {
   const deleted: string[] = [];
   const { fetch } = fakeFetch([

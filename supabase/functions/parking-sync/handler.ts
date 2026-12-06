@@ -103,7 +103,8 @@ class SyncFailure extends Error {
 
 /** 응답 → items 배열과 전체 수. items는 배열이거나 { item: [...] | {...} } 모양으로 온다 */
 function pageItems(payload: unknown): { items: unknown[]; total: number | null } {
-  const res = isObject(payload) && isObject(payload.response) ? payload.response : null;
+  // 문서 예시는 { response: { header, body } }이지만 실제 응답은 { header, body }로 온다 (2026-12-06 확인)
+  const res = isObject(payload) && isObject(payload.response) ? payload.response : isObject(payload) && isObject(payload.header) ? payload : null;
   const header = res && isObject(res.header) ? res.header : null;
   const code = header ? String(header.resultCode ?? "") : "";
   if (!res || code !== "00") {
@@ -183,7 +184,15 @@ export async function handleParkingSync(req: Request, deps: ParkingSyncDeps): Pr
         // 키 오류는 type=json이어도 XML로 올 수 있다
         throw new SyncFailure(502, "공공데이터 응답이 JSON이 아님", `page=${current} ${bodyText}`);
       }
-      const { items, total: t } = pageItems(payload);
+      let page_: { items: unknown[]; total: number | null };
+      try {
+        page_ = pageItems(payload);
+      } catch (e) {
+        // 응답 모양이 예상과 다르면 본문 앞부분을 남긴다 (본문에는 키가 들어 있지 않다)
+        if (e instanceof SyncFailure) e.detail = `${e.detail ?? ""} page=${current} body=${bodyText.slice(0, 300)}`;
+        throw e;
+      }
+      const { items, total: t } = page_;
       total = t ?? total;
       const byNo = new Map<string, ParkingLotRow & { synced_at: string }>();
       for (const it of items) {
