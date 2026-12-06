@@ -434,6 +434,16 @@ APNs 키가 없거나 잘못되면 스위치는 켜지지만 알림이 도착하
    ```
 8. **멈추기와 되돌리기**: `supabase secrets unset PARKING_SYNC_SECRET`이면 들여오기 함수가 꺼진다. 요금 표시를 멈추려면 `truncate public.parking_lots;`를 실행한다. 표가 비면 `parking`은 위치만 준다. 테이블까지 지우려면 `drop table public.parking_lots;` 뒤 `supabase migration repair --linked --status reverted 20261204050000`을 실행한다.
 
+## 6-8. 네이버 지도 리스트 가져오기 (사용자가 직접)
+네이버 지도의 공유 리스트 링크로 장소를 한 번에 가져온다. 새 시크릿은 없다. 친구 겹침 확인 기록에 쓰는 `SUPABASE_SERVICE_ROLE_KEY`는 Supabase가 함수에 자동으로 넣는다.
+
+1. **마이그레이션**: `supabase db push --linked`로 `20261206010000_naver_list_import.sql`을 적용한다. 앞선 마이그레이션(`20261204050000`까지)이 먼저 있어야 한다.
+2. **함수 배포**: 마이그레이션을 적용한 뒤에 `places`를 배포한다. 순서를 바꾸면 가져오기가 503으로 실패한다.
+   ```bash
+   supabase functions deploy places --no-verify-jwt
+   ```
+3. **확인**: 전체 공개로 바꾼 네이버 지도 리스트의 공유 링크를 앱에 붙여 넣는다. 미리보기 수가 맞는지, 가져온 장소가 내 장소에 한 게시물로 묶여 보이는지 본다. 함수 로그 `[places] naver …`에는 수만 남는다.
+
 ## 7. (선택) `redesign/expo-supabase`에 병합되면 자동 배포
 GitHub 저장소 → Settings → Secrets and variables → Actions 에 추가:
 - `SUPABASE_ACCESS_TOKEN`: Supabase 대시보드 → Account → Access Tokens에서 발급

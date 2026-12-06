@@ -314,6 +314,54 @@
 - 이 액션이 없는 서버는 400 `BAD_REQUEST`를 돌려준다. 앱은 이때와 그 밖의 실패에서 주차장 줄을 조용히 숨긴다.
 - 표 `parking_lots`: RLS를 켜고 정책이 없다. `anon`·`authenticated` 권한은 없고 `service_role`만 읽고 쓴다. 들여오기는 함수 `parking-sync`(전용 시크릿 헤더 `x-parking-sync-secret`, secret `PARKING_SYNC_SECRET`·`DATA_GO_KR_KEY`)가 한다. 절차는 `docs/setup.md` 6-7.
 
+### 네이버 지도 리스트 가져오기 — `naver-list-preview`·`naver-list-import` action (2026-12-06 추가, 설계 `docs/product/naver-list-import.md`)
+네이버 지도의 전체 공개 리스트 링크로 장소를 한꺼번에 저장한다. 네이버 공개 API가 아니라 네이버 웹의 내부 경로를 읽는다(약관 위험은 설계 문서 2절, 사용자 결정 2026-12-06).
+
+요청 (두 액션 모두)
+```json
+{ "action": "naver-list-preview", "url": "https://naver.me/5aj4wlfG" }
+```
+- `url`: `https://naver.me/{코드}`(코드 = 영문·숫자·`_`·`-` 4~20자) 또는 `https://map.naver.com/.../favorite/.../folder/{공유 ID}`(공유 ID = 32자리 16진수, 대소문자 무관, 서버가 소문자로 맞춘다. `/v5/`·`/p/` 등 경로 앞부분과 공유 ID 뒤의 경로·쿼리는 상관없다). `m.map.naver.com`도 같다. 앞뒤 공백을 빼고 500자까지. http는 https로 보고 받는다. 다른 호스트·형식이면 400 `BAD_REQUEST`이며 호출 한도를 쓰지 않는다.
+- `naver.me`는 서버가 리다이렉트를 따라가지 않고 `GET`(redirect: manual, 데스크톱 브라우저 User-Agent) 응답의 `Location` 헤더만 읽는다. `Location`이 `map.naver.com`·`m.map.naver.com`·`pages.map.naver.com`이고 경로에 `/folder/{공유 ID}` 또는 `/detail-list/{공유 ID}`가 있으면 리스트다. 아니면(장소 하나의 공유 등) 400 `NOT_A_LIST`. 리스트 조회 요청도 리다이렉트를 따라가지 않는다.
+
+`naver-list-preview` 성공
+```json
+{ "ok": true, "list": { "name": "공개 - 맛집", "total": 165, "importable": 157, "already_saved": 3, "skipped": 5 } }
+```
+- `total`: 리스트의 전체 항목 수. `importable`: 이번에 새로 저장될 수(상한 적용 뒤). `already_saved`: 이미 내 장소에 있어 건너뛸 수. `skipped`: 영업 종료·주소만 저장한 항목·좌표 이상 등으로 뺄 수. 상한 때문에 잘린 수는 `total - importable - already_saved - skipped`로 계산된다.
+
+`naver-list-import` 성공
+```json
+{ "ok": true, "postId": "<uuid> | null", "added": 157, "already_saved": 3, "skipped": 5, "truncated": 0 }
+```
+- 리스트 하나 = 게시물 하나(`source_platform = 'naver_list'`, `post_key = 'naver_list:{공유 ID}'`, `source_url = 'https://map.naver.com/p/favorite/myPlace/folder/{공유 ID}'`, `caption` = 리스트 이름 1~100자, 썸네일 없음). 같은 리스트를 다시 가져오면 같은 게시물에 새 장소만 덧붙인다. `postId`는 그 게시물이다. 덧붙일 것이 없으면 `added: 0`이고 200이다. 처음 가져오는 리스트인데 새로 저장할 곳이 없으면 게시물을 만들지 않고 `postId: null`이다. 회원당 `naver_list` 게시물은 50개까지이고, 넘으면 409 `LIMIT_EXCEEDED`(message "가져온 리스트가 너무 많아요. 안 쓰는 리스트를 지운 뒤 다시 해 주세요").
+- 가져오는 항목: `type = "place"`, `available = true`, `sid`가 숫자 문자열, `name`이 1~200자, 좌표가 한국 범위(위도 32.9~38.7, 경도 124.5~132)인 것. 나머지는 `skipped`.
+- 이미 저장한 곳: 내 장소 중 같은 `naver_place_id`가 있거나, 이름을 정규화(대소문자·공백·기호 제거)해 같고 좌표가 100m 안이면 건너뛴다. 리스트 안에서 같은 `sid`가 두 번이면 한 번만 센다.
+- 상한: 한 번에 300곳(리스트 순서 = 네이버 `lastUseTime` 최근순 앞에서부터), 게시물 하나에 500곳까지. 넘는 수는 `truncated`.
+- 저장 값: `place_name` = `name`, `address` = `address`(300자로 자름, 빈 값이면 null), `lat` = `py`, `lng` = `px`, `category` = `mcidName`(50자, 빈 값이면 null), `naver_place_id` = `sid`, `origin` = `'naver'`, `recommended_menu` = `[]`, `mood` = null. 네이버 메모는 가져오지 않는다. 리스트 주인의 아이디·회원 번호는 저장하거나 로그로 남기지 않는다.
+- 지도 링크: `naver_map_url` = `https://map.naver.com/p/entry/place/{sid}`, `kakao_map_url`은 `buildMapLinks`와 같다.
+- 서랍 예정일은 일반 저장과 같은 규칙을 따른다. 친구 겹침은 저녁 묶음 알림 작업에서만 비교한다. 앱이 저장 직후 부르는 즉시 비교(`friend_compare_saves(…, false)`)에서는 `origin = 'naver'` 장소를 빼서 즉시 안내가 뜨지 않는다. 저녁 작업에서 비교한 가져온 장소도 주간 `save_compare` 한도에 들어간다. 친구 목록을 대량 저장으로 알아내지 못하게 하려는 한도이기 때문이다. 대신 저녁 작업은 공유로 저장한 장소를 먼저 비교해 가져온 장소가 한도를 먼저 쓰지 않게 한다.
+- 코스·투표에서 가져온 장소는 AI 장소와 같이 자동 채우기 대상이다("직접 넣은 곳"은 `origin = 'user'`만).
+
+실패 (공통 `{ "ok": false, "error": { "code", "message" } }`, 위 표의 `AUTH_REQUIRED`·`SERVICE_UNAVAILABLE`도 같다)
+
+| code | HTTP | 언제 |
+|---|---|---|
+| `BAD_REQUEST` | 400 | 링크 형식이 맞지 않음 |
+| `NOT_A_LIST` | 400 | `naver.me`가 리스트가 아닌 곳(장소 하나 등)을 가리킴. message "리스트 공유 링크만 가져올 수 있어요" |
+| `LIST_UNAVAILABLE` | 404 | 리스트가 없거나 비공개(네이버 응답 4xx 또는 `apiErrorCode`). message "리스트를 열 수 없어요. 네이버 지도에서 전체 공개로 바꿨는지 확인해 주세요" |
+| `NAVER_FAILED` | 502 | 네이버 호출 실패·시간 초과(8초)·응답 형식이 예상과 다름. 서버 로그에 상태 코드와 본문 앞 200자를 남긴다(링크·공유 ID는 남기지 않는다) |
+| `RATE_LIMITED` | 429 | 두 액션 합산 사용자당 시간 10회·하루 20회(KST, 저장소 키 `places-naver:user:`), `Retry-After` 헤더. 다른 액션 버킷과 따로 센다 |
+
+- 앱은 `naver.me`·`map.naver.com` 링크를 공유받으면 `analyze`로 보내지 않고 가져오기 화면을 연다.
+- 이 액션이 없는 서버는 400 `BAD_REQUEST`(message가 `action`으로 시작)를 돌려준다. 앱은 이때 "아직 준비 중이에요"를 보여 준다.
+
+### DB (가져오기, 마이그레이션 `20261206010000_naver_list_import.sql`)
+- `posts.source_platform`에 `naver_list`를 추가한다. `places.origin`에 `naver`를 추가한다.
+- `places.naver_place_id text` (null 허용), `unique (user_id, naver_place_id) where naver_place_id is not null`.
+- 저장은 security definer RPC `import_naver_list(p_share_id text, p_name text, p_source_url text, p_places jsonb)`로만 한다(`authenticated` 실행, 회원은 `auth.uid()`). 입력 상한을 다시 검증하고(300곳, 각 필드 길이, 제어 문자·짝 없는 서로게이트 제거), 중복을 건너뛰고, `{ post_id (새 게시물에 저장한 곳이 없으면 null), added, already_saved, truncated }`를 돌려준다. 회원당 `naver_list` 게시물 50개 상한(넘으면 SQLSTATE `NLLIM`, message `LIMIT_EXCEEDED`로 실패하고 함수는 409로 답한다. 이미 있는 게시물에 덧붙일 때는 세지 않는다). 직접 INSERT 정책은 만들지 않는다.
+- 친구 겹침 함수의 `origin in ('ai', 'naver')` 조건이 이후 마이그레이션에서 사라지지 않게 DB 테스트로 지킨다.
+
 ### 코스 저장·후기 (2026-12-02 추가, 마이그레이션 `20261202130000_courses.sql`)
 - 테이블 `courses`(제목·동네·날짜·이동수단·인원·상태 `planned|active|done`·`is_public`·총 거리), `course_stops`(칸 순서·slot·source·`place_id` (places on delete set null)·이름·주소·카테고리·좌표·지도 링크·구간 거리), `reviews`(칸당 1개: `rating` 1~5, `body` null 또는 1~500자, `visited_at`). RLS 본인 행만. `authenticated` 권한은 `courses`·`reviews` select·delete, `course_stops` select. 코스를 지우면 칸·후기가 cascade로 지워진다.
 - 앱은 함수를 거치지 않고 supabase-js로 RPC를 부른다(모두 security definer, `set search_path = ''`, `authenticated`만 실행).
