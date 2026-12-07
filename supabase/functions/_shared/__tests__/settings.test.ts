@@ -8,6 +8,7 @@ import {
   applyAnalyzeSettings,
   applySearchSettings,
   applyTasteSettings,
+  naverListEnabled,
   parseSettingRows,
   readSettings,
   settingsFromStore,
@@ -61,7 +62,20 @@ test("기본값은 코드 기본 한도와 같다 (설정이 비어도 동작이
   assert.equal(SETTING_SPECS["places.search_per_day"].defaultValue, DEFAULT_SEARCH_LIMITS.perDay);
   assert.equal(SETTING_SPECS["places.course_per_hour"].defaultValue, DEFAULT_COURSE_LIMITS.perHour);
   assert.equal(SETTING_SPECS["places.course_per_day"].defaultValue, DEFAULT_COURSE_LIMITS.perDay);
-  for (const s of Object.values(SETTING_SPECS)) assert.ok(s.min >= 1 && s.defaultValue >= s.min && s.defaultValue <= s.max);
+  // 한도는 1 이상 (0이면 모두 막힌다). 켜고 끄는 값(.enabled)만 0을 받는다
+  for (const [key, s] of Object.entries(SETTING_SPECS)) {
+    assert.ok(s.min >= (key.endsWith(".enabled") ? 0 : 1) && s.defaultValue >= s.min && s.defaultValue <= s.max, key);
+  }
+  assert.deepEqual({ ...SETTING_SPECS["naver_list.enabled"] }, { defaultValue: 1, min: 0, max: 1 });
+});
+
+test("naverListEnabled: 값이 없으면 켜짐, 0이면 꺼짐", () => {
+  assert.equal(naverListEnabled({}), true);
+  assert.equal(naverListEnabled({ "naver_list.enabled": 1 }), true);
+  assert.equal(naverListEnabled({ "naver_list.enabled": 0 }), false);
+  // 범위 밖 값은 parseSettingRows가 버린다 → 기본값(켜짐)
+  assert.equal(naverListEnabled(parseSettingRows([{ key: "naver_list.enabled", value: 2 }])), true);
+  assert.equal(naverListEnabled(parseSettingRows([{ key: "naver_list.enabled", value: 0 }])), false);
 });
 
 test("parseSettingRows: 모르는 키는 버리고 이상한 값은 직전 값(없으면 기본값), 배열이 아니면 예외", () => {

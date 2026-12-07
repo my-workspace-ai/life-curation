@@ -3,10 +3,11 @@
 // 로그에는 링크·공유 ID·리스트 주인 정보·장소 이름을 남기지 않는다. 호출한 쪽은 공유 ID와 짧은 링크 코드를 마스킹 대상에 넣는다.
 import { readBodyText } from "./body.ts";
 import { wellFormed } from "./claude.ts";
+import { geocodePlaces } from "./kakao.ts";
 import { buildMapLinks } from "./maps.ts";
 import { haversineMeters } from "./nearby.ts";
 import { errorName, redact, truncate } from "./types.ts";
-import type { FetchLike } from "./types.ts";
+import type { FetchLike, LocatedPlace } from "./types.ts";
 
 /** 받는 링크 길이 상한 (앞뒤 공백을 뺀 문자 수) */
 export const NAVER_LINK_MAX = 500;
@@ -29,6 +30,22 @@ export const NAVER_LOG_BODY_MAX = 200;
 /** 두 액션 합산 사용자 한도 (KST 고정 창). 다른 액션 버킷과 따로 센다 */
 export const DEFAULT_NAVER_LIMITS = { perHour: 10, perDay: 20 } as const;
 export const NAVER_QUOTA_PREFIX = "places-naver:user:";
+
+/**
+ * 형식 변경 판정 (fail-closed, docs/product/naver-list-import.md 9절). 기준을 넘으면 아무것도 저장하지 않고 503 NAVER_LIST_UNAVAILABLE.
+ * - 아는 type(place·address)이 전체 항목의 절반 미만
+ * - type이 place인 항목 가운데 sid·이름·available 모양이 맞는 것이 하나도 없음 (작은 리스트도 본다)
+ * - place 항목이 NAVER_RATIO_MIN_PLACES개 이상인데 처음 상태(좌표 보충 전)로 유효한 비율이 NAVER_VALID_RATIO_MIN 미만
+ *   (유효 = 모양이 맞고 좌표가 유한한 숫자. 한국 범위는 보지 않는다: 해외 장소 리스트는 형식 변경이 아니라 가져올 곳이 없는 것)
+ * 빈 리스트는 형식 변경이 아니다.
+ */
+export const NAVER_VALID_RATIO_MIN = 0.5;
+export const NAVER_RATIO_MIN_PLACES = 5;
+const KNOWN_TYPES: ReadonlySet<string> = new Set(["place", "address"]);
+
+/** 좌표 보충: 한 번에 카카오 키워드 검색을 부르는 수와 전체 시간 상한 */
+export const NAVER_COORD_FILL_MAX = 20;
+export const NAVER_COORD_FILL_TIMEOUT_MS = 3_000;
 
 /** 한국 범위 (parking·course anchor와 같은 값) */
 export const KOREA_BOUNDS = { minLat: 32.9, maxLat: 38.7, minLng: 124.5, maxLng: 132 } as const;
@@ -164,8 +181,27 @@ export interface ParsedNaverList {
   total: number;
   /** 가져올 수 있는 항목 (리스트 순서 = 네이버 lastUseTime 최근순) */
   items: NaverListItem[];
-  /** 영업 종료·주소만 저장한 항목·좌표 이상 등으로 뺀 수 */
+  /** 영업 종료·주소만 저장한 항목·해외 장소 등으로 뺀 수 (좌표 보충 대상은 아직 세지 않는다) */
   skipped: number;
+  /** 좌표만 없어 보충할 항목 (리스트 순서). fillCoordGaps가 채우고 못 채운 것은 skipped에 더한다 */
+  gaps: NaverCoordGap[];
+  /** items 각 항목의 리스트 안 순서 */
+  order: number[];
+  /** 형식 검사용 수 (처음 상태) */
+  stats: NaverShapeStats;
+}
+
+export interface NaverShapeStats {
+  /** 전체 항목 수 */
+  entries: number;
+  /** type이 place·address인 수 */
+  knownType: number;
+  /** type이 place인 수 */
+  places: number;
+  /** place 가운데 sid·이름·available 모양이 맞는 수 */
+  core: number;
+  /** place 가운데 core이고 좌표가 유한한 숫자인 수 (보충 전, 한국 범위는 보지 않는다) */
+  valid: number;
 }
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -190,21 +226,61 @@ export function inKorea(lat: number, lng: number): boolean {
   return lat >= KOREA_BOUNDS.minLat && lat <= KOREA_BOUNDS.maxLat && lng >= KOREA_BOUNDS.minLng && lng <= KOREA_BOUNDS.maxLng;
 }
 
-/** 항목 하나 → 저장 값. 가져오지 않는 항목이면 null */
-export function toNaverListItem(raw: unknown): NaverListItem | null {
-  if (!isObject(raw)) return null;
-  if (raw.type !== "place" || raw.available !== true) return null;
+/** 좌표만 빠져서 카카오 키워드 검색으로 채울 항목 (좌표가 있는데 한국 범위 밖이면 해외 장소라 보충하지 않고 건너뛴다) */
+export interface NaverCoordGap {
+  /** 리스트 안 순서 (채운 뒤 items와 합칠 때 순서를 지킨다) */
+  index: number;
+  sid: string;
+  place_name: string;
+  address: string | null;
+  category: string | null;
+}
+
+/** 항목 하나의 판정 */
+export interface CheckedBookmark {
+  /** type이 place·address 중 하나 */
+  knownType: boolean;
+  /** type이 place */
+  isPlace: boolean;
+  /** sid(숫자 문자열)·이름(1~200자)·available(boolean) 모양이 맞음 */
+  core: boolean;
+  /** core이고 좌표가 유한한 숫자 (처음 상태, 형식 검사용. 한국 범위는 보지 않는다) */
+  valid: boolean;
+  /** 가져올 항목 (available = true, 좌표가 한국 범위) */
+  item: NaverListItem | null;
+  /** 좌표가 없어서 보충할 항목 (available = true). 해외 좌표는 item도 gap도 아니다 (건너뜀) */
+  gap: Omit<NaverCoordGap, "index"> | null;
+}
+
+export function checkBookmark(raw: unknown): CheckedBookmark {
+  const none: CheckedBookmark = { knownType: false, isPlace: false, core: false, valid: false, item: null, gap: null };
+  if (!isObject(raw)) return none;
+  const knownType = typeof raw.type === "string" && KNOWN_TYPES.has(raw.type);
+  const isPlace = raw.type === "place";
+  if (!isPlace) return { ...none, knownType };
   const sid = typeof raw.sid === "string" ? raw.sid.trim() : "";
-  if (!SID_RE.test(sid)) return null;
   const name = cleanText(raw.name);
   const nameLen = Array.from(name).length;
-  if (nameLen < 1 || nameLen > 200) return null;
+  const core = SID_RE.test(sid) && nameLen >= 1 && nameLen <= 200 && typeof raw.available === "boolean";
+  if (!core) return { ...none, knownType, isPlace };
   const lat = coord(raw.py);
   const lng = coord(raw.px);
-  if (lat === null || lng === null || !inKorea(lat, lng)) return null;
+  // (0,0)은 좌표를 모를 때 채우는 빈 값으로 보고 좌표 없음과 같게 다룬다 (보충 대상)
+  const hasCoord = lat !== null && lng !== null && !(lat === 0 && lng === 0);
+  const checked: CheckedBookmark = { knownType, isPlace, core, valid: hasCoord, item: null, gap: null };
+  if (raw.available !== true) return checked;
   const address = truncate(cleanText(raw.address), 300);
   const category = truncate(cleanText(raw.mcidName), 50);
-  return { sid, place_name: name, address: address === "" ? null : address, category: category === "" ? null : category, lat, lng };
+  const base = { sid, place_name: name, address: address === "" ? null : address, category: category === "" ? null : category };
+  if (!hasCoord) checked.gap = base;
+  else if (inKorea(lat, lng)) checked.item = { ...base, lat, lng };
+  // 한국 범위 밖(해외)은 가져오지 않는다 (skipped). 이름으로 국내 동명 가게를 찾아 붙이지 않게 보충도 하지 않는다
+  return checked;
+}
+
+/** 항목 하나 → 저장 값. 가져오지 않는 항목(좌표 보충이 필요한 항목 포함)이면 null */
+export function toNaverListItem(raw: unknown): NaverListItem | null {
+  return checkBookmark(raw).item;
 }
 
 /** 리스트 이름 → caption (1~100자, 비면 기본 이름) */
@@ -218,17 +294,107 @@ export function isNaverApiError(body: unknown): boolean {
   return isObject(body) && body.apiErrorCode !== undefined && body.apiErrorCode !== null;
 }
 
-/** 전체 목록 응답 → 리스트. 모양이 예상과 다르면 null (NAVER_FAILED) */
+/** 전체 목록 응답 → 리스트. folder가 객체가 아니거나 bookmarkList가 배열이 아니면 null (FORMAT_CHANGED) */
 export function parseNaverList(body: unknown): ParsedNaverList | null {
   if (!isObject(body) || !isObject(body.folder) || !Array.isArray(body.bookmarkList)) return null;
   const items: NaverListItem[] = [];
+  const order: number[] = [];
+  const gaps: NaverCoordGap[] = [];
+  const stats: NaverShapeStats = { entries: body.bookmarkList.length, knownType: 0, places: 0, core: 0, valid: 0 };
   let skipped = 0;
-  for (const raw of body.bookmarkList) {
-    const item = toNaverListItem(raw);
-    if (item) items.push(item);
+  body.bookmarkList.forEach((raw: unknown, index: number) => {
+    const c = checkBookmark(raw);
+    if (c.knownType) stats.knownType++;
+    if (c.isPlace) stats.places++;
+    if (c.core) stats.core++;
+    if (c.valid) stats.valid++;
+    if (c.item) {
+      items.push(c.item);
+      order.push(index);
+    } else if (c.gap) gaps.push({ index, ...c.gap });
     else skipped++;
-  }
-  return { name: listName(body.folder.name), total: body.bookmarkList.length, items, skipped };
+  });
+  return { name: listName(body.folder.name), total: body.bookmarkList.length, items, skipped, gaps, order, stats };
+}
+
+/** 형식 변경이면 이유(types·fields·ratio), 아니면 null. 빈 리스트는 null */
+export function formatProblem(stats: NaverShapeStats): "types" | "fields" | "ratio" | null {
+  if (stats.entries > 0 && stats.knownType / stats.entries < NAVER_VALID_RATIO_MIN) return "types";
+  if (stats.places > 0 && stats.core === 0) return "fields";
+  if (stats.places >= NAVER_RATIO_MIN_PLACES && stats.valid / stats.places < NAVER_VALID_RATIO_MIN) return "ratio";
+  return null;
+}
+
+/** 로그용 수 (값은 없다) */
+export function describeStats(s: NaverShapeStats): string {
+  return `entries=${s.entries} known=${s.knownType} places=${s.places} core=${s.core} valid=${s.valid}`;
+}
+
+// ---------------------------------------------------------------- 좌표 보충
+
+export interface CoordFillResult {
+  list: ParsedNaverList;
+  /** 검색한 수 (상한 적용 뒤) */
+  tried: number;
+  filled: number;
+  failures: number;
+  timedOut: boolean;
+  /** 로그용 (키 제거) */
+  detail?: string;
+}
+
+/**
+ * 좌표만 빠진 항목을 이름과 주소로 카카오 키워드 검색(공식 로컬 API)해 채운다 (_shared/kakao.ts geocodePlaces와 같은 판정).
+ * 앞에서부터 NAVER_COORD_FILL_MAX곳만 찾고, 전체 시간은 timeoutMs. 못 채운 곳·상한 밖·키 없음은 skipped에 더한다.
+ * 채운 곳은 리스트 순서대로 items에 끼워 넣는다. 형식 판정(stats)은 바꾸지 않는다 (보충으로 형식 변경을 가리지 않게).
+ */
+export async function fillCoordGaps(
+  list: ParsedNaverList,
+  opts: { apiKey: string | undefined; fetch: FetchLike; timeoutMs?: number; max?: number },
+): Promise<CoordFillResult> {
+  const max = Math.max(0, opts.max ?? NAVER_COORD_FILL_MAX);
+  const targets = opts.apiKey ? list.gaps.slice(0, max) : [];
+  const done = (filledItems: Array<{ index: number; item: NaverListItem }>, extra: Omit<CoordFillResult, "list" | "filled">): CoordFillResult => {
+    const merged = list.items
+      .map((item, i) => ({ index: list.order[i], item }))
+      .concat(filledItems)
+      .sort((a, b) => a.index - b.index);
+    return {
+      list: {
+        ...list,
+        items: merged.map((m) => m.item),
+        order: merged.map((m) => m.index),
+        gaps: [],
+        skipped: list.skipped + list.gaps.length - filledItems.length,
+      },
+      filled: filledItems.length,
+      ...extra,
+    };
+  };
+  if (targets.length === 0) return done([], { tried: 0, failures: 0, timedOut: false });
+  const places: LocatedPlace[] = targets.map((g) => ({
+    place_name: g.place_name,
+    address: g.address,
+    category: g.category,
+    recommended_menu: [],
+    mood: null,
+    lat: null,
+    lng: null,
+  }));
+  const out = await geocodePlaces(places, { apiKey: opts.apiKey, fetch: opts.fetch, timeoutMs: opts.timeoutMs ?? NAVER_COORD_FILL_TIMEOUT_MS });
+  const filledItems: Array<{ index: number; item: NaverListItem }> = [];
+  out.places.forEach((p, i) => {
+    const g = targets[i];
+    if (p.lat === null || p.lng === null || !inKorea(p.lat, p.lng)) return;
+    const address = p.address === null ? null : truncate(cleanText(p.address), 300) || null;
+    filledItems.push({ index: g.index, item: { sid: g.sid, place_name: g.place_name, address, category: g.category, lat: p.lat, lng: p.lng } });
+  });
+  return done(filledItems, {
+    tried: targets.length,
+    failures: out.failures,
+    timedOut: out.timedOut,
+    ...(out.detail ? { detail: out.detail } : {}),
+  });
 }
 
 /** 오류 로그용 모양 설명 (값은 남기지 않는다: 리스트 주인 정보가 들어 있다) */
@@ -332,17 +498,24 @@ export function importPlaceInput(item: NaverListItem): ImportPlaceInput {
 
 // ---------------------------------------------------------------- 네이버 호출
 
-export type NaverFailCode = "NOT_A_LIST" | "LIST_UNAVAILABLE" | "NAVER_FAILED";
+/** FORMAT_CHANGED = 응답 모양이 예상과 다름 (형식 변경 판정). 호출한 쪽이 503 NAVER_LIST_UNAVAILABLE로 바꾼다 */
+export type NaverFailCode = "NOT_A_LIST" | "LIST_UNAVAILABLE" | "NAVER_FAILED" | "FORMAT_CHANGED";
 
-/** 네이버 호출 실패. detail은 로그용 (상태 코드·본문 앞 200자, URL 제거). 호출한 쪽이 공유 ID·짧은 링크 코드를 다시 마스킹한다 */
+/**
+ * 네이버 호출 실패. detail은 로그용 (상태 코드·본문 앞 200자, URL 제거). 호출한 쪽이 공유 ID·짧은 링크 코드를 다시 마스킹한다.
+ * outage = 자동 차단 카운트에 넣을 네이버 쪽 장애 (네트워크·시간 초과·429·500 밖의 5xx·리다이렉트·JSON 아님·형식 변경).
+ * 링크가 잘못됐거나 리스트가 없거나 비공개인 경우(429 밖의 4xx, 본문 없는 403 포함, 500, apiErrorCode, 리스트가 아닌 naver.me)처럼 사용자 쪽일 수 있는 오류는 세지 않는다.
+ */
 export class NaverListError extends Error {
   code: NaverFailCode;
   detail: string;
-  constructor(code: NaverFailCode, message: string, detail: string) {
+  outage: boolean;
+  constructor(code: NaverFailCode, message: string, detail: string, outage = false) {
     super(message);
     this.name = "NaverListError";
     this.code = code;
     this.detail = detail;
+    this.outage = outage || code === "FORMAT_CHANGED";
   }
 }
 
@@ -359,10 +532,13 @@ function bodyShape(status: number, text: string): string {
 }
 
 /**
- * 리스트 응답 상태 → 실패 코드. 4xx는 없거나 비공개. 5xx 중 500은 공유 ID 형식이 맞는데 없는 리스트에 네이버가 실제로 돌려준 값이라
+ * 리스트 응답 상태(apiErrorCode 본문이 아닐 때) → 실패 코드. 429는 네이버가 우리 서버를 줄인 것으로 보고 네이버 장애다.
+ * 그 밖의 4xx는 없거나 비공개. 본문 없는 403은 우리 서버 차단일 수도 있지만 실제 비공개 리스트 응답을 확인하기 전까지는
+ * 비공개·삭제로 본다 (한 회원의 비공개 리스트가 자동 차단을 걸지 않게. 서버 차단은 매일 점검 naver-list-probe가 잡는다). 5xx 중 500은 공유 ID 형식이 맞는데 없는 리스트에 네이버가 실제로 돌려준 값이라
  * (2026-12-06 확인) 없거나 비공개로 본다. 502·503·504와 그 밖의 5xx는 네이버 장애로 본다.
  */
 export function listStatusCode(status: number): NaverFailCode {
+  if (status === 429) return "NAVER_FAILED";
   if (status >= 400 && status < 500) return "LIST_UNAVAILABLE";
   if (status === 500) return "LIST_UNAVAILABLE";
   return "NAVER_FAILED";
@@ -375,7 +551,7 @@ export async function resolveShortLink(link: { url: string; code: string }, fetc
   try {
     res = await fetch(link.url, { method: "GET", redirect: "manual", headers: { "User-Agent": DESKTOP_UA, Accept: "text/html" }, signal });
   } catch (e) {
-    throw new NaverListError("NAVER_FAILED", "naver.me 호출 실패", `naver.me ${errorName(e)}`);
+    throw new NaverListError("NAVER_FAILED", "naver.me 호출 실패", `naver.me ${errorName(e)}`, true);
   }
   if (res.status >= 300 && res.status < 400) {
     await res.body?.cancel().catch(() => {});
@@ -389,9 +565,28 @@ export async function resolveShortLink(link: { url: string; code: string }, fetc
   if (res.status >= 400 && res.status < 500) {
     throw new NaverListError("LIST_UNAVAILABLE", "naver.me 링크 없음", `naver.me ${bodyDetail(res.status, text, secrets)}`);
   }
-  // 2xx 본문은 남기지 않는다 (다른 사람의 공유 페이지일 수 있다)
+  // 2xx 본문은 남기지 않는다 (다른 사람의 공유 페이지일 수 있다). 5xx만 네이버 장애로 센다 (2xx는 링크 쪽일 수 있다)
   const detail = res.status >= 500 ? bodyDetail(res.status, text, secrets) : bodyShape(res.status, text);
-  throw new NaverListError("NAVER_FAILED", "naver.me 응답이 리다이렉트가 아님", `naver.me ${detail}`);
+  throw new NaverListError("NAVER_FAILED", "naver.me 응답이 리다이렉트가 아님", `naver.me ${detail}`, res.status >= 500);
+}
+
+/**
+ * 공유 ID → 전체 목록 → 형식 검사 → 좌표 보충. preview·import와 매일 점검(naver-list-probe)이 같은 경로를 쓴다.
+ * 좌표 보충은 네이버 호출과 따로 NAVER_COORD_FILL_TIMEOUT_MS 안에서 한다.
+ */
+export async function readNaverList(
+  shareId: string,
+  opts: { fetch: FetchLike; signal: AbortSignal; kakaoApiKey: string | undefined },
+): Promise<{ list: ParsedNaverList; fill: CoordFillResult; gaps: number }> {
+  const parsed = await fetchNaverList(shareId, opts.fetch, opts.signal);
+  const fill = await fillCoordGaps(parsed, { apiKey: opts.kakaoApiKey, fetch: opts.fetch });
+  return { list: fill.list, fill, gaps: parsed.gaps.length };
+}
+
+/** 좌표 보충 로그 (수만) */
+export function describeFill(f: CoordFillResult, gaps: number): string {
+  if (gaps === 0) return "coords=none";
+  return `coords=${f.filled}/${gaps} tried=${f.tried}${f.failures ? ` kakao_fail=${f.failures}` : ""}${f.timedOut ? " timeout" : ""}`;
 }
 
 /**
@@ -404,18 +599,18 @@ export async function fetchNaverList(shareId: string, fetch: FetchLike, signal: 
   try {
     res = await fetch(listApiUrl(shareId), { method: "GET", redirect: "manual", headers: listApiHeaders(shareId), signal });
   } catch (e) {
-    throw new NaverListError("NAVER_FAILED", "리스트 조회 실패", `list ${errorName(e)}`);
+    throw new NaverListError("NAVER_FAILED", "리스트 조회 실패", `list ${errorName(e)}`, true);
   }
   // redirect: manual이면 런타임에 따라 status 0(opaqueredirect)으로 올 수 있다
   if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400) || res.status === 0) {
     await res.body?.cancel().catch(() => {});
-    throw new NaverListError("NAVER_FAILED", "리스트 조회가 리다이렉트됨", `list HTTP ${res.status} redirect`);
+    throw new NaverListError("NAVER_FAILED", "리스트 조회가 리다이렉트됨", `list HTTP ${res.status} redirect`, true);
   }
   let text: string | null;
   try {
     text = await readBodyText(res, NAVER_BODY_MAX_BYTES);
   } catch (e) {
-    throw new NaverListError("NAVER_FAILED", "리스트 응답을 읽지 못함", `list HTTP ${res.status} read ${errorName(e)}`);
+    throw new NaverListError("NAVER_FAILED", "리스트 응답을 읽지 못함", `list HTTP ${res.status} read ${errorName(e)}`, true);
   }
   if (text === null) throw new NaverListError("NAVER_FAILED", "리스트 응답이 너무 큼", `list HTTP ${res.status} body>${NAVER_BODY_MAX_BYTES}`);
   let body: unknown = undefined;
@@ -426,10 +621,10 @@ export async function fetchNaverList(shareId: string, fetch: FetchLike, signal: 
   }
   if (!res.ok) {
     const code = isNaverApiError(body) ? "LIST_UNAVAILABLE" : listStatusCode(res.status);
-    throw new NaverListError(code, "리스트를 열 수 없음", `list ${bodyDetail(res.status, text, secrets)}`);
+    throw new NaverListError(code, "리스트를 열 수 없음", `list ${bodyDetail(res.status, text, secrets)}`, code === "NAVER_FAILED");
   }
-  // 정상 상태인데 JSON이 아니면(중간에 잘림 등) 본문을 남기지 않는다
-  if (body === undefined) throw new NaverListError("NAVER_FAILED", "리스트 응답이 JSON이 아님", `list ${bodyShape(res.status, text)} invalid-json`);
+  // 정상 상태인데 JSON이 아니면(중간에 잘림, 로그인 화면 등) 본문을 남기지 않는다. 네이버 장애로 센다
+  if (body === undefined) throw new NaverListError("NAVER_FAILED", "리스트 응답이 JSON이 아님", `list ${bodyShape(res.status, text)} invalid-json`, true);
   if (isNaverApiError(body)) {
     const apiCode = (body as Record<string, unknown>).apiErrorCode;
     const shown = typeof apiCode === "number" || (typeof apiCode === "string" && /^[0-9]{1,6}$/.test(apiCode)) ? String(apiCode) : "?";
@@ -437,7 +632,9 @@ export async function fetchNaverList(shareId: string, fetch: FetchLike, signal: 
   }
   const parsed = parseNaverList(body);
   // 정상 모양이 아닐 때는 본문을 남기지 않는다 (리스트 주인 정보가 들어 있을 수 있다)
-  if (!parsed) throw new NaverListError("NAVER_FAILED", "리스트 응답 형식이 다름", `list HTTP ${res.status} shape ${describeShape(body)}`);
+  if (!parsed) throw new NaverListError("FORMAT_CHANGED", "리스트 응답 형식이 다름", `list HTTP ${res.status} shape ${describeShape(body)}`);
+  const problem = formatProblem(parsed.stats);
+  if (problem) throw new NaverListError("FORMAT_CHANGED", "리스트 항목 형식이 다름", `list HTTP ${res.status} format=${problem} ${describeStats(parsed.stats)}`);
   return parsed;
 }
 

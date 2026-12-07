@@ -26,6 +26,10 @@ verify_jwt = false
 # 초대 페이지 조회. 로그인 없이 초대 코드로 이름과 공개한 장소만 읽는다.
 verify_jwt = false
 
+[functions.naver-list-probe]
+# 네이버 지도 리스트 가져오기 매일 점검. pg_cron이 전용 시크릿 헤더(x-naver-list-probe-secret)로 부르고 함수가 확인한다. 시크릿이 없으면 꺼져 있다.
+verify_jwt = false
+
 [functions.parking-sync]
 # 주차장 요금 표 들여오기. 사용자가 전용 시크릿 헤더(x-parking-sync-secret)로 부르고 함수가 확인한다. 시크릿이 없으면 꺼져 있다.
 verify_jwt = false

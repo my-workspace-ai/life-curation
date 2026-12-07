@@ -70,7 +70,8 @@ export interface CachedAnalysis {
 }
 
 export interface CacheEntry {
-  platform: Platform;
+  /** naver_list 는 네이버 리스트 자동 차단 표시 행만 쓴다 (_shared/naverGuard.ts) */
+  platform: Platform | "naver_list";
   version: string;
   payload: CachedAnalysis;
   expiresAt: Date;

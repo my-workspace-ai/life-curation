@@ -77,7 +77,7 @@ import { useTheme, useThemedStyles } from '@/theme/useTheme';
  * 계정(이름·로그아웃)과 관리자 링크는 설정 탭(/settings)에 있다.
  * posts·places 는 supabase-js 로 직접 읽고 지운다 (RLS: 본인 행만). 계정 삭제는 추후.
  * 게시물을 누르면 /post/[id] (장소 수정·삭제·추가). 돌아오면 다시 읽어 최신으로 보여 준다.
- * "네이버 지도에서 가져오기"는 /import/naver 를 연다. 가져온 뒤 돌아오면 저장한 수와 비공개로 돌려도 된다는 안내를 맨 위에 한 번 보여 준다.
+ * 네이버 지도 리스트를 가져온 뒤(/import/naver, 입구는 온보딩과 공유) 돌아오면 저장한 수와 비공개로 돌려도 된다는 안내를 맨 위에 한 번 보여 준다.
  */
 export default function MyPage() {
   const session = useSession();
@@ -241,11 +241,6 @@ function SavedList({ userId }: { userId: string }) {
       AccessibilityInfo.announceForAccessibility(`${importDoneTitle(notice.added, notice.again)}. ${NAVER_LIST_PRIVATE_AGAIN}`);
     }, [toTop]),
   );
-  const openNaverImport = () => {
-    Keyboard.dismiss();
-    setImported(null);
-    router.push('/import/naver');
-  };
 
   // 알림에서 왔으면 시기 필터를 걸어 해당하는 곳만 보여 준다. 해당하는 곳이 없으면 필터는 걸리지 않는다
   const { timing: timingParam } = useLocalSearchParams<{ timing?: string }>();
@@ -727,7 +722,6 @@ function SavedList({ userId }: { userId: string }) {
               body="영상 앱에서 공유 → Life Curation을 선택하면 분석한 장소가 여기에 저장돼요."
             >
               <Button label="예시 영상으로 해 보기" onPress={() => router.push(sampleAnalyzePath() as never)} />
-              <Button label="네이버 지도에서 가져오기" variant="secondary" onPress={openNaverImport} />
             </Message>
           ) : error ? undefined : (
             <View style={styles.centerBlock}>

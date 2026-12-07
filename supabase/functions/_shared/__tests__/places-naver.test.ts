@@ -278,12 +278,12 @@ test("naver.me가 리스트가 아니면 NOT_A_LIST 400", async () => {
   assertCleanLogs(lines);
 });
 
-test("리스트가 없거나 비공개면 LIST_UNAVAILABLE 404, 네이버 장애는 NAVER_FAILED 502", async () => {
+test("리스트가 없거나 비공개면 LIST_UNAVAILABLE 404, 네이버 장애는 NAVER_FAILED 502, 형식 변경은 NAVER_LIST_UNAVAILABLE 503", async () => {
   const cases: Array<[Route, number, string]> = [
     [[/pages\.map\.naver\.com/, () => jsonResponse({ statusCode: "400", apiErrorCode: 1603, apiErrorMessage: "공유 정보가 존재하지 않습니다." }, 400)], 404, "LIST_UNAVAILABLE"],
     [[/pages\.map\.naver\.com/, () => new Response(`error for ${SHARE_ID}`, { status: 500 })], 404, "LIST_UNAVAILABLE"],
     [[/pages\.map\.naver\.com/, () => new Response(`upstream ${SHARE_ID}`, { status: 503 })], 502, "NAVER_FAILED"],
-    [[/pages\.map\.naver\.com/, () => jsonResponse({ folder: { userId: "test****" } })], 502, "NAVER_FAILED"],
+    [[/pages\.map\.naver\.com/, () => jsonResponse({ folder: { userId: "test****" } })], 503, "NAVER_LIST_UNAVAILABLE"],
     [[/pages\.map\.naver\.com/, () => { throw new DOMException("The signal has been aborted", "TimeoutError"); }], 502, "NAVER_FAILED"],
   ];
   for (const [route, status, code] of cases) {

@@ -18,14 +18,16 @@ import { FriendErrorMessage } from '@/components/friends/FriendUi';
 import { InviteComposer } from '@/components/friends/InviteComposer';
 import { KeyboardBlock, KeyboardFormScroll } from '@/components/KeyboardForm';
 import { PressableScale } from '@/components/PressableScale';
-import { useSession } from '@/lib/auth';
+import { authDeps, useSession } from '@/lib/auth';
 import { extractFirstUrl } from '@/lib/extractUrl';
 import type { FriendError, FriendState } from '@/lib/friends';
 import { friendsApi } from '@/lib/friendsApi';
 import { haptic } from '@/lib/haptics';
+import { naverEntryVisible } from '@/lib/naverList';
 import { ONBOARDING_STEPS, sampleAnalyzePath } from '@/lib/onboarding';
 import { setWizardActive, takeWizardStep } from '@/lib/onboardingFlow';
 import { markOnboardingDone, readOnboardingState, readOnboardingStep, saveOnboardingStep } from '@/lib/onboardingStorage';
+import { placesClient } from '@/lib/placesClient';
 import { authAvailable, supabase } from '@/lib/supabase';
 import { useForegroundFocus } from '@/lib/useForegroundFocus';
 import { fontSize, fontWeight, lineHeight, onboarding, radius, size, spacing, type Colors } from '@/theme/tokens';
@@ -35,6 +37,8 @@ import { useTheme, useThemedStyles } from '@/theme/useTheme';
  * 첫 실행 마법사 (/onboarding, 루트 Stack). 1 소개와 로그인 → 2 첫 저장 → 3 친구에게 보내기.
  * 단계는 기기에 남겨 중간에 닫아도 이어지고, 어느 단계든 건너뛸 수 있다. 알림 권한은 묻지 않는다.
  * 분석 결과와 초대 화면은 이 화면 위에 쌓이고 돌아오면 이어진다. 설정 탭의 "처음 안내 다시 보기"로도 연다.
+ * 2단계의 "네이버 지도에 모아 둔 곳이 있어요"가 네이버 리스트 가져오기의 유일한 버튼 입구다 (공유·붙여 넣기는 따로 받는다).
+ * 서버 스위치(naver-list-status)가 켜져 있다고 답할 때만 보인다 (docs/product/naver-list-import.md 3절).
  */
 export default function OnboardingScreen() {
   const styles = useThemedStyles(makeStyles);
@@ -154,6 +158,7 @@ export default function OnboardingScreen() {
               {userId === null && authAvailable ? <Text style={styles.note}>로그인하지 않으면 장소를 찾기만 하고 저장하지 않아요.</Text> : null}
             </Copy>
             <FirstSave />
+            <NaverEntry />
             <Link label="다음에 하기" onPress={() => goTo(2)} />
           </>
         ) : (
@@ -263,6 +268,29 @@ function InviteFriend({ onDone }: { onDone: () => void }) {
       <InviteComposer profile={state.profile} onSent={() => setSent(true)} />
     </Card>
   );
+}
+
+/**
+ * 네이버 지도 리스트 가져오기 입구. 상태를 확인하는 동안과 실패·시간 초과(3초)·꺼짐이면 그리지 않는다.
+ * 로그인은 가져오기 화면이 그 자리에서 받는다 (LoginPrompt)
+ */
+function NaverEntry() {
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    if (!authAvailable) return;
+    let alive = true;
+    void (async () => {
+      const token = await authDeps.getAccessToken().catch(() => null);
+      const r = await placesClient.naverListStatus(token);
+      if (!r.ok) console.log(`[onboarding] naver-list-status error=${r.error.code}`);
+      if (alive) setVisible(naverEntryVisible(r));
+    })();
+    return () => {
+      alive = false;
+    };
+  }, []);
+  if (!visible) return null;
+  return <Link label="네이버 지도에 모아 둔 곳이 있어요" onPress={() => router.push('/import/naver')} />;
 }
 
 function Link({ label, onPress }: { label: string; onPress: () => void }) {

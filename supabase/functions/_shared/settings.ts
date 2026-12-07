@@ -19,6 +19,8 @@ export const SETTING_SPECS = {
   "places.search_per_day": { defaultValue: 300, min: 1, max: 5000 },
   "places.course_per_hour": { defaultValue: 10, min: 1, max: 100 },
   "places.course_per_day": { defaultValue: 30, min: 1, max: 500 },
+  /** 네이버 지도 리스트 가져오기 스위치 (1 켜짐, 0 꺼짐). 한도가 아니라 켜고 끄는 값이라 0을 받는다 */
+  "naver_list.enabled": { defaultValue: 1, min: 0, max: 1 },
 } as const;
 
 export type SettingKey = keyof typeof SETTING_SPECS;
@@ -80,6 +82,11 @@ export function applySearchSettings(base: { perHour: number; perDay: number }, v
   return scope === "search"
     ? { perHour: v["places.search_per_hour"] ?? base.perHour, perDay: v["places.search_per_day"] ?? base.perDay }
     : { perHour: v["places.course_per_hour"] ?? base.perHour, perDay: v["places.course_per_day"] ?? base.perDay };
+}
+
+/** 네이버 리스트 가져오기 스위치. 값이 없거나 못 읽으면 켜진 것으로 본다 (기본값 1) */
+export function naverListEnabled(v: SettingValues): boolean {
+  return (v["naver_list.enabled"] ?? SETTING_SPECS["naver_list.enabled"].defaultValue) === 1;
 }
 
 // ---------------------------------------------------------------- 캐시

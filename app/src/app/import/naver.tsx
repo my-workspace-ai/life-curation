@@ -13,11 +13,13 @@ import {
   classifyNaverInput,
   importNoticeBox,
   importResult,
+  isNaverListOff,
   naverListErrorText,
   previewCopy,
   NAVER_LIST_GUIDE,
   KAKAO_LIST_UNSUPPORTED,
   NAVER_LIST_NOT_LIST,
+  NAVER_LIST_OFF,
   NAVER_LIST_OTHER,
   type NaverListPreview,
 } from '@/lib/naverList';
@@ -40,6 +42,8 @@ type Preview =
  * - 새로 저장할 곳이 없으면(postId null, added 0) 화면에 남아 "새로 가져올 곳이 없어요"를 보여 준다
  * - "가져오기" 한 번 → 저장하고 내 장소로 돌아간다. 결과 안내는 내 장소가 위에 한 번 보여 준다 (importNoticeBox)
  * - 로그인 전이면 보던 자리에서 로그인한다 (LoginPrompt). 입력한 링크는 남아 있어 로그인 뒤 바로 미리보기를 부른다
+ * - 서버 스위치가 꺼져 있으면(503 NAVER_LIST_UNAVAILABLE) 화면 전체를 "지금은 가져올 수 없어요" 안내와 버튼 하나로 바꾼다.
+ *   공유로 들어온 경우에도 미리 상태를 묻지 않고 이 응답으로만 안다 (docs/product/naver-list-import.md 3절)
  */
 export default function NaverImportScreen() {
   const { scheme, colors } = useTheme();
@@ -56,6 +60,8 @@ export default function NaverImportScreen() {
   const [confirmed, setConfirmed] = useState<string | null>(null);
   /** 오류에서 "다시 시도"를 누를 때마다 늘려 미리보기를 다시 부른다 */
   const [attempt, setAttempt] = useState(0);
+  /** 서버가 네이버 가져오기를 껐다 */
+  const [off, setOff] = useState(false);
   /** 늦게 온 앞 미리보기가 새 링크의 결과를 덮어쓰지 않게 하는 요청 번호 */
   const turn = useRef(0);
   const busy = useRef(false);
@@ -97,6 +103,10 @@ export default function NaverImportScreen() {
         return;
       }
       console.log(`[naver-import] preview error=${r.error.code}`);
+      if (isNaverListOff(r)) {
+        setOff(true);
+        return;
+      }
       const message = naverListErrorText(r);
       AccessibilityInfo.announceForAccessibility(message);
       setPreview({ state: 'error', url: link, message });
@@ -136,6 +146,10 @@ export default function NaverImportScreen() {
       return;
     }
     console.log(`[naver-import] import error=${r.error.code}`);
+    if (isNaverListOff(r)) {
+      setOff(true);
+      return;
+    }
     haptic('error');
     const message = naverListErrorText(r);
     AccessibilityInfo.announceForAccessibility(message);
@@ -143,6 +157,8 @@ export default function NaverImportScreen() {
   };
 
   const retry = () => setAttempt((n) => n + 1);
+
+  if (off) return <NaverListOff />;
 
   if (!authAvailable) {
     return (
@@ -219,6 +235,25 @@ export default function NaverImportScreen() {
   );
 }
 
+/** 서버 스위치가 꺼졌을 때. 버튼은 하나, 누르면 들어오기 전 화면으로 돌아간다 */
+function NaverListOff() {
+  const styles = useThemedStyles(makeStyles);
+  useEffect(() => {
+    AccessibilityInfo.announceForAccessibility(`${NAVER_LIST_OFF.title}. ${NAVER_LIST_OFF.body}`);
+  }, []);
+  const close = () => {
+    if (router.canGoBack()) router.back();
+    else router.replace('/');
+  };
+  return (
+    <View style={[styles.flex, styles.container, styles.center]}>
+      <Message title={NAVER_LIST_OFF.title} body={NAVER_LIST_OFF.body}>
+        <Button label={NAVER_LIST_OFF.button} onPress={close} />
+      </Message>
+    </View>
+  );
+}
+
 function PreviewCard({
   list,
   importing,
@@ -267,6 +302,7 @@ const makeStyles = (c: Colors) =>
   StyleSheet.create({
     flex: { flex: 1, backgroundColor: c.background },
     container: { padding: spacing.xl, gap: spacing.lg },
+    center: { justifyContent: 'center' },
     lead: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textSecondary },
     form: { gap: spacing.sm },
     input: {

@@ -38,8 +38,8 @@ export function Message({
             <Text style={styles.errorLabel}>오류</Text>
           </View>
         ) : null}
-        <Text style={styles.messageTitle}>{title}</Text>
-        {body ? <Text style={styles.muted}>{body}</Text> : null}
+        <Text style={styles.messageTitle} lineBreakStrategyIOS="hangul-word">{title}</Text>
+        {body ? <Text style={styles.muted} lineBreakStrategyIOS="hangul-word">{body}</Text> : null}
         {meta ? <Text style={styles.meta}>{meta}</Text> : null}
         {children}
       </Card>

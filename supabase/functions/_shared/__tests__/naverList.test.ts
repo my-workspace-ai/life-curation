@@ -3,6 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  checkBookmark,
   NAVER_IMPORT_MAX, NAVER_LIST_NAME_FALLBACK, NaverListError, createNaverEvidenceSink, fetchNaverList, importPlaceInput, isNaverApiError,
   listApiHeaders, listApiUrl, listName, listSourceUrl, listStatusCode, nameKey, naverPlaceUrl, parseNaverList, parseNaverListLink, planImport,
   resolveShortLink, shareIdFromLocation, toNaverListItem,
@@ -133,14 +134,18 @@ test("parseNaverList: 이름·전체 수·가져올 항목·뺀 수", () => {
     bookmark({ sid: "1" }),
     bookmark({ sid: "2", available: false }),
     bookmark({ type: "address", sid: undefined }),
-    bookmark({ sid: "3", py: 0, px: 0 }),
+    bookmark({ sid: "3", py: 35.68, px: 139.76 }),
     bookmark({ sid: "4" }),
   ]));
   assert.ok(parsed);
   assert.equal(parsed.name, "공개 - 테스트 맛집");
   assert.equal(parsed.total, 5);
   assert.deepEqual(parsed.items.map((i) => i.sid), ["1", "4"]);
+  // 좌표가 한국 범위 밖인 3은 보충하지 않고 건너뛴다. 좌표가 숫자라 형식 검사에서는 유효로 센다
   assert.equal(parsed.skipped, 3);
+  assert.deepEqual(parsed.gaps, []);
+  assert.deepEqual(parsed.order, [0, 4]);
+  assert.deepEqual(parsed.stats, { entries: 5, knownType: 5, places: 4, core: 4, valid: 4 });
   assert.ok(!JSON.stringify(parsed).includes("test****") && !JSON.stringify(parsed).includes("ENCRYPTED"), "주인 정보 없음");
   assert.ok(!JSON.stringify(parsed).includes("개인 메모"), "메모 없음");
 });
@@ -257,9 +262,10 @@ test("resolveShortLink: 실패 분류", async () => {
   }
 });
 
-test("listStatusCode: 4xx·500은 열 수 없음, 그 밖의 5xx는 네이버 장애", () => {
+test("listStatusCode: 429 밖의 4xx(본문 없는 403 포함)와 500은 열 수 없음, 429와 그 밖의 5xx는 네이버 장애", () => {
   assert.equal(listStatusCode(400), "LIST_UNAVAILABLE");
   assert.equal(listStatusCode(403), "LIST_UNAVAILABLE");
+  assert.equal(listStatusCode(429), "NAVER_FAILED");
   assert.equal(listStatusCode(404), "LIST_UNAVAILABLE");
   assert.equal(listStatusCode(500), "LIST_UNAVAILABLE");
   assert.equal(listStatusCode(502), "NAVER_FAILED");
@@ -340,7 +346,7 @@ test("fetchNaverList: 실패 분류 (로그 detail에 공유 ID·주인 정보 �
     [() => jsonResponse(apiError, 503), "LIST_UNAVAILABLE"],
     [() => new Response("Bad Gateway", { status: 502 }), "NAVER_FAILED"],
     [() => new Response("<html>로그인</html>", { status: 200 }), "NAVER_FAILED"],
-    [() => jsonResponse({ folder: { userId: "test****", encryptedUserIdNo: "ENCRYPTED-OWNER-NO" }, items: [] }), "NAVER_FAILED"],
+    [() => jsonResponse({ folder: { userId: "test****", encryptedUserIdNo: "ENCRYPTED-OWNER-NO" }, items: [] }), "FORMAT_CHANGED"],
     [() => { throw new TypeError("network"); }, "NAVER_FAILED"],
   ];
   for (const [respond, code] of cases) {
@@ -385,4 +391,11 @@ test("createNaverEvidenceSink: service_role로 naver_list_evidence (이름·주�
   assert.equal(calls.length, 1, "빈 목록은 부르지 않는다");
   const failing = createNaverEvidenceSink({ supabaseUrl: "https://p.supabase.co", serviceRoleKey: "eyJlegacy", fetch: async () => new Response("err", { status: 500 }) });
   await assert.rejects(failing!.add(SHARE_ID, [item("1", "a", 37.5, 127)]), /HTTP 500/);
+});
+
+test("좌표가 (0,0)이면 좌표 없음으로 보고 보충 대상에 넣는다", () => {
+  const r = checkBookmark({ type: "place", sid: "1234567", name: "가게", available: true, px: 0, py: 0, address: "서울 마포구" });
+  assert.equal(r.valid, false);
+  assert.equal(r.item, null);
+  assert.notEqual(r.gap, null);
 });

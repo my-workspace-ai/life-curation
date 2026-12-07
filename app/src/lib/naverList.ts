@@ -125,6 +125,36 @@ export function parseImportBody(body: Record<string, unknown>): NaverListImport 
   };
 }
 
+// ---- 서버 스위치 (naver-list-status) ----
+
+/** 온보딩 입구는 이 시간 안에 답이 없으면 숨긴다. 상태 확인 때문에 온보딩이 늦어지지 않게 짧게 둔다 */
+export const NAVER_LIST_STATUS_TIMEOUT_MS = 3_000;
+
+/** `naver-list-status` 성공 본문 → enabled. 불리언이 아니면 null (INVALID_RESPONSE → 입구를 숨긴다) */
+export function parseStatusBody(body: Record<string, unknown>): boolean | null {
+  return typeof body.enabled === 'boolean' ? body.enabled : null;
+}
+
+/**
+ * 온보딩 "네이버 지도에 모아 둔 곳이 있어요" 링크를 보일지.
+ * 서버가 켜져 있다고 분명히 답한 때만 보인다. 확인 중(undefined)·실패·시간 초과·꺼짐은 숨긴다
+ */
+export function naverEntryVisible(status: { ok: boolean; enabled?: boolean } | null | undefined): boolean {
+  return status?.ok === true && status.enabled === true;
+}
+
+/** preview·import 실패가 서버 스위치가 꺼진 것인지. 이때는 오류 문구 대신 "지금은 가져올 수 없어요" 화면을 보인다 */
+export function isNaverListOff(f: NaverFailureLike): boolean {
+  return f.error.code === 'NAVER_LIST_UNAVAILABLE';
+}
+
+/** 서버 스위치가 꺼졌을 때 화면 문구 (버튼은 하나) */
+export const NAVER_LIST_OFF = {
+  title: '지금은 네이버 리스트를 가져올 수 없어요',
+  body: '잠시 뒤 다시 해 주세요. 저장해 둔 다른 장소는 그대로 있어요.',
+  button: '확인',
+} as const;
+
 // ---- 문구 ----
 
 export const NAVER_LIST_GUIDE = '네이버 지도 > 저장 > 리스트 > 공개 범위 "전체 공개" > 공유 > 링크 복사';

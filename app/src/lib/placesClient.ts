@@ -6,7 +6,7 @@ import { parseRetryAfter } from './analyzeClient.ts';
 import { toSavedPlace, type SavedPlace } from './myPosts.ts';
 import { parseCourseBody, type CoursePlan, type CourseSlot, type Transport } from './course.ts';
 import { parseParkingBody, type ParkingPoint, type ParkingSpot } from './parking.ts';
-import { parseImportBody, parsePreviewBody, type NaverListImport, type NaverListPreview } from './naverList.ts';
+import { parseImportBody, parsePreviewBody, parseStatusBody, NAVER_LIST_STATUS_TIMEOUT_MS, type NaverListImport, type NaverListPreview } from './naverList.ts';
 
 // ---- 계약 타입 ----
 export type PlacesErrorCode =
@@ -21,7 +21,9 @@ export type PlacesErrorCode =
   // 네이버 지도 리스트 가져오기
   | 'NOT_A_LIST'
   | 'LIST_UNAVAILABLE'
-  | 'NAVER_FAILED';
+  | 'NAVER_FAILED'
+  /** 503: 관리자가 네이버 가져오기를 껐다 (app_settings naver_list.enabled = 0) */
+  | 'NAVER_LIST_UNAVAILABLE';
 
 /** 앱 쪽에서만 생기는 실패 (계약 형식의 응답을 못 받음) */
 export type PlacesClientErrorCode =
@@ -104,6 +106,8 @@ export type ParkingOutcome = { ok: true; spots: ParkingSpot[] } | PlacesFailure;
 /** naver-list-preview·naver-list-import 결과 (계약 "네이버 지도 리스트 가져오기") */
 export type NaverPreviewOutcome = { ok: true; list: NaverListPreview } | PlacesFailure;
 export type NaverImportOutcome = ({ ok: true } & NaverListImport) | PlacesFailure;
+/** naver-list-status 결과. 온보딩 입구를 보일지 정한다 */
+export type NaverStatusOutcome = { ok: true; enabled: boolean } | PlacesFailure;
 
 /** 코스에 반드시 넣고 남은 칸을 그 주변에서 채울 곳 (계약 "약속 장소 주변") */
 export interface CourseAnchor {
@@ -176,6 +180,7 @@ const SERVER_CODES: ReadonlySet<string> = new Set<PlacesErrorCode>([
   'NOT_A_LIST',
   'LIST_UNAVAILABLE',
   'NAVER_FAILED',
+  'NAVER_LIST_UNAVAILABLE',
 ]);
 
 /** 검색 결과 하나 → SearchResult. 이름이 없으면 null. 좌표는 둘 다 있을 때만 */
@@ -240,7 +245,8 @@ export function createPlacesClient(config: PlacesConfig) {
   const delays = config.networkRetryDelaysMs ?? PLACES_NETWORK_RETRY_DELAYS_MS;
   const sleep = config.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
 
-  async function once(body: Record<string, unknown>, accessToken: string, callTimeoutMs = timeoutMs): Promise<Parsed> {
+  /** accessToken 이 null 이면 Authorization 없이 apikey 만 보낸다 (비로그인으로 부를 수 있는 액션) */
+  async function once(body: Record<string, unknown>, accessToken: string | null, callTimeoutMs = timeoutMs): Promise<Parsed> {
     if (!config.supabaseUrl || !config.anonKey) {
       return {
         kind: 'fail',
@@ -255,7 +261,7 @@ export function createPlacesClient(config: PlacesConfig) {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${accessToken}`,
+          ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
           apikey: config.anonKey,
         },
         body: JSON.stringify(body),
@@ -375,6 +381,17 @@ export function createPlacesClient(config: PlacesConfig) {
       if (spots === null || spots.length !== points.length) return failure('INVALID_RESPONSE', '잠시 후 다시 시도해 주세요.');
       return { ok: true, spots };
     },
+    /**
+     * 네이버 가져오기가 켜져 있는지 (서버 스위치). 비로그인이면 토큰 없이 부른다.
+     * 온보딩 입구만 쓰므로 다시 보내지 않고 짧게(3초) 기다린다. 실패하면 화면이 입구를 숨긴다 (naverEntryVisible)
+     */
+    async naverListStatus(accessToken: string | null): Promise<NaverStatusOutcome> {
+      const r = await once({ action: 'naver-list-status' }, accessToken, NAVER_LIST_STATUS_TIMEOUT_MS);
+      if (r.kind === 'fail') return r.failure;
+      const enabled = parseStatusBody(r.body);
+      if (enabled === null) return failure('INVALID_RESPONSE', '잠시 후 다시 시도해 주세요.');
+      return { ok: true, enabled };
+    },
     /** 네이버 지도 리스트 미리보기 (읽기만 하므로 네트워크 오류는 짧게 다시 보낸다) */
     async naverListPreview(url: string, accessToken: string | null): Promise<NaverPreviewOutcome> {
       const r = await call({ action: 'naver-list-preview', url }, accessToken, true, NAVER_PREVIEW_TIMEOUT_MS);
@@ -446,6 +463,7 @@ const ERROR_TITLE: Record<PlacesFailureCode, string> = {
   NOT_A_LIST: '리스트 링크가 아니에요',
   LIST_UNAVAILABLE: '리스트를 열 수 없어요',
   NAVER_FAILED: '네이버 지도에 연결하지 못했어요',
+  NAVER_LIST_UNAVAILABLE: '지금은 네이버 리스트를 가져올 수 없어요',
   NOT_DEPLOYED: '장소 편집을 아직 쓸 수 없어요',
   UNAUTHORIZED: '서버가 요청을 거부했어요',
   TIMEOUT: '응답이 너무 늦어요',

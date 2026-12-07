@@ -55,12 +55,6 @@ export default function SettingsScreen() {
         ) : null}
         <Row label="더 빠르게 저장하는 방법" hint="공유 목록 즐겨찾기, 링크 복사, 단축어 사용법" expanded={guideOpen} onPress={() => setGuideOpen((v) => !v)} />
         {guideOpen ? <FasterSaveGuide /> : null}
-        {authAvailable ? (
-          <>
-            <View style={styles.divider} />
-            <Row label="네이버 지도에서 가져오기" hint="네이버 지도에 저장한 리스트를 내 장소로 옮겨요" onPress={() => router.push('/import/naver')} />
-          </>
-        ) : null}
       </Section>
       {authAvailable ? (
         <Section title="알림">

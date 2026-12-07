@@ -443,6 +443,42 @@ APNs 키가 없거나 잘못되면 스위치는 켜지지만 알림이 도착하
    supabase functions deploy places --no-verify-jwt
    ```
 3. **확인**: 전체 공개로 바꾼 네이버 지도 리스트의 공유 링크를 앱에 붙여 넣는다. 미리보기 수가 맞는지, 가져온 장소가 내 장소에 한 게시물로 묶여 보이는지 본다. 함수 로그 `[places] naver …`에는 수만 남는다.
+4. **끊김 대응 (2026-12-07)**: `supabase db push --linked`로 `20261207010000_naver_list_guard.sql`을 적용한 뒤 `places`를 다시 배포한다. 순서를 바꿔도 가져오기는 동작한다. 다만 마이그레이션 전에는 자동 차단 표시 행을 저장하지 못해 자동 차단이 걸리지 않는다(로그 `[naver-guard] block=error`). 관리자 "한도" 탭의 "네이버 리스트 가져오기 (1 켜짐, 0 꺼짐)"에 0을 넣으면 1분 안에 기능이 꺼진다. 매일 점검은 6-9에서 등록한다.
+
+## 6-9. 네이버 리스트 매일 점검 (사용자가 직접)
+하루 한 번 테스트용 공개 리스트를 읽어 네이버가 형식을 바꾸거나 막았는지 확인한다. 실패하면 가져오기를 6시간 자동으로 막고, 성공하면 자동 차단을 푼다. 저장은 하지 않는다. 등록하지 않아도 가져오기는 동작하고, 연달아 실패할 때의 자동 차단도 동작한다. 시크릿 값은 대화나 저장소에 적지 않는다.
+
+1. **점검용 리스트**: 네이버 지도에서 장소가 몇 곳 든 리스트를 하나 만들어 전체 공개로 바꾼다. 개인 리스트가 아닌 점검 전용으로 만든다. 공유 링크를 브라우저로 열어 주소창의 `/folder/` 뒤 32자리를 복사한다. 이 리스트를 비공개로 바꾸거나 비우면 점검이 실패해 가져오기가 막힌다.
+2. **함수 시크릿과 배포**: 6-8의 마이그레이션을 먼저 적용한다.
+   ```bash
+   openssl rand -hex 32          # 출력한 값을 3번에서도 사용한다
+   supabase secrets set NAVER_LIST_PROBE_SECRET=<값> NAVER_LIST_PROBE_ID=<1번 32자리>
+   supabase functions deploy naver-list-probe --no-verify-jwt
+   ```
+   이 함수는 CI 자동 배포에 넣지 않았다. 좌표 보충에는 이미 등록한 `KAKAO_REST_API_KEY`를 쓴다.
+3. **예약 실행**: SQL Editor에서 실행한다. `pg_cron`과 `pg_net`은 6-4에서 켰다. cron은 UTC 기준이라 `0 0 * * *`가 한국 시간 오전 9시다. `service_role` 키를 cron에 넣지 않는다.
+   ```sql
+   select vault.create_secret('https://<project-ref>.supabase.co', 'naver_list_probe_url');
+   select vault.create_secret('<2번 값>', 'naver_list_probe_secret');
+   select cron.schedule('naver-list-probe', '0 0 * * *', $$
+     select net.http_post(
+       url := (select decrypted_secret from vault.decrypted_secrets where name = 'naver_list_probe_url') || '/functions/v1/naver-list-probe',
+       headers := jsonb_build_object('Content-Type', 'application/json',
+         'x-naver-list-probe-secret', (select decrypted_secret from vault.decrypted_secrets where name = 'naver_list_probe_secret')),
+       body := '{}'::jsonb,
+       timeout_milliseconds := 30000)
+     from vault.decrypted_secrets where name = 'naver_list_probe_secret'
+   $$);
+   ```
+4. **확인**: 등록한 뒤 한 번 직접 불러 본다. `{"ok":true,"result":"ok",…}`가 오면 된다. `{"result":"config"}`면 `NAVER_LIST_PROBE_ID`가 없거나 32자리가 아니다. 404면 시크릿이 다르거나 등록되지 않았다.
+   ```bash
+   curl -sS -X POST https://<project-ref>.supabase.co/functions/v1/naver-list-probe -H "x-naver-list-probe-secret: <2번 값>"
+   ```
+   다음 날부터는 `select status_code from net._http_response order by created desc limit 5;`와 함수 로그 `[naver-probe] result=…`로 본다. `result=failed`면 `code`가 원인이다. `FORMAT_CHANGED`는 형식 변경, `NAVER_FAILED`는 네이버 장애나 요청 제한(429), `LIST_UNAVAILABLE`은 점검 리스트가 비공개로 바뀌었거나 지워진 경우, `EMPTY`는 점검 리스트가 빈 경우다. 네이버가 우리 서버를 본문 없는 403으로 막아도 `LIST_UNAVAILABLE`로 나온다. 점검 리스트가 공개인데 이 코드가 나오면 서버 차단을 의심한다.
+5. **자동 차단을 바로 풀기**: 원인을 고친 뒤에는 함수를 한 번 직접 부른다(4번). 성공하면 풀린다. 관리자 스위치(한도 탭)는 점검과 상관없이 사람이 바꾼 값을 따른다.
+   - 지금 차단 중인지는 SQL Editor에서 `select expires_at, payload->>'caption' as reason from public.analyze_cache where key = 'block:naver_list';`로 본다. `expires_at`이 지금보다 뒤면 차단 중이고, `reason`은 `failures`(회원 실패 누적)·`probe`(매일 점검 실패)·`cleared`(풀림)다. 관리자 화면에 차단 상태를 보여 주는 것은 후속 작업이다.
+   - 회원 실패 누적은 10분 안에 서로 다른 회원 3명이 네이버 장애(시간 초과·429·5xx 등)나 형식 변경을 겪을 때 걸린다. 한 회원이 같은 10분 안에 여러 번 실패해도 한 번만 센다.
+6. **멈추기**: `select cron.unschedule('naver-list-probe');` 또는 `supabase secrets unset NAVER_LIST_PROBE_SECRET`.
 
 ## 7. (선택) `redesign/expo-supabase`에 병합되면 자동 배포
 GitHub 저장소 → Settings → Secrets and variables → Actions 에 추가:

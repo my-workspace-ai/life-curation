@@ -114,13 +114,13 @@ test("QA naver.me: Location 이 다른 호스트·http·상대 경로면 따라�
 
 // ---------------------------------------------------------------- 오류 코드·한도
 
-test("QA 상태: 리스트 500 → LIST_UNAVAILABLE 404, 503 → NAVER_FAILED 502, 응답 크기 상한", async () => {
+test("QA 상태: 리스트 500 → LIST_UNAVAILABLE 404, 503 → NAVER_FAILED 502, 모양 다름 → NAVER_LIST_UNAVAILABLE 503, 응답 크기 상한", async () => {
   const cases: Array<[() => Response, number, string]> = [
     [() => new Response("oops", { status: 500 }), 404, "LIST_UNAVAILABLE"],
     [() => jsonResponse({ statusCode: "400", apiErrorCode: 1603 }, 400), 404, "LIST_UNAVAILABLE"],
     [() => jsonResponse({ statusCode: "200", apiErrorCode: 1603 }, 200), 404, "LIST_UNAVAILABLE"],
     [() => new Response("<html>", { status: 503 }), 502, "NAVER_FAILED"],
-    [() => jsonResponse({ unexpected: true }), 502, "NAVER_FAILED"],
+    [() => jsonResponse({ unexpected: true }), 503, "NAVER_LIST_UNAVAILABLE"],
     [() => new Response("x".repeat(64), { status: 200, headers: { "content-length": String(13 * 1024 * 1024) } }), 502, "NAVER_FAILED"],
   ];
   for (const [fn, status, code] of cases) {

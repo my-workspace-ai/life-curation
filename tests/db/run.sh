@@ -21,6 +21,7 @@ run < tests/db/saved_mark_connect.sql | grep -v '^ *t\{0,1\} *$' | tail -3
 run < tests/db/feedback.sql | grep -v '^ *t\{0,1\} *$' | tail -3
 run < tests/db/parking_lots.sql | grep -v '^ *t\{0,1\} *$' | tail -3
 run < tests/db/naver_list.sql | grep -v '^ *t\{0,1\} *$' | tail -3
+run < tests/db/naver_list_guard.sql | grep -v '^ *t\{0,1\} *$' | tail -3
 
 # 같은 리스트를 동시에 두 번 가져와도 행이 겹치지 않는다: 첫 가져오기가 끝나기 전에 두 번째를 시작한다
 race_user='00000000-0000-0000-0000-0000000000c1'

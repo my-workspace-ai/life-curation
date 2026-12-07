@@ -18,6 +18,7 @@ export const SETTING_SPECS = {
   'places.search_per_day': { defaultValue: 300, min: 1, max: 5000 },
   'places.course_per_hour': { defaultValue: 10, min: 1, max: 100 },
   'places.course_per_day': { defaultValue: 30, min: 1, max: 500 },
+  'naver_list.enabled': { defaultValue: 1, min: 0, max: 1 },
 } as const;
 
 export type SettingKey = keyof typeof SETTING_SPECS;
@@ -36,6 +37,7 @@ export const SETTING_META: Record<SettingKey, { label: string; group: string; un
   'places.search_per_hour': { label: '회원당 1시간 장소 검색·주변', group: '장소 검색 (카카오)', unit: '회/시간' },
   'places.course_per_day': { label: '회원당 하루 코스 만들기', group: '장소 검색 (카카오)', unit: '회/일' },
   'places.course_per_hour': { label: '회원당 1시간 코스 만들기', group: '장소 검색 (카카오)', unit: '회/시간' },
+  'naver_list.enabled': { label: '네이버 리스트 가져오기 (1 켜짐, 0 꺼짐)', group: '네이버 리스트', unit: '' },
 };
 
 export const SETTING_ORDER = Object.keys(SETTING_META) as SettingKey[];

@@ -25,10 +25,11 @@ import type { TasteLimits } from "../_shared/courseTaste.ts";
 import { DEFAULT_PARKING_LIMITS, PARKING_KAKAO_SIZE, PARKING_QUOTA_PREFIX, PARKING_RADIUS_M, parkingCandidates, parseParkingPoints, pickParking, toParkingLotRow } from "../_shared/parking.ts";
 import type { ParkingLotRow, ParkingPoint, ParkingSource, ParkingSpot } from "../_shared/parking.ts";
 import {
-  DEFAULT_NAVER_LIMITS, NAVER_QUOTA_PREFIX, NAVER_TIMEOUT_MS, NaverListError, fetchNaverList, importPlaceInput, listPostKey, listSourceUrl,
-  parseNaverListLink, planImport, resolveShortLink,
+  DEFAULT_NAVER_LIMITS, NAVER_QUOTA_PREFIX, NAVER_TIMEOUT_MS, NaverListError, describeFill, importPlaceInput, listPostKey, listSourceUrl,
+  parseNaverListLink, planImport, readNaverList, resolveShortLink,
 } from "../_shared/naverList.ts";
 import type { NaverEvidenceSink, NaverFailCode, ParsedNaverList, SavedRef } from "../_shared/naverList.ts";
+import { NAVER_UNAVAILABLE_MESSAGE, naverAvailability, noteNaverOutage } from "../_shared/naverGuard.ts";
 import { applySearchSettings, applyTasteSettings, readSettings } from "../_shared/settings.ts";
 import type { SettingsSource } from "../_shared/settings.ts";
 import type { MapLinks } from "../_shared/maps.ts";
@@ -52,8 +53,10 @@ export type PlacesErrorCode =
   | "NOT_A_LIST"
   /** 네이버 리스트가 없거나 비공개 */
   | "LIST_UNAVAILABLE"
-  /** 네이버 호출 실패·시간 초과·응답 형식 다름 */
-  | "NAVER_FAILED";
+  /** 네이버 호출 실패·시간 초과 */
+  | "NAVER_FAILED"
+  /** 네이버 리스트 가져오기를 지금 쓸 수 없음 (관리자 스위치 꺼짐·자동 차단·응답 형식 변경). 세부 원인은 로그에만 */
+  | "NAVER_LIST_UNAVAILABLE";
 
 export const PLACES_ERROR_STATUS: Record<PlacesErrorCode, number> = {
   BAD_REQUEST: 400,
@@ -67,6 +70,7 @@ export const PLACES_ERROR_STATUS: Record<PlacesErrorCode, number> = {
   NOT_A_LIST: 400,
   LIST_UNAVAILABLE: 404,
   NAVER_FAILED: 502,
+  NAVER_LIST_UNAVAILABLE: 503,
 };
 
 /** 사용자당 search 한도 (KST 고정 창). 0 이하 = 제한 없음 */
@@ -210,6 +214,7 @@ type Body =
   | { ok: true; spots: ParkingSpot[] }
   | NaverPreviewBody
   | NaverImportBody
+  | NaverStatusBody
   | { ok: false; error: { code: PlacesErrorCode; message: string } };
 
 function json(body: Body, status: number, extraHeaders: Record<string, string> = {}): Response {
@@ -385,6 +390,7 @@ const RPC_MESSAGES: Record<PlacesErrorCode, string> = {
   NOT_A_LIST: "",
   LIST_UNAVAILABLE: "",
   NAVER_FAILED: "",
+  NAVER_LIST_UNAVAILABLE: NAVER_UNAVAILABLE_MESSAGE,
 };
 
 async function callPlaceRpc(ctx: SupabaseCtx, fn: "add_place" | "update_place", body: Record<string, unknown>): Promise<SavedPlace> {
@@ -524,6 +530,20 @@ export async function handlePlaces(req: Request, deps: PlacesDeps): Promise<Resp
 async function runPlaces(req: Request, deps: PlacesDeps, log: (l: string) => void, secrets: Array<string | undefined>): Promise<Response> {
   if (req.method !== "POST") throw new PlacesFailure("BAD_REQUEST", `POST만 지원합니다 (받은 메서드: ${req.method})`);
 
+  // 0. 요청 본문을 먼저 읽는다. naver-list-status만 로그인 없이 받고, 나머지 액션의 본문 오류는 사용자 확인 뒤에 낸다 (예전 오류 순서 유지)
+  let body: unknown;
+  let text: string | null = null;
+  let bodyError: PlacesFailure | null = null;
+  try {
+    text = await readBodyText(req, PLACES_BODY_MAX_BYTES);
+    body = text === null ? null : JSON.parse(text);
+  } catch {
+    bodyError = new PlacesFailure("BAD_REQUEST", "요청 body가 올바른 JSON이 아닙니다");
+  }
+  if (!bodyError && text === null) bodyError = new PlacesFailure("BAD_REQUEST", "요청 body가 너무 큽니다");
+  if (!bodyError && !isObject(body)) bodyError = new PlacesFailure("BAD_REQUEST", "요청 body는 객체여야 합니다");
+  if (!bodyError && isObject(body) && body.action === "naver-list-status") return await naverListStatus(deps, log);
+
   // 1. 사용자 확인 (사용자 토큰이 아니면 AUTH_REQUIRED)
   const supabaseUrl = normalizeSupabaseUrl(deps.supabaseUrl);
   const anonKey = deps.supabaseAnonKey;
@@ -540,16 +560,8 @@ async function runPlaces(req: Request, deps: PlacesDeps, log: (l: string) => voi
   const userId = v.userId;
   const ctx: SupabaseCtx = { url: supabaseUrl, anonKey, token: candidate.token, fetch: deps.fetch };
 
-  // 2. 요청 본문
-  let body: unknown;
-  let text: string | null;
-  try {
-    text = await readBodyText(req, PLACES_BODY_MAX_BYTES);
-    body = text === null ? null : JSON.parse(text);
-  } catch {
-    throw new PlacesFailure("BAD_REQUEST", "요청 body가 올바른 JSON이 아닙니다");
-  }
-  if (text === null) throw new PlacesFailure("BAD_REQUEST", "요청 body가 너무 큽니다");
+  // 2. 요청 본문 (0에서 읽은 것)
+  if (bodyError) throw bodyError;
   if (!isObject(body)) throw new PlacesFailure("BAD_REQUEST", "요청 body는 객체여야 합니다");
   const action = body.action;
   log(`[places] action=${typeof action === "string" ? JSON.stringify(truncate(action, 20)) : "null"} user=${userId}`);
@@ -593,7 +605,7 @@ async function runPlaces(req: Request, deps: PlacesDeps, log: (l: string) => voi
     case "naver-list-import":
       return await naverList(action, body, deps, log, userId, ctx, secrets);
     default:
-      throw new PlacesFailure("BAD_REQUEST", "action은 search·add·update·nearby·course·parking·naver-list-preview·naver-list-import 중 하나여야 합니다");
+      throw new PlacesFailure("BAD_REQUEST", "action은 search·add·update·nearby·course·parking·naver-list-preview·naver-list-import·naver-list-status 중 하나여야 합니다");
   }
 }
 
@@ -1149,6 +1161,12 @@ export interface NaverPreviewBody {
   list: { name: string; total: number; importable: number; already_saved: number; skipped: number };
 }
 
+/** naver-list-status 응답 (다른 액션처럼 ok: true) */
+export interface NaverStatusBody {
+  ok: true;
+  enabled: boolean;
+}
+
 export interface NaverImportBody {
   ok: true;
   /** 새 리스트인데 저장한 곳이 없으면 null (게시물을 만들지 않는다) */
@@ -1163,11 +1181,22 @@ export interface NaverImportBody {
 export const NAVER_SAVED_PAGE_ROWS = 1000;
 export const NAVER_SAVED_PAGES_MAX = 10;
 
-const NAVER_MESSAGES: Record<NaverFailCode, string> = {
+const NAVER_MESSAGES: Record<Exclude<NaverFailCode, "FORMAT_CHANGED">, string> = {
   NOT_A_LIST: "리스트 공유 링크만 가져올 수 있어요",
   LIST_UNAVAILABLE: "리스트를 열 수 없어요. 네이버 지도에서 전체 공개로 바꿨는지 확인해 주세요",
   NAVER_FAILED: "네이버 지도에서 리스트를 읽지 못했어요. 잠시 후 다시 시도해 주세요",
 };
+
+/**
+ * naver-list-status (계약 "네이버 지도 리스트 가져오기"). 로그인 없이(apikey만) 받는다. 네이버를 부르지 않고 스위치와 자동 차단만 본다.
+ * 차단 여부는 인스턴스 메모리에 30초 기억한다 (DB 읽기만 하므로 호출 한도는 두지 않는다).
+ */
+async function naverListStatus(deps: PlacesDeps, log: (l: string) => void): Promise<Response> {
+  const now = (deps.now ?? (() => new Date()))();
+  const a = await naverAvailability(deps, now, log, { cached: true });
+  log(`[places] action="naver-list-status" enabled=${a.enabled}${a.enabled ? "" : ` reason=${a.reason}`}`);
+  return json({ ok: true, enabled: a.enabled }, 200);
+}
 
 /** 회원당 naver_list 게시물 상한 (import_naver_list가 확인한다). 넘으면 SQLSTATE NAVER_LIST_LIMIT_SQLSTATE */
 export const NAVER_LIST_POSTS_MAX = 50;
@@ -1295,6 +1324,10 @@ async function naverList(
   if (!link) throw new PlacesFailure("BAD_REQUEST", "url은 naver.me 또는 map.naver.com 리스트 링크(500자 이하)여야 합니다");
   if (link.kind === "short") secrets.push(link.code);
   else secrets.push(link.shareId);
+  // 스위치·자동 차단: 네이버를 부르지 않고 한도도 쓰지 않는다
+  const now = (deps.now ?? (() => new Date()))();
+  const avail = await naverAvailability(deps, now, log);
+  if (!avail.enabled) throw new PlacesFailure("NAVER_LIST_UNAVAILABLE", NAVER_UNAVAILABLE_MESSAGE, `naver_list ${avail.reason}`);
   await consumeNaverQuota(deps, userId, log);
 
   // 내 장소는 네이버 호출과 함께 읽는다 (네이버가 실패하면 결과를 버린다)
@@ -1303,22 +1336,30 @@ async function naverList(
   const signal = AbortSignal.timeout(NAVER_TIMEOUT_MS);
   let shareId: string;
   let list: ParsedNaverList;
+  let fillLog: string;
   let postP: Promise<string | null> | null = null;
   try {
     shareId = link.kind === "share" ? link.shareId : await resolveShortLink(link, deps.fetch, signal);
     secrets.push(shareId);
     postP = findListPost(ctx, userId, shareId);
     postP.catch(() => {});
-    list = await fetchNaverList(shareId, deps.fetch, signal);
+    // 형식 검사(fail-closed) → 좌표만 빠진 곳은 카카오 키워드 검색으로 보충 (상한 20곳·3초)
+    const read = await readNaverList(shareId, { fetch: deps.fetch, signal, kakaoApiKey: deps.kakaoRestApiKey });
+    list = read.list;
+    fillLog = describeFill(read.fill, read.gaps);
   } catch (e) {
-    if (e instanceof NaverListError) throw new PlacesFailure(e.code, NAVER_MESSAGES[e.code], e.detail);
-    throw e;
+    if (!(e instanceof NaverListError)) throw e;
+    // 네이버 쪽 장애·형식 변경만 센다 (10분 안에 서로 다른 회원 3명이면 6시간 자동 차단, 한 회원은 한 창에서 한 번).
+    // 링크·비공개(본문 없는 403 포함) 같은 사용자 쪽 오류는 세지 않는다
+    if (e.outage) await noteNaverOutage(deps.store, now, log, userId);
+    if (e.code === "FORMAT_CHANGED") throw new PlacesFailure("NAVER_LIST_UNAVAILABLE", NAVER_UNAVAILABLE_MESSAGE, `format_changed ${e.detail}`);
+    throw new PlacesFailure(e.code, NAVER_MESSAGES[e.code], e.detail);
   }
   const [saved, postId] = await Promise.all([savedP, postP]);
   const postPlaceCount = postId ? saved.refs.filter((r) => r.post_id === postId).length : 0;
   const plan = planImport(list.items, saved.refs, postPlaceCount);
   const skipped = list.skipped + plan.duplicates;
-  const counts = `total=${list.total} skipped=${skipped} saved_rows=${saved.refs.length}${saved.complete ? "" : "+"}`;
+  const counts = `total=${list.total} skipped=${skipped} ${fillLog} saved_rows=${saved.refs.length}${saved.complete ? "" : "+"}`;
 
   if (action === "naver-list-preview") {
     log(`[places] naver preview link=${link.kind} ${counts} importable=${plan.toImport.length} already=${plan.alreadySaved} truncated=${plan.truncated}`);

@@ -335,7 +335,14 @@
 { "ok": true, "postId": "<uuid> | null", "added": 157, "already_saved": 3, "skipped": 5, "truncated": 0 }
 ```
 - 리스트 하나 = 게시물 하나(`source_platform = 'naver_list'`, `post_key = 'naver_list:{공유 ID}'`, `source_url = 'https://map.naver.com/p/favorite/myPlace/folder/{공유 ID}'`, `caption` = 리스트 이름 1~100자, 썸네일 없음). 같은 리스트를 다시 가져오면 같은 게시물에 새 장소만 덧붙인다. `postId`는 그 게시물이다. 덧붙일 것이 없으면 `added: 0`이고 200이다. 처음 가져오는 리스트인데 새로 저장할 곳이 없으면 게시물을 만들지 않고 `postId: null`이다. 회원당 `naver_list` 게시물은 50개까지이고, 넘으면 409 `LIMIT_EXCEEDED`(message "가져온 리스트가 너무 많아요. 안 쓰는 리스트를 지운 뒤 다시 해 주세요").
-- 가져오는 항목: `type = "place"`, `available = true`, `sid`가 숫자 문자열, `name`이 1~200자, 좌표가 한국 범위(위도 32.9~38.7, 경도 124.5~132)인 것. 나머지는 `skipped`.
+- 가져오는 항목: `type = "place"`, `available = true`, `sid`가 숫자 문자열, `name`이 1~200자, 좌표가 한국 범위(위도 32.9~38.7, 경도 124.5~132)인 것. 나머지는 `skipped`. 해외 장소(좌표가 숫자인데 한국 범위 밖)도 `skipped`라서, 해외 장소만 모은 리스트는 200에 가져올 곳 0곳이다.
+- 좌표 보충 (2026-12-07): 좌표가 없는 항목만 서버가 이름과 주소로 카카오 로컬 키워드 검색(`KAKAO_REST_API_KEY`)을 해서 채운다. 한국 범위 밖 좌표는 보충하지 않고 건너뛴다. 이름과 지역이 맞는 결과만 쓴다(`analyze` 좌표 보강과 같은 판정). 한 번에 앞에서부터 20곳, 전체 3초까지만 찾는다. 채우지 못한 곳은 `skipped`에 든다. 채운 곳의 `address`가 비어 있으면 카카오 주소를 쓴다.
+- 미리보기와 가져오기는 각자 좌표를 다시 보충하므로, 카카오 응답이 늦거나 실패하면 미리보기의 `importable`과 가져오기의 `added`가 다를 수 있다.
+- 형식 검사 (fail-closed, 2026-12-07): 응답이 아래 중 하나면 네이버가 형식을 바꾼 것으로 보고 아무것도 저장하지 않고 503 `NAVER_LIST_UNAVAILABLE`로 답한다. 빈 리스트는 해당하지 않는다.
+  - `folder`가 객체가 아니거나 `bookmarkList`가 배열이 아니다.
+  - `type`이 `place`·`address`인 항목이 전체의 절반 미만이다.
+  - `type = "place"`인 항목이 있는데 `sid`(숫자 문자열)·`name`(1~200자)·`available`(boolean) 모양이 맞는 항목이 하나도 없다.
+  - `type = "place"`인 항목이 5개 이상인데, 좌표 보충 전 처음 상태로 위 모양과 숫자 좌표(`py`·`px`가 유한한 숫자)를 모두 갖춘 항목이 절반 미만이다. 한국 범위는 보지 않는다.
 - 이미 저장한 곳: 내 장소 중 같은 `naver_place_id`가 있거나, 이름을 정규화(대소문자·공백·기호 제거)해 같고 좌표가 100m 안이면 건너뛴다. 리스트 안에서 같은 `sid`가 두 번이면 한 번만 센다.
 - 상한: 한 번에 300곳(리스트 순서 = 네이버 `lastUseTime` 최근순 앞에서부터), 게시물 하나에 500곳까지. 넘는 수는 `truncated`.
 - 저장 값: `place_name` = `name`, `address` = `address`(300자로 자름, 빈 값이면 null), `lat` = `py`, `lng` = `px`, `category` = `mcidName`(50자, 빈 값이면 null), `naver_place_id` = `sid`, `origin` = `'naver'`, `recommended_menu` = `[]`, `mood` = null. 네이버 메모는 가져오지 않는다. 리스트 주인의 아이디·회원 번호는 저장하거나 로그로 남기지 않는다.
@@ -349,18 +356,42 @@
 |---|---|---|
 | `BAD_REQUEST` | 400 | 링크 형식이 맞지 않음 |
 | `NOT_A_LIST` | 400 | `naver.me`가 리스트가 아닌 곳(장소 하나 등)을 가리킴. message "리스트 공유 링크만 가져올 수 있어요" |
-| `LIST_UNAVAILABLE` | 404 | 리스트가 없거나 비공개(네이버 응답 4xx 또는 `apiErrorCode`). message "리스트를 열 수 없어요. 네이버 지도에서 전체 공개로 바꿨는지 확인해 주세요" |
-| `NAVER_FAILED` | 502 | 네이버 호출 실패·시간 초과(8초)·응답 형식이 예상과 다름. 서버 로그에 상태 코드와 본문 앞 200자를 남긴다(링크·공유 ID는 남기지 않는다) |
+| `LIST_UNAVAILABLE` | 404 | 리스트가 없거나 비공개·삭제됨: 리스트 조회 응답이 429 밖의 4xx(본문 없는 403 포함)·500이거나 `apiErrorCode` 본문, `naver.me`가 4xx. message "리스트를 열 수 없어요. 네이버 지도에서 전체 공개로 바꿨는지 확인해 주세요" |
+| `NAVER_FAILED` | 502 | 네이버 호출 실패·시간 초과(8초)·429·500 밖의 5xx·리다이렉트·JSON이 아닌 응답. 서버 로그에 상태 코드와 본문 앞 200자를 남긴다(링크·공유 ID는 남기지 않는다) |
+| `NAVER_LIST_UNAVAILABLE` | 503 | 지금은 가져오기를 쓸 수 없음: 관리자 스위치가 꺼짐, 자동 차단 중, 응답 형식 변경(위 형식 검사). message "지금은 네이버 리스트를 가져올 수 없어요. 잠시 뒤 다시 해 주세요." 세부 원인은 서버 로그에만 남긴다. 스위치·자동 차단일 때는 네이버를 부르지 않고 호출 한도도 쓰지 않는다 |
 | `RATE_LIMITED` | 429 | 두 액션 합산 사용자당 시간 10회·하루 20회(KST, 저장소 키 `places-naver:user:`), `Retry-After` 헤더. 다른 액션 버킷과 따로 센다 |
 
+- 자동 차단: 네이버 쪽 장애(`NAVER_FAILED`, 시간 초과·429 포함)와 형식 변경을 10분 고정 창(epoch 기준)에서 서로 다른 회원 3명이 겪으면 6시간 동안 `NAVER_LIST_UNAVAILABLE`로 바로 답한다. 한 회원은 한 창에서 몇 번 실패해도 한 번만 센다. 링크 형식 오류, `NOT_A_LIST`, `LIST_UNAVAILABLE`(본문 없는 403 포함)처럼 사용자 쪽일 수 있는 오류는 세지 않는다. 본문 없는 403은 실제 비공개 리스트 응답을 확인하면 다시 판단한다. 우리 서버가 막힌 경우는 매일 점검이 잡는다. 매일 점검 함수 `naver-list-probe`가 성공하면 자동 차단을 풀고, 실패하면 건다. 저장소 장애 때는 막지 않는다(fail-open).
+- 관리자 스위치: `app_settings` 키 `naver_list.enabled`(0 꺼짐, 1 켜짐, 기본 1). 관리자 "한도" 탭에서 바꾸며 1분 안에 반영된다. 설정을 읽지 못하면 켜진 것으로 본다.
 - 앱은 `naver.me`·`map.naver.com` 링크를 공유받으면 `analyze`로 보내지 않고 가져오기 화면을 연다.
 - 이 액션이 없는 서버는 400 `BAD_REQUEST`(message가 `action`으로 시작)를 돌려준다. 앱은 이때 "아직 준비 중이에요"를 보여 준다.
+
+#### `naver-list-status` action (2026-12-07 추가)
+가져오기를 지금 쓸 수 있는지 알려 준다. 앱 온보딩이 로그인 전에도 부를 수 있도록 로그인 없이(`apikey`만) 받는다. 사용자 토큰을 보내도 확인하지 않는다. 다른 액션의 인증 규칙은 그대로다.
+
+요청
+```json
+{ "action": "naver-list-status" }
+```
+응답 200 (다른 액션과 같이 `ok: true`)
+```json
+{ "ok": true, "enabled": true }
+```
+- `enabled`: 관리자 스위치가 켜져 있고 자동 차단이 없을 때만 `true`. 네이버를 부르지 않고 호출 한도도 없다. 자동 차단 여부는 함수 인스턴스가 30초 동안 기억하므로 바뀐 뒤 최대 30초, 스위치는 최대 60초 늦게 반영된다.
+- 이 액션이 없는 예전 서버는 로그인 없이 부르면 401 `AUTH_REQUIRED`, 로그인하고 부르면 400 `BAD_REQUEST`(message가 `action`으로 시작)를 돌려준다.
+
+#### 매일 점검 함수 `naver-list-probe` (2026-12-07 추가, 앱은 부르지 않는다)
+- pg_cron이 하루 한 번 전용 시크릿 헤더 `x-naver-list-probe-secret`(`NAVER_LIST_PROBE_SECRET`, 32자 이상)으로 `POST`한다. 시크릿이 없거나 다르면 404.
+- 시크릿 `NAVER_LIST_PROBE_ID`(테스트용 공개 리스트의 공유 ID 32자리)를 미리보기·가져오기와 같은 경로(형식 검사와 좌표 보충)로 읽고 검사만 한다. 저장하지 않는다.
+- 첫 시도가 실패하면 3초 뒤 한 번 더 읽는다. 그래도 실패하거나 가져올 곳이 0곳이면 자동 차단(6시간)을 걸고, 성공하면 자동 차단을 푼다. 관리자 스위치는 건드리지 않는다.
+- 응답: 200 `{ "ok": true, "result": "ok", "total", "importable", "blocked": false }` 또는 200 `{ "ok": false, "result": "failed", "code", "blocked" }`. `NAVER_LIST_PROBE_ID`가 없거나 형식이 다르면 503 `{ "ok": false, "result": "config" }`이고 차단하지 않는다.
 
 ### DB (가져오기, 마이그레이션 `20261206010000_naver_list_import.sql`)
 - `posts.source_platform`에 `naver_list`를 추가한다. `places.origin`에 `naver`를 추가한다.
 - `places.naver_place_id text` (null 허용), `unique (user_id, naver_place_id) where naver_place_id is not null`.
 - 저장은 security definer RPC `import_naver_list(p_share_id text, p_name text, p_source_url text, p_places jsonb)`로만 한다(`authenticated` 실행, 회원은 `auth.uid()`). 입력 상한을 다시 검증하고(300곳, 각 필드 길이, 제어 문자·짝 없는 서로게이트 제거), 중복을 건너뛰고, `{ post_id (새 게시물에 저장한 곳이 없으면 null), added, already_saved, truncated }`를 돌려준다. 회원당 `naver_list` 게시물 50개 상한(넘으면 SQLSTATE `NLLIM`, message `LIMIT_EXCEEDED`로 실패하고 함수는 409로 답한다. 이미 있는 게시물에 덧붙일 때는 세지 않는다). 직접 INSERT 정책은 만들지 않는다.
 - 친구 겹침 함수의 `origin in ('ai', 'naver')` 조건이 이후 마이그레이션에서 사라지지 않게 DB 테스트로 지킨다.
+- 보호 (마이그레이션 `20261207010000_naver_list_guard.sql`): `app_setting_specs()`에 `naver_list.enabled`(기본 1, 범위 0~1)를 더하고 `admin_list_settings()`가 이 키를 돌려준다(사용량은 늘 0). `analyze_cache.platform`에 `naver_list`를 허용해 자동 차단 표시 행(`key = 'block:naver_list'`, 만료 시각 = 차단 끝)을 둔다. 실패 횟수는 `analyze_rate_limits`의 `naver-list:fail:<10분 창 번호>` 카운터로 세고, 같은 창에서 회원마다 `naver-list:fail-user:<회원 id>:<10분 창 번호>`(한도 1)로 한 번만 센다. 새 테이블은 없다.
 
 ### 코스 저장·후기 (2026-12-02 추가, 마이그레이션 `20261202130000_courses.sql`)
 - 테이블 `courses`(제목·동네·날짜·이동수단·인원·상태 `planned|active|done`·`is_public`·총 거리), `course_stops`(칸 순서·slot·source·`place_id` (places on delete set null)·이름·주소·카테고리·좌표·지도 링크·구간 거리), `reviews`(칸당 1개: `rating` 1~5, `body` null 또는 1~500자, `visited_at`). RLS 본인 행만. `authenticated` 권한은 `courses`·`reviews` select·delete, `course_stops` select. 코스를 지우면 칸·후기가 cascade로 지워진다.

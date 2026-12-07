@@ -21,6 +21,11 @@ import {
 import { alertFailure } from '@/lib/haptics';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
 
+/** 켜고 끄는 설정 값 표시 */
+function onOff(v: number): string {
+  return v === 1 ? '켜짐' : '꺼짐';
+}
+
 export function LimitsTab({ refreshKey, hikerCallsAllTime, onChanged }: { refreshKey: number; hikerCallsAllTime: number | null; onChanged: () => void }) {
   const settings = useAdminLoad(loadSettings, refreshKey);
   const history = useAdminLoad(loadSettingHistory, refreshKey);
@@ -68,6 +73,9 @@ function SettingRow({ s, onSaved }: { s: AdminSetting; onSaved: () => Promise<vo
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const dirty = text.trim() !== String(s.effective);
+  const isSwitch = s.key.endsWith('.enabled');
+  // 확인 문구용 이름 (라벨 뒤의 "(1 켜짐, 0 꺼짐)" 안내는 뺀다)
+  const switchName = meta.label.replace(/\s*\(.*\)\s*$/, '');
 
   const save = async (value: number | null) => {
     setBusy(true);
@@ -88,6 +96,13 @@ function SettingRow({ s, onSaved }: { s: AdminSetting; onSaved: () => Promise<vo
       return;
     }
     setError(null);
+    if (isSwitch) {
+      Alert.alert(parsed.value === 1 ? '켤까요?' : '끌까요?', `${switchName} · 1분 안에 적용돼요.`, [
+        { text: '취소', style: 'cancel' },
+        { text: parsed.value === 1 ? '켜기' : '끄기', onPress: () => void save(parsed.value) },
+      ]);
+      return;
+    }
     Alert.alert(`${meta.label}을 ${formatInt(parsed.value)}${meta.unit}로 바꿀까요?`, `지금 값 ${formatInt(s.effective)} · 1분 안에 적용돼요.`, [
       { text: '취소', style: 'cancel' },
       { text: '바꾸기', onPress: () => void save(parsed.value) },
@@ -95,14 +110,25 @@ function SettingRow({ s, onSaved }: { s: AdminSetting; onSaved: () => Promise<vo
   };
 
   const onReset = () => {
+    if (isSwitch) {
+      Alert.alert('기본값으로 되돌릴까요?', `${switchName} · 기본값 ${onOff(s.defaultValue)}`, [
+        { text: '취소', style: 'cancel' },
+        { text: '되돌리기', onPress: () => void save(null) },
+      ]);
+      return;
+    }
     Alert.alert(`${meta.label}을 기본값으로 되돌릴까요?`, `기본값 ${formatInt(s.defaultValue)}${meta.unit}`, [
       { text: '취소', style: 'cancel' },
       { text: '되돌리기', onPress: () => void save(null) },
     ]);
   };
 
+  // 켜고 끄는 키(.enabled)는 한도가 아니라 사용량을 보이지 않는다
   const used = s.usedScope === 'global' ? `지금 ${formatInt(s.usedNow)}` : `가장 많이 쓴 한 명 ${formatInt(s.usedNow)}`;
-  const sub = [`${used} / ${formatInt(s.effective)}`, s.value === null ? '기본값' : `기본 ${formatInt(s.defaultValue)}`, `${s.min}~${s.max}`]
+  const sub = (isSwitch
+    ? [`지금 ${onOff(s.effective)}`, s.value === null ? '기본값' : `기본 ${onOff(s.defaultValue)}`]
+    : [`${used} / ${formatInt(s.effective)}`, s.value === null ? '기본값' : `기본 ${formatInt(s.defaultValue)}`, `${s.min}~${s.max}`]
+  )
     .filter(Boolean)
     .join(' · ');
 
