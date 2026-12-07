@@ -465,6 +465,21 @@ export function parseNotice(understood: boolean, reason: ParseReason, c: Conditi
   return out.length > 0 ? out.join(' ') : null;
 }
 
+/** 추천 받기를 눌렀을 때 문장에서 조건부터 찾아야 하는지. 이미 읽은 문장이면 조건으로 바로 추천받는다 */
+export const needsParse = (text: string, parsed: string | null): boolean => {
+  const t = text.trim();
+  return t !== '' && t !== parsed?.trim();
+};
+
+/** 접힌 조건 줄에 보일 한 줄. 고른 조건이 하나도 없으면 null */
+export function conditionSummary(c: Conditions, now: Date = new Date()): string | null {
+  const region = c.region?.trim() || null;
+  const keyword = c.keyword?.trim() || null;
+  const rest = [c.kind ? POLL_KIND_LABEL[c.kind] : null, c.date ? formatCourseDate(c.date, now) ?? c.date : null, keyword].filter((v): v is string => v !== null);
+  if (region === null && rest.length === 0) return null;
+  return [region ?? '지역 미정', ...rest].join(' · ');
+}
+
 export const areaNotice = (area: string | null): string | null =>
   area === null ? null : `${area} 주변에서 찾았어요. 다른 곳이면 '부산 중구'처럼 시·도를 함께 적어 주세요.`;
 

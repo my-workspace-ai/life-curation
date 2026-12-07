@@ -1,7 +1,8 @@
-import { Alert, Linking, StyleSheet, Text, View } from 'react-native';
+import { Linking, StyleSheet, Text, View } from 'react-native';
 
 import { Button } from '@/components/Button';
 import { FadingBookmark } from '@/components/FadingBookmark';
+import { MoreButton, openMoreMenu, type MoreAction } from '@/components/MoreMenu';
 import type { PlaceBadgeInput } from '@/components/PlaceCard';
 import { PlaceGroup, type PlaceGroupCollapse } from '@/components/PlaceGroup';
 import { PressableScale } from '@/components/PressableScale';
@@ -13,7 +14,7 @@ import { formatSavedDate, postHeading, sourceLinkText, type SavedPlace, type Sav
 import { readPlaceDeadlineOf } from '@/lib/placeDeadline';
 import { captionTitle, postSummaryParts } from '@/lib/placeList';
 import type { VisitToggle as Toggle } from '@/lib/useVisitToggle';
-import { fontSize, fontWeight, lineHeight, postCard, radius, size, spacing, type Colors } from '@/theme/tokens';
+import { fontSize, fontWeight, lineHeight, postCard, radius, spacing, type Colors } from '@/theme/tokens';
 import { useThemedStyles } from '@/theme/useTheme';
 
 /**
@@ -21,7 +22,7 @@ import { useThemedStyles } from '@/theme/useTheme';
  * - 머리: 작은 썸네일 · "플랫폼 · 저장일" · 제목(캡션 첫 줄) · 요약(장소 수 · 대표 지역 · 다녀온 수). 누르면 게시물 상세
  * - 장소 묶음: 장소마다 한 줄. 많으면 앞 2곳 + "외 N곳 더 보기" (PlaceGroup). 펼쳐도 앞 PLACE_EXPANDED_LIMIT 곳까지만 그리고
  *   나머지는 게시물 상세로 보낸다 (네이버 지도 리스트는 한 게시물에 500곳까지 있다)
- * - 바닥: 원본 영상 (글자 버튼). 삭제는 머리를 길게 누르거나 게시물 상세에서 한다
+ * - 머리 오른쪽 "⋯": 원본 영상 열기와 게시물 삭제. 머리를 길게 눌러도 같은 메뉴가 열린다 (docs/product/ux-simplify.md 7-4절)
  * - 시들어가는 책갈피: 카드 오른쪽 위 책갈피와 장소 행 왼쪽 띠가 저장 후 경과일에 따라 옅어진다 (lib/fading.ts). 다녀온 장소는 시듦 해제
  * - 장소 행에 마감 배지 ("12월 31일까지"·"끝났어요")
  * 머리만 눌리게 둔다. 카드 전체를 누를 수 있게 하면 안의 장소 행과 버튼이 화면 낭독기에서 묶여 버린다.
@@ -66,43 +67,42 @@ export function PostCard({
     Linking.openURL(post.sourceUrl).catch(() => console.log('[my] source open failed'));
   };
 
-  const onMenu = () =>
-    Alert.alert(title, undefined, [
-      { text: '게시물 열기', onPress: onOpen },
-      { text: '게시물 삭제', style: 'destructive', onPress: onDelete },
-      { text: '취소', style: 'cancel' },
-    ]);
+  const actions: MoreAction[] = [
+    ...(post.sourceUrl ? [{ label: source.long, onPress: openSource }] : []),
+    { label: '게시물 삭제', destructive: true, onPress: onDelete },
+  ];
+  const onMenu = () => openMoreMenu(title, actions);
 
   return (
     <View style={styles.card}>
       {stage ? <FadingBookmark stage={stage} /> : null}
-      <PressableScale
-        feedback="row"
-        accessibilityRole="button"
-        accessibilityLabel={`${title}, ${meta}, ${summary}`}
-        accessibilityHint="게시물을 열어 장소를 수정하거나 추가하고, 가 봤어요를 남겨요"
-        onPress={onOpen}
-        onLongPress={onMenu}
-        accessibilityActions={[{ name: 'activate' }, { name: 'delete', label: '게시물 삭제' }]}
-        onAccessibilityAction={(e) => (e.nativeEvent.actionName === 'delete' ? onDelete() : onOpen())}
-        style={styles.header}
-      >
-        <Thumbnail uri={post.thumbnailUrl} label={`${platformLabel} 게시물 썸네일`} small />
-        <View style={styles.headerText}>
-          <Text style={styles.meta} numberOfLines={1}>
-            {meta}
-          </Text>
-          <Text style={styles.title} numberOfLines={postCard.titleLines}>
-            {title}
-          </Text>
-          <Text style={styles.summary} numberOfLines={1}>
-            {summary}
-          </Text>
-        </View>
-        <Text style={styles.chevron} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-          ›
-        </Text>
-      </PressableScale>
+      <View style={styles.headerRow}>
+        <PressableScale
+          feedback="row"
+          accessibilityRole="button"
+          accessibilityLabel={`${title}, ${meta}, ${summary}`}
+          accessibilityHint="게시물을 열어 장소를 수정하거나 추가하고, 가 봤어요를 남겨요"
+          onPress={onOpen}
+          onLongPress={onMenu}
+          accessibilityActions={[{ name: 'activate' }, { name: 'delete', label: '게시물 삭제' }]}
+          onAccessibilityAction={(e) => (e.nativeEvent.actionName === 'delete' ? onDelete() : onOpen())}
+          style={styles.header}
+        >
+          <Thumbnail uri={post.thumbnailUrl} label={`${platformLabel} 게시물 썸네일`} small />
+          <View style={styles.headerText}>
+            <Text style={styles.meta} numberOfLines={1}>
+              {meta}
+            </Text>
+            <Text style={styles.title} numberOfLines={postCard.titleLines}>
+              {title}
+            </Text>
+            <Text style={styles.summary} numberOfLines={1}>
+              {summary}
+            </Text>
+          </View>
+        </PressableScale>
+        <MoreButton accessibilityLabel={`${title} 더보기`} title={title} actions={actions} />
+      </View>
 
       {post.places.length === 0 ? (
         <View style={styles.emptyPlaces}>
@@ -119,21 +119,6 @@ export function PostCard({
           renderExtra={(place) => <VisitToggle place={place} visit={visit} onMuted onNote={() => onNote(place)} />}
         />
       )}
-
-      <View style={styles.footer}>
-        {post.sourceUrl ? (
-          <PressableScale
-            feedback="link"
-            accessibilityRole="link"
-            accessibilityLabel={post.platform === 'naver_list' ? source.long : `${platformLabel} ${source.long}`}
-            onPress={openSource}
-            hitSlop={spacing.xs}
-            style={styles.textButton}
-          >
-            <Text style={styles.sourceText}>{source.short}</Text>
-          </PressableScale>
-        ) : null}
-      </View>
     </View>
   );
 }
@@ -147,18 +132,15 @@ const makeStyles = (c: Colors) =>
       borderColor: c.border,
       paddingTop: spacing.lg,
       paddingHorizontal: spacing.lg,
-      paddingBottom: spacing.xs,
+      paddingBottom: spacing.lg,
       gap: spacing.md,
     },
-    header: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+    headerRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
+    header: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: spacing.md },
     headerText: { flex: 1, gap: spacing.xs },
     meta: { fontSize: fontSize.caption, color: c.textTertiary },
     title: { fontSize: fontSize.bodyLarge, lineHeight: lineHeight.body, fontWeight: fontWeight.bold, color: c.textPrimary },
     summary: { fontSize: fontSize.caption, fontWeight: fontWeight.semibold, color: c.textSecondary },
-    chevron: { fontSize: fontSize.title, color: c.textTertiary },
     muted: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textSecondary },
     emptyPlaces: { gap: spacing.md, backgroundColor: c.surfaceMuted, borderRadius: radius.md, padding: spacing.lg },
-    footer: { flexDirection: 'row', justifyContent: 'flex-end', gap: spacing.sm },
-    textButton: { minHeight: size.minTouch, justifyContent: 'center', paddingHorizontal: spacing.sm },
-    sourceText: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.textSecondary },
   });

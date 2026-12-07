@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState, type ReactNode } from 'react';
 import { router } from 'expo-router';
-import { AccessibilityInfo, ActivityIndicator, Alert, Switch } from 'react-native';
+import { AccessibilityInfo, ActivityIndicator, Alert, StyleSheet, Switch, View } from 'react-native';
 
 import { Button } from '@/components/Button';
 import { ConnectRequests } from '@/components/friends/ConnectRequests';
@@ -12,10 +12,12 @@ import { friendsApi, type FriendResult } from '@/lib/friendsApi';
 import { alertFailure, haptic } from '@/lib/haptics';
 import { useForegroundFocus } from '@/lib/useForegroundFocus';
 import { useFriendWatch } from '@/lib/useFriendWatch';
+import { spacing } from '@/theme/tokens';
 import { useTheme } from '@/theme/useTheme';
 
 /**
- * 친구 (/friends): 새로 연결된 친구 확인 → 친구 목록 → 초대 보내기·코드 입력.
+ * 친구 (/friends): 확인할 일(새 연결·수락 확인) → 주 버튼 "친구 초대하기" → 친구 목록 → 더보기.
+ * 더보기에는 초대 코드 입력, 수락을 기다리는 초대, 저녁 알림, 보이는 범위, 차단·지난 연결을 접어 둔다 (docs/product/ux-simplify.md 7-2절).
  * 확인 숫자는 빌드 8과 섞인 초대가 있을 때만 보인다.
  * 연결을 기다리는 동안 화면을 보고 있으면 수락과 확정을 스스로 확인한다 (useFriendWatch).
  * 상대가 끊거나 막은 사실은 알리지 않는다. 목록에서 보이지 않을 뿐이다.
@@ -37,6 +39,8 @@ function Friends() {
   const [checks, setChecks] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [composing, setComposing] = useState(false);
+  /** 주 버튼(친구 초대하기)과 친구 목록 밖의 설정·관리를 펼쳤는지 */
+  const [more, setMore] = useState(false);
   /** 기다리던 초대가 확정돼 방금 연결된 친구 */
   const [connected, setConnected] = useState<{ id: string; nickname: string } | null>(null);
   /** 방금 만든 초대 코드 (id별). 서버는 코드를 돌려주지 않으므로 이 화면에 있는 동안만 다시 보낼 수 있다 */
@@ -234,6 +238,7 @@ function Friends() {
   const profile = state.profile;
   const nextLabel = nextRevealLabel(state.nextBatchAt);
   const hidden = hiddenState(profile);
+  const moreLabel = state.invites.length > 0 ? `더보기 · 수락을 기다리는 초대 ${state.invites.length}개` : '더보기';
   const nameForm = (
     <>
       <Muted>한글, 영문, 숫자로 12자까지 쓸 수 있어요. 친구에게 이 이름만 보여요.</Muted>
@@ -313,18 +318,6 @@ function Friends() {
         </FriendSection>
       ))}
 
-      {state.friends.length > 0 ? (
-        <FriendSection title="둘 다 찜한 곳">
-          {state.friends.map((f, i) => (
-            <FriendList key={f.id} first={i === 0}>
-              <FriendRow label={f.nickname} value={friendRowLabel(f.overlapCount, profile)} onPress={() => router.push(`/friends/${f.id}`)} />
-            </FriendList>
-          ))}
-        </FriendSection>
-      ) : null}
-
-      <EveningAlertSetting hasFriends={state.friends.length > 0} />
-
       <FriendSection title="친구 연결">
         {composing ? (
           <>
@@ -349,79 +342,103 @@ function Friends() {
         ) : (
           <Button label="친구 초대하기" disabled={busy} onPress={() => setComposing(true)} />
         )}
-        {state.invites.map((i, n) => {
-          const code = codes[i.id];
-          const no = state.invites.length > 1 ? ` ${n + 1}` : '';
-          return (
-            <FriendList key={i.id} first={false}>
-              <Name>{`친구의 수락을 기다려요${no}`}</Name>
-              <Muted>{waitingInviteNote(i)}</Muted>
-              <LinkRow>
-                {code ? <TextLink disabled={busy} label="초대 다시 보내기" accessibilityLabel={`초대${no} 다시 보내기`} onPress={() => void sendInvite(code)} /> : null}
-                <TextLink disabled={busy} label="초대 취소" accessibilityLabel={`초대${no} 취소`} onPress={() => cancelInvite(i.id)} />
-              </LinkRow>
+      </FriendSection>
+
+      {state.friends.length > 0 ? (
+        <FriendSection title="둘 다 찜한 곳">
+          {state.friends.map((f, i) => (
+            <FriendList key={f.id} first={i === 0}>
+              <FriendRow label={f.nickname} value={friendRowLabel(f.overlapCount, profile)} onPress={() => router.push(`/friends/${f.id}`)} />
             </FriendList>
-          );
-        })}
-        <Divider />
-        <FriendRow label="초대 코드 입력" value="초대 글이나 코드를 붙여 넣어요" onPress={() => router.push('/friends/join')} />
-      </FriendSection>
+          ))}
+        </FriendSection>
+      ) : null}
 
-      <FriendSection title="보이는 범위">
-        <FriendRow label="비교할 내 장소" value="보이고 싶지 않은 곳을 뺄 수 있어요" onPress={() => router.push('/friends/places')} />
-        {profile ? (
-          <>
-            <Divider />
-            {renaming ? (
-              <>
-                {nameForm}
-                <TextLink label="이름 바꾸기 취소" disabled={busy} onPress={() => setRenaming(false)} />
-              </>
-            ) : (
-              <FriendRow
-                label="내 이름"
-                value={profile.nickname}
-                hint="친구에게 보이는 이름을 바꿔요"
-                onPress={() => {
-                  setName(profile.nickname);
-                  setRenaming(true);
-                }}
+      <TextLink
+        label={more ? '더보기 접기' : moreLabel}
+        accessibilityLabel={more ? '더보기 접기' : `${moreLabel}. 초대 코드 입력, 보낸 초대, 알림, 보이는 범위`}
+        onPress={() => setMore((m) => !m)}
+      />
+
+      {/* 접어도 내용은 그려 둔다. 저녁 알림이 화면을 열 때 등록 상태를 확인하고, 이름을 고치던 내용이 사라지지 않게 한다 */}
+      <View style={more ? styles.more : styles.hidden}>
+        <FriendSection title="초대">
+          <FriendRow label="초대 코드 입력" value="초대 글이나 코드를 붙여 넣어요" onPress={() => router.push('/friends/join')} />
+          {state.invites.map((i, n) => {
+            const code = codes[i.id];
+            const no = state.invites.length > 1 ? ` ${n + 1}` : '';
+            return (
+              <FriendList key={i.id} first={false}>
+                <Name>{`친구의 수락을 기다려요${no}`}</Name>
+                <Muted>{waitingInviteNote(i)}</Muted>
+                <LinkRow>
+                  {code ? <TextLink disabled={busy} label="초대 다시 보내기" accessibilityLabel={`초대${no} 다시 보내기`} onPress={() => void sendInvite(code)} /> : null}
+                  <TextLink disabled={busy} label="초대 취소" accessibilityLabel={`초대${no} 취소`} onPress={() => cancelInvite(i.id)} />
+                </LinkRow>
+              </FriendList>
+            );
+          })}
+        </FriendSection>
+
+        <EveningAlertSetting hasFriends={state.friends.length > 0} />
+
+        <FriendSection title="보이는 범위">
+          <FriendRow label="비교할 내 장소" value="보이고 싶지 않은 곳을 뺄 수 있어요" onPress={() => router.push('/friends/places')} />
+          {profile ? (
+            <>
+              <Divider />
+              {renaming ? (
+                <>
+                  {nameForm}
+                  <TextLink label="이름 바꾸기 취소" disabled={busy} onPress={() => setRenaming(false)} />
+                </>
+              ) : (
+                <FriendRow
+                  label="내 이름"
+                  value={profile.nickname}
+                  hint="친구에게 보이는 이름을 바꿔요"
+                  onPress={() => {
+                    setName(profile.nickname);
+                    setRenaming(true);
+                  }}
+                />
+              )}
+              <Divider />
+              <Name>둘 다 찜한 곳 잠시 숨기기</Name>
+              <Muted>켜면 모든 친구와 서로 찜한 곳이 보이지 않아요. 친구 목록에는 그대로 있고 알리지 않아요. 꺼도 다음 월요일부터 다시 보여요.</Muted>
+              {hidden?.until ? <Muted>{`${hidden.until}부터 다시 보여요.`}</Muted> : null}
+              <Switch
+                value={profile.paused}
+                disabled={busy}
+                onValueChange={(v) => void run(() => friendsApi.setProfile(profile.nickname, v))}
+                trackColor={{ true: colors.accent, false: colors.surfaceMuted }}
+                accessibilityLabel="둘 다 찜한 곳 잠시 숨기기"
               />
-            )}
-            <Divider />
-            <Name>둘 다 찜한 곳 잠시 숨기기</Name>
-            <Muted>켜면 모든 친구와 서로 찜한 곳이 보이지 않아요. 친구 목록에는 그대로 있고 알리지 않아요. 꺼도 다음 월요일부터 다시 보여요.</Muted>
-            {hidden?.until ? <Muted>{`${hidden.until}부터 다시 보여요.`}</Muted> : null}
-            <Switch
-              value={profile.paused}
-              disabled={busy}
-              onValueChange={(v) => void run(() => friendsApi.setProfile(profile.nickname, v))}
-              trackColor={{ true: colors.accent, false: colors.surfaceMuted }}
-              accessibilityLabel="둘 다 찜한 곳 잠시 숨기기"
-            />
-          </>
+            </>
+          ) : null}
+        </FriendSection>
+
+        {state.blocks.length > 0 ? (
+          <FriendSection title="차단한 사람">
+            {state.blocks.map((b) => (
+              <TextLink disabled={busy} key={b.id} label={`${b.nickname} 차단 풀기`} onPress={() => void run(() => friendsApi.unblock(b.id))} />
+            ))}
+          </FriendSection>
         ) : null}
-      </FriendSection>
 
-      {state.blocks.length > 0 ? (
-        <FriendSection title="차단한 사람">
-          {state.blocks.map((b) => (
-            <TextLink disabled={busy} key={b.id} label={`${b.nickname} 차단 풀기`} onPress={() => void run(() => friendsApi.unblock(b.id))} />
-          ))}
-        </FriendSection>
-      ) : null}
+        {state.past.length > 0 ? (
+          <FriendSection title="지난 연결">
+            <Muted>지금은 보이지 않는 친구예요. 다시 연결하려면 새로 초대해요.</Muted>
+            {state.past.map((f) => (
+              <LinkRow key={f.id}>
+                <TextLink label={`${f.nickname} 완전히 끊기`} danger disabled={busy} onPress={() => endPast(f.id, f.nickname)} />
+                <TextLink label={`${f.nickname} 차단`} danger disabled={busy} onPress={() => block({ pairId: f.id }, f.nickname)} />
+              </LinkRow>
+            ))}
+          </FriendSection>
+        ) : null}
 
-      {state.past.length > 0 ? (
-        <FriendSection title="지난 연결">
-          <Muted>지금은 보이지 않는 친구예요. 다시 연결하려면 새로 초대해요.</Muted>
-          {state.past.map((f) => (
-            <LinkRow key={f.id}>
-              <TextLink label={`${f.nickname} 완전히 끊기`} danger disabled={busy} onPress={() => endPast(f.id, f.nickname)} />
-              <TextLink label={`${f.nickname} 차단`} danger disabled={busy} onPress={() => block({ pairId: f.id }, f.nickname)} />
-            </LinkRow>
-          ))}
-        </FriendSection>
-      ) : null}
+      </View>
 
       {nextLabel && state.friends.length > 0 ? <Muted>{`새로 저장한 곳은 저장할 때, 전에 저장한 곳은 매주 월요일에 조금씩 확인해요. ${nextLabel}.`}</Muted> : null}
     </>
@@ -436,3 +453,8 @@ function FriendList({ first, children }: { first: boolean; children: ReactNode }
     </>
   );
 }
+
+const styles = StyleSheet.create({
+  more: { gap: spacing.xl },
+  hidden: { display: 'none' },
+});

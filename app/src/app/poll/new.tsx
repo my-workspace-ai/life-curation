@@ -11,6 +11,7 @@ import { KeyboardBlock, KeyboardFormScroll } from '@/components/KeyboardForm';
 import { LoginPrompt } from '@/components/LoginPrompt';
 import { Message } from '@/components/Message';
 import { PollPlaceCard, TextLink } from '@/components/PollPlaceCard';
+import { PressableScale } from '@/components/PressableScale';
 import { LinkRow, TextLink as ActionLink } from '@/components/friends/FriendUi';
 import { useSendPlan, type SendChoice } from '@/components/SendPlan';
 import { PromptInput } from '@/components/PromptInput';
@@ -18,7 +19,7 @@ import { authDeps, useSession } from '@/lib/auth';
 import { haptic } from '@/lib/haptics';
 import {
   candidateLine,
-  addPick, areaNotice, clearPollDraft, describePollsFailure, EMPTY_CONDITIONS, keepPollDraft, KEYWORD_MAX, manualNames, mergeConditions, newRequestId, OPTIONS_MAX, OPTIONS_MIN, parseNotice, PINNED_COLUMNS, pinnedCandidates, POLL_KIND_LABEL, POLL_KINDS,
+  addPick, areaNotice, clearPollDraft, conditionSummary, needsParse, describePollsFailure, EMPTY_CONDITIONS, keepPollDraft, KEYWORD_MAX, manualNames, mergeConditions, newRequestId, OPTIONS_MAX, OPTIONS_MIN, parseNotice, PINNED_COLUMNS, pinnedCandidates, POLL_KIND_LABEL, POLL_KINDS,
   pollsClient, readPollDraft, REGION_MAX, regionChoices, removePick, savedIds, swapPick, syncSaved, withoutPlanned, type OwnerPoll, takeHandoff, takeHandoffPrompt, withPinned, withPollsAuth, handoffLabel, type Candidate, type Conditions, type HandoffKind, type KakaoState, type Picks, type PollKind,
   type SignedRegion,
 } from '@/lib/polls';
@@ -33,10 +34,12 @@ import { useTheme, useThemedStyles } from '@/theme/useTheme';
 const pinnedHint = (kind: HandoffKind, count: number): string => `${handoffLabel(kind)} ${count}곳을 후보에 넣어요.`;
 
 /** at: 안내를 표시할 묶음. 키보드가 올라와도 보이도록 누른 버튼과 같은 묶음에 표시 */
-type Notice = { title: string; message: string; at: 'parse' | 'recommend' | 'send' };
+type Notice = { title: string; message: string; at: 'find' | 'send' };
 
 /**
- * 추천 받기 (/poll/new): 문장 → 조건 칩(고칠 수 있음) → 후보(빼기·바꾸기) → "투표로 보내기"(링크 + 공유 창) → /poll/[id].
+ * 추천 받기 (/poll/new): 문장 → "추천 받기" 한 번 → 후보(빼기·바꾸기) → "투표로 보내기"(링크 + 공유 창) → /poll/[id].
+ * "추천 받기"는 새 문장이면 parse 로 조건을 찾고 지역이 있으면 이어서 recommend 를 부른다. 이미 읽은 문장이면 조건으로 바로 추천받는다.
+ * 조건 칩은 접어 두고 한 줄 요약만 보인다. 지역을 찾지 못했거나 직접 고르려 할 때만 펼친다 (docs/product/ux-simplify.md 7-1절).
  * 문장은 조건을 찾을 때만 사용한다. 다른 조건으로 고른 후보를 보내지 않도록 조건을 바꾸면 후보를 지운다.
  */
 export default function NewPollScreen() {
@@ -77,6 +80,10 @@ function NewPoll({ userId }: { userId: string }) {
   const [regions, setRegions] = useState<string[]>([]);
   const [hint, setHint] = useState<string | null>(draft ? (draft.picks ? '고르던 후보를 이어서 보여 드려요.' : '쓰던 문장을 이어서 쓸 수 있어요.') : null);
   const [busy, setBusy] = useState<'parse' | 'recommend' | 'send' | null>(null);
+  /** 조건 칩을 펼쳤는지. 지역을 찾지 못하면 저절로 펼친다 */
+  const [editing, setEditing] = useState(false);
+  /** 마지막으로 조건을 찾은 문장. 같은 문장으로 다시 누르면 Claude 를 부르지 않고 바로 추천받는다 */
+  const parsed = useRef<string | null>(draft?.picks ? draft.text : null);
   const [error, setError] = useState<Notice | null>(null);
   const [picks, setPicks] = useState<Picks | null>(draft?.picks ?? null);
   const [area, setArea] = useState<string | null>(draft?.area ?? null);
@@ -137,7 +144,7 @@ function NewPoll({ userId }: { userId: string }) {
     })();
   }, []);
 
-  const recommend = useCallback(async (c: Conditions, at: 'parse' | 'recommend') => {
+  const recommend = useCallback(async (c: Conditions, at: Notice['at']) => {
     const mine = ++turn.current;
     Keyboard.dismiss();
     setBusy('recommend');
@@ -177,19 +184,22 @@ function NewPoll({ userId }: { userId: string }) {
     if (mine !== turn.current) return;
     setBusy(null);
     if (!r.ok) {
-      setError({ ...describePollsFailure(r), at: 'parse' });
+      setError({ ...describePollsFailure(r), at: 'find' });
       return;
     }
+    parsed.current = t;
     const merged = r.understood ? mergeConditions(condRef.current, r.conditions) : condRef.current;
     setHint(parseNotice(r.understood, r.reason, merged, r));
+    // 지역을 찾지 못했으면 바로 고를 수 있게 조건을 펼친다
+    if (!r.understood || merged.region === null) setEditing(true);
     if (!r.understood) return;
     setCond(merged);
-    if (merged.region !== null) void recommend(merged, 'parse');
+    if (merged.region !== null) void recommend(merged, 'find');
   }, [recommend]);
 
-  // 추천과 보내기의 실패 안내는 내용의 끝에 있어 끝으로 스크롤해 보여 준다
+  // 보내기의 실패 안내는 내용의 끝에 있어 끝으로 스크롤해 보여 준다
   useEffect(() => {
-    if (error === null || error.at === 'parse') return;
+    if (error === null || error.at !== 'send') return;
     const frame = requestAnimationFrame(() => scroll.current?.scrollToEnd({ animated: !reduced }));
     return () => cancelAnimationFrame(frame);
   }, [error, reduced]);
@@ -212,13 +222,14 @@ function NewPoll({ userId }: { userId: string }) {
     if (mine !== turn.current) return;
     setBusy(null);
     if (!list || list.length === 0) {
-      setError({ title: `${handoffLabel(start.kind)}을 불러오지 못했어요`, message: '뒤로 가서 다시 눌러 주세요.', at: 'parse' });
+      setError({ title: `${handoffLabel(start.kind)}을 불러오지 못했어요`, message: '뒤로 가서 다시 눌러 주세요.', at: 'find' });
       return;
     }
     const c = { ...EMPTY_CONDITIONS, region: regionChoices([list[0].address], 1)[0] ?? null };
     setHint(`${pinnedHint(start.kind, list.length)}${c.region === null ? ' 지역을 적고 추천 받기를 눌러 주세요.' : ''}`);
     setCond(c);
-    if (c.region !== null) void recommend(c, 'parse');
+    if (c.region === null) setEditing(true);
+    else void recommend(c, 'find');
   }, [loadPinned, recommend, start]);
 
   const started = useRef(false);
@@ -257,6 +268,22 @@ function NewPoll({ userId }: { userId: string }) {
     setCond((c) => ({ ...c, ...patch }));
   };
   const ready = { ...cond, region: cond.region?.trim() || null, keyword: cond.keyword?.trim() || null };
+
+  /** 추천 받기 한 번: 새 문장이면 조건부터 찾고(지역이 있으면 이어서 추천), 아니면 지금 조건으로 바로 추천받는다 */
+  const find = () => {
+    if (busy !== null || sending.current) return;
+    if (needsParse(text, parsed.current)) {
+      void parse(text);
+      return;
+    }
+    if (ready.region === null) {
+      setEditing(true);
+      setError({ title: '어느 동네인지 알려 주세요', message: '문장에 동네를 적거나 아래에서 지역을 골라 주세요.', at: 'find' });
+      return;
+    }
+    void recommend(ready, 'find');
+  };
+  const summary = conditionSummary(cond);
   const regionOptions = useMemo(() => regions.map((r) => ({ value: r, label: r, accessibilityLabel: `지역 ${r}` })), [regions]);
 
   // 응답을 받지 못해 다시 보내도 투표가 두 개 생기지 않도록 같은 후보에는 같은 요청 id를 사용한다
@@ -341,7 +368,7 @@ function NewPoll({ userId }: { userId: string }) {
   const changeText = (t: string) => {
     setText(t);
     setHint(null);
-    setError((e) => (e?.at === 'parse' ? null : e));
+    setError((e) => (e?.at === 'find' ? null : e));
   };
   /** 후보에서 뺀 둘 다 찜한 곳은 다시 추천받아도 넣지 않는다 */
   const drop = (c: Candidate, next: Picks) => {
@@ -359,62 +386,79 @@ function NewPoll({ userId }: { userId: string }) {
   return (
     <KeyboardFormScroll ref={scroll} style={styles.flex} contentContainerStyle={styles.padded}>
       <Card style={styles.card}>
-        <PromptInput value={text} onChange={changeText} onSubmit={() => {
-          if (busy === null) void parse(text);
-        }} />
+        <PromptInput value={text} onChange={changeText} onSubmit={find} />
         {hint ? (
           <Text style={styles.hint} accessibilityRole="alert">
             {hint}
           </Text>
         ) : null}
-        {notice('parse')}
-        <Button label={busy === 'parse' ? '조건 찾는 중…' : '이 문장으로 찾기'} variant="secondary" onPress={() => void parse(text)} disabled={busy !== null || text.trim() === ''} />
-      </Card>
-
-      <View style={styles.box}>
-        <KeyboardBlock style={styles.field}>
-          <Text style={styles.label}>지역 (꼭 필요해요)</Text>
-          <TextInput
-            value={cond.region ?? ''}
-            onChangeText={(t) => change({ region: t === '' ? null : t })}
-            placeholder="예: 성수, 강릉, 연남동"
-            placeholderTextColor={colors.textTertiary}
-            selectionColor={colors.accent}
-            keyboardAppearance={scheme}
-            maxLength={REGION_MAX}
-            style={styles.input}
-            accessibilityLabel="지역"
+        <PressableScale
+          feedback="row"
+          accessibilityRole="button"
+          accessibilityState={{ expanded: editing }}
+          accessibilityLabel={summary ? `조건 ${summary}` : '조건 직접 고르기'}
+          accessibilityHint={editing ? '조건 고르기를 접어요' : '지역, 종류, 날짜를 직접 골라요'}
+          onPress={() => setEditing((v) => !v)}
+          style={styles.condRow}
+        >
+          <Text style={summary ? styles.condText : styles.condPlaceholder} numberOfLines={2}>
+            {summary ?? '조건 직접 고르기'}
+          </Text>
+          {editing || summary ? <Text style={styles.condLink}>{editing ? '접기' : '고치기'}</Text> : null}
+        </PressableScale>
+        {editing ? (
+          <View style={styles.block}>
+            <KeyboardBlock style={styles.field}>
+              <Text style={styles.label}>지역 (꼭 필요해요)</Text>
+              <TextInput
+                value={cond.region ?? ''}
+                onChangeText={(t) => change({ region: t === '' ? null : t })}
+                placeholder="예: 성수, 강릉, 연남동"
+                placeholderTextColor={colors.textTertiary}
+                selectionColor={colors.accent}
+                keyboardAppearance={scheme}
+                maxLength={REGION_MAX}
+                style={styles.input}
+                accessibilityLabel="지역"
+              />
+            </KeyboardBlock>
+            {regionOptions.length > 0 ? (
+              <ChoiceChips title="저장한 곳이 많은 지역" choices={regionOptions} selected={new Set(cond.region ? [cond.region] : [])} onToggle={(v) => change({ region: v })} />
+            ) : null}
+            <ChoiceChips
+              title="종류"
+              choices={[{ value: '', label: '아무거나' }, ...POLL_KINDS.map((k) => ({ value: k, label: POLL_KIND_LABEL[k] }))]}
+              selected={new Set([cond.kind ?? ''])}
+              onToggle={(v) => change({ kind: v === '' ? null : (v as PollKind) })}
+            />
+            <DateChips title="날짜" date={cond.date} onPick={(v) => change({ date: v })} />
+            <KeyboardBlock style={styles.field}>
+              <Text style={styles.label}>더 자세히 (선택)</Text>
+              <TextInput
+                value={cond.keyword ?? ''}
+                onChangeText={(t) => change({ keyword: t === '' ? null : t })}
+                placeholder="예: 파스타, 전시"
+                placeholderTextColor={colors.textTertiary}
+                selectionColor={colors.accent}
+                keyboardAppearance={scheme}
+                maxLength={KEYWORD_MAX}
+                style={styles.input}
+                accessibilityLabel="음식이나 장소 종류"
+              />
+            </KeyboardBlock>
+          </View>
+        ) : null}
+        <KeyboardBlock style={styles.block}>
+          {notice('find')}
+          <Button
+            label={busy === 'parse' ? '조건 찾는 중…' : busy === 'recommend' ? '고르는 중…' : picks ? '다시 추천 받기' : '추천 받기'}
+            variant={picks ? 'secondary' : 'primary'}
+            onPress={find}
+            disabled={busy !== null || (text.trim() === '' && ready.region === null)}
+            accessibilityHint="문장에서 동네와 날짜를 찾아 바로 후보를 골라요"
           />
         </KeyboardBlock>
-        {regionOptions.length > 0 ? (
-          <ChoiceChips title="저장한 곳이 많은 지역" choices={regionOptions} selected={new Set(cond.region ? [cond.region] : [])} onToggle={(v) => change({ region: v })} />
-        ) : null}
-        <ChoiceChips
-          title="종류"
-          choices={[{ value: '', label: '아무거나' }, ...POLL_KINDS.map((k) => ({ value: k, label: POLL_KIND_LABEL[k] }))]}
-          selected={new Set([cond.kind ?? ''])}
-          onToggle={(v) => change({ kind: v === '' ? null : (v as PollKind) })}
-        />
-        <DateChips title="날짜" date={cond.date} onPick={(v) => change({ date: v })} />
-        <KeyboardBlock style={styles.block}>
-          <View style={styles.field}>
-            <Text style={styles.label}>더 자세히 (선택)</Text>
-            <TextInput
-              value={cond.keyword ?? ''}
-              onChangeText={(t) => change({ keyword: t === '' ? null : t })}
-              placeholder="예: 파스타, 전시"
-              placeholderTextColor={colors.textTertiary}
-              selectionColor={colors.accent}
-              keyboardAppearance={scheme}
-              maxLength={KEYWORD_MAX}
-              style={styles.input}
-              accessibilityLabel="음식이나 장소 종류"
-            />
-          </View>
-          {notice('recommend')}
-          <Button label={busy === 'recommend' ? '고르는 중…' : picks ? '다시 추천 받기' : '추천 받기'} variant={picks ? 'secondary' : 'primary'} onPress={() => void recommend(ready, 'recommend')} disabled={busy !== null || ready.region === null} />
-        </KeyboardBlock>
-      </View>
+      </Card>
 
       {busy === 'parse' || busy === 'recommend' ? <ActivityIndicator color={colors.accent} accessibilityLabel="추천할 곳을 고르는 중" /> : null}
 
@@ -459,14 +503,10 @@ const makeStyles = (c: Colors) =>
     flex: { flex: 1, backgroundColor: c.background },
     padded: { padding: spacing.xl, gap: spacing.lg },
     card: { gap: spacing.lg, padding: spacing.lg },
-    box: {
-      backgroundColor: c.surface,
-      borderRadius: radius.lg,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: c.border,
-      padding: spacing.lg,
-      gap: spacing.lg,
-    },
+    condRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, minHeight: size.minTouch },
+    condText: { flex: 1, fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.textPrimary },
+    condPlaceholder: { flex: 1, fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.accentText },
+    condLink: { fontSize: fontSize.body, fontWeight: fontWeight.semibold, color: c.accentText },
     block: { gap: spacing.lg },
     section: { gap: spacing.md },
     sectionTitle: { fontSize: fontSize.bodyLarge, fontWeight: fontWeight.bold, color: c.textPrimary },
