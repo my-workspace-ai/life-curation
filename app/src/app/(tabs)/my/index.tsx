@@ -33,6 +33,7 @@ import { loadSavedPosts } from '@/lib/drawerClient';
 import { syncDrawerNudges } from '@/lib/drawerNudgeSync';
 import { dismissIntro, readIntroDismissed, readLastSeen, writeLastSeen } from '@/lib/drawerStorage';
 import { fadeBadgeLabel } from '@/lib/fading';
+import { filterNarrows } from '@/lib/firstDay';
 import { alertFailure } from '@/lib/haptics';
 import { THUMBNAIL_BUCKET, type SavedPlace, type SavedPost } from '@/lib/myPosts';
 import { importDoneTitle, importNoticeBox, NAVER_LIST_PRIVATE_AGAIN, type ImportNotice } from '@/lib/naverList';
@@ -317,8 +318,10 @@ function SavedList({ userId }: { userId: string }) {
     : (posts ?? []).map((post) => ({ key: post.id, post }));
   const spots = useMemo(() => mapSpots(hits), [hits]);
   const chipCount = [activeTiming, activeVisit, activeCategory, activeRegion].filter((v) => v !== null).length;
-  const showChips = filtersOpen;
   const placeCount = useMemo(() => savedSpots(posts ?? []).length, [posts]);
+  // 칩을 골라도 목록이 그대로면(장소 1곳, 모두 같은 동네·카테고리·방문 상태) 필터 버튼을 숨긴다 (lib/firstDay.ts)
+  const showFilter = filterNarrows([timings, visits, categories, regions], placeCount, chipCount > 0);
+  const showChips = filtersOpen && showFilter;
   const toggleExpanded = (id: string) =>
     setExpandedPosts((prev) => {
       const next = new Set(prev);
@@ -515,7 +518,7 @@ function SavedList({ userId }: { userId: string }) {
             <Text style={styles.filterButtonText}>{onMap ? '목록' : '지도'}</Text>
           </PressableScale>
         ) : null}
-        {timings.length + visits.length + categories.length + regions.length > 0 ? (
+        {showFilter ? (
           <PressableScale
             feedback="chip"
             haptic={null}

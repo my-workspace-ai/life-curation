@@ -12,6 +12,7 @@ import { devLog } from '@/lib/devLog';
 import { useSession } from '@/lib/auth';
 import { loadSavedPosts } from '@/lib/drawerClient';
 import { extractFirstUrl } from '@/lib/extractUrl';
+import { HOME_INTRO } from '@/lib/firstDay';
 import { alertFailure } from '@/lib/haptics';
 import { loadErrorText } from '@/lib/loadError';
 import type { SavedPost } from '@/lib/myPosts';
@@ -29,7 +30,7 @@ let remembered: { uid: string; posts: SavedPost[] } | null = null;
  * 홈의 주요 행동은 "영상 링크로 장소 찾기" 하나다 (docs/product/ux-simplify.md 3-1절).
  * 같이 갈 곳 정하기(문장 추천·투표)는 "같이 가기" 탭으로 옮겼다.
  * 링크 칸을 맨 위에 두고 다음 할 일은 그 아래에 둔다 (할 일을 늦게 읽어도 링크 칸이 밀려 내려가지 않는다).
- * 소개 문구와 설명은 처음 쓰는 사람(로그인 전, 저장 0개)에게만 보인다.
+ * 소개 문구와 설명은 처음 쓰는 사람(로그인 전, 저장 0개)에게만 보인다. 첫날에는 "저장하면 잊기 전에 알려 드려요" 하나만 전한다 (lib/firstDay.ts).
  * 처음 쓰는 사람에게는 링크 칸을 먼저 보여 준다. 당기면 저장한 곳과 다음 할 일을 새로 읽는다.
  * 저장했는지 확인하기 전이거나 읽지 못하면 소개 문구를 보이지 않는다.
  */
@@ -104,10 +105,12 @@ export default function Home() {
         <ClipboardSuggestion />
         {first ? (
           <View style={styles.hero}>
-            <Text style={styles.title} accessibilityRole="header">
-              본 영상 속 장소를{'\n'}한 번에 정리해요
+            <Text style={styles.title} accessibilityRole="header" lineBreakStrategyIOS="hangul-word">
+              {HOME_INTRO.title}
             </Text>
-            <Text style={styles.subtitle}>쇼츠, 릴스, 틱톡 링크를 넣으면 캡션에서 장소를 찾아 카드로 보여 드려요.</Text>
+            <Text style={styles.subtitle} lineBreakStrategyIOS="hangul-word">
+              {HOME_INTRO.body}
+            </Text>
           </View>
         ) : null}
 

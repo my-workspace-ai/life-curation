@@ -24,6 +24,7 @@ import {
   type SignedRegion,
 } from '@/lib/polls';
 import { planRoute, pollRoute } from '@/lib/directPlan';
+import { pickToolsOpen, pickToolsToggle } from '@/lib/pollPickEdit';
 import { planSaved } from '@/lib/planReminderSync';
 import { sharePoll } from '@/lib/pollShare';
 import { toPostPhotos } from '@/lib/postPhotos';
@@ -37,7 +38,8 @@ const pinnedHint = (kind: HandoffKind, count: number): string => `${handoffLabel
 type Notice = { title: string; message: string; at: 'find' | 'send' };
 
 /**
- * 추천 받기 (/poll/new): 문장 → "추천 받기" 한 번 → 후보(빼기·바꾸기) → "투표로 보내기"(링크 + 공유 창) → /poll/[id].
+ * 추천 받기 (/poll/new): 문장 → "추천 받기" 한 번 → 추천이 고른 후보 → "투표로 보내기"(링크 + 공유 창) → /poll/[id].
+ * 후보의 바꾸기·빼기·하나 더 넣기는 "후보 고치기"를 눌렀을 때만 보인다 (후보가 모자라면 저절로 펼친다, lib/pollPickEdit.ts).
  * "추천 받기"는 새 문장이면 parse 로 조건을 찾고 지역이 있으면 이어서 recommend 를 부른다. 이미 읽은 문장이면 조건으로 바로 추천받는다.
  * 조건 칩은 접어 두고 한 줄 요약만 보인다. 지역을 찾지 못했거나 직접 고르려 할 때만 펼친다 (docs/product/ux-simplify.md 7-1절).
  * 문장은 조건을 찾을 때만 사용한다. 다른 조건으로 고른 후보를 보내지 않도록 조건을 바꾸면 후보를 지운다.
@@ -86,6 +88,8 @@ function NewPoll({ userId }: { userId: string }) {
   const parsed = useRef<string | null>(draft?.picks ? draft.text : null);
   const [error, setError] = useState<Notice | null>(null);
   const [picks, setPicks] = useState<Picks | null>(draft?.picks ?? null);
+  /** "후보 고치기"를 눌러 바꾸기·빼기를 펼쳤는지. 새 후보를 받으면 다시 접는다 */
+  const [fixing, setFixing] = useState(false);
   const [area, setArea] = useState<string | null>(draft?.area ?? null);
   /** 후보와 함께 받은 제목 지역. create 에 그대로 보낸다 */
   const [region, setRegion] = useState<SignedRegion | null>(draft?.region ?? null);
@@ -167,6 +171,7 @@ function NewPoll({ userId }: { userId: string }) {
       return;
     }
     revealPicks.current = true;
+    setFixing(false);
     setPicks(next);
   }, []);
 
@@ -380,6 +385,8 @@ function NewPoll({ userId }: { userId: string }) {
   /** 저장한 한 곳만 남았으면 투표 없이 보낼 수 있다 */
   const onlyId = count === 1 ? picks?.picked[0].place_id ?? null : null;
   const savedCount = picks?.picked.filter((c) => c.source === 'saved').length ?? 0;
+  const tools = pickToolsOpen(fixing, count);
+  const toolsToggle = pickToolsToggle(fixing, count);
 
   const notice = (at: Notice['at']) => (error?.at === at ? <Message tone="error" title={error.title} body={error.message} /> : null);
 
@@ -479,11 +486,12 @@ function NewPoll({ userId }: { userId: string }) {
           {kakao !== 'ok' ? <Text style={styles.hint}>카카오 검색 결과를 모두 가져오지 못해 찾은 곳만 보여 드려요.</Text> : null}
           {picks.picked.map((c, i) => (
             <PollPlaceCard key={`${c.source}-${c.place_id ?? c.place_name}-${c.address ?? ''}`} place={c} line={candidateLine(c) || undefined} photo={c.place_id ? photos.get(c.place_id) : null} badge={pinned.some((p) => p.place_id === c.place_id) ? handoffLabel(start.kind) : c.source === 'saved' ? '저장한 곳' : undefined}>
-              <TextLink label="바꾸기" a11y={`${c.place_name} 다른 곳으로 바꾸기`} disabled={busy !== null || picks.spares.length === 0} onPress={() => drop(c, swapPick(picks, i))} />
-              <TextLink label="빼기" a11y={`${c.place_name} 후보에서 빼기`} disabled={busy !== null} onPress={() => drop(c, removePick(picks, i))} />
+              {tools ? <TextLink label="바꾸기" a11y={`${c.place_name} 다른 곳으로 바꾸기`} disabled={busy !== null || picks.spares.length === 0} onPress={() => drop(c, swapPick(picks, i))} /> : null}
+              {tools ? <TextLink label="빼기" a11y={`${c.place_name} 후보에서 빼기`} disabled={busy !== null} onPress={() => drop(c, removePick(picks, i))} /> : null}
             </PollPlaceCard>
           ))}
-          {count < OPTIONS_MAX && picks.spares.length > 0 ? <Button label="후보 하나 더 넣기" variant="secondary" disabled={busy !== null} onPress={() => setPicks(addPick(picks))} /> : null}
+          {toolsToggle ? <LinkRow><ActionLink label={toolsToggle.label} accessibilityLabel={toolsToggle.a11y} disabled={busy !== null} onPress={() => setFixing((v) => !v)} /></LinkRow> : null}
+          {tools && count < OPTIONS_MAX && picks.spares.length > 0 ? <Button label="후보 하나 더 넣기" variant="secondary" disabled={busy !== null} onPress={() => setPicks(addPick(picks))} /> : null}
           {count < OPTIONS_MIN ? <Text style={styles.hint}>투표로 보내려면 후보가 {OPTIONS_MIN}곳 이상 있어야 해요.</Text> : null}
           {onlyId ? <Button label="같이 가자고 하기" disabled={busy !== null} onPress={() => router.push(planRoute({ placeId: onlyId }, friend?.id ?? null) as never)} /> : null}
           <Text style={styles.hint}>링크를 받은 사람은 장소의 이름, 주소, 종류, 지도 링크를 볼 수 있어요. 내 이름과 메모, 저장한 영상은 보이지 않아요.</Text>

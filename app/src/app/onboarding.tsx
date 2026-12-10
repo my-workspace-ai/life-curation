@@ -22,6 +22,7 @@ import { authDeps, useSession } from '@/lib/auth';
 import { extractFirstUrl } from '@/lib/extractUrl';
 import type { FriendError, FriendState } from '@/lib/friends';
 import { friendsApi } from '@/lib/friendsApi';
+import { ONBOARDING_INTRO, ONBOARDING_INVITE } from '@/lib/firstDay';
 import { haptic } from '@/lib/haptics';
 import { naverEntryVisible } from '@/lib/naverList';
 import { ONBOARDING_STEPS, sampleAnalyzePath } from '@/lib/onboarding';
@@ -136,7 +137,7 @@ export default function OnboardingScreen() {
             <Illustration>
               <FeedIllustration active />
             </Illustration>
-            <Copy title="영상에서 본 곳을 저장하고, 친구와 둘 다 찜한 곳에 같이 가요" body="시들기 전에, 같이 가요." />
+            <Copy title={ONBOARDING_INTRO.title} body={ONBOARDING_INTRO.body} />
             <View style={styles.actions}>
               {userId || !authAvailable ? (
                 <Button label="다음" onPress={() => goTo(1)} />
@@ -163,7 +164,7 @@ export default function OnboardingScreen() {
           </>
         ) : (
           <>
-            <Copy title="이제 친구에게 보내 볼까요" body="친구가 링크를 열고 수락하면 바로 연결되고, 둘 다 찜한 곳이 보여요." />
+            <Copy title={ONBOARDING_INVITE.title} body={ONBOARDING_INVITE.body} />
             {userId ? <InviteFriend key={userId} onDone={finish} /> : authAvailable ? <FriendLogin label="카카오로 로그인하고 보내기" /> : null}
             <Link label="건너뛰고 시작하기" onPress={finish} />
           </>

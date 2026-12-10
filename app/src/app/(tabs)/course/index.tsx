@@ -24,16 +24,18 @@ import {
   type SavedCourse,
 } from '@/lib/course';
 import { authDeps } from '@/lib/auth';
+import { canPlanCourse, friendsInProgress, inboxHasItems, TOGETHER_LOGIN_BODY, TOGETHER_STARTER, togetherView } from '@/lib/firstDay';
 import type { FriendState } from '@/lib/friends';
 import { friendsApi } from '@/lib/friendsApi';
 import { homeOverlapLine, withNames } from '@/lib/homeNext';
 import { ownCoursesReady } from '@/lib/ownCoursesStore';
 import { loosePlans, planDateOf, planName, pollsClient, pollsReady, decidedPlaceIds, putHandoffPrompt, readPollDraft, withPollsAuth, type OwnerPoll } from '@/lib/polls';
 import { readVisits } from '@/lib/pollVisits';
+import { selectPostsWithFallback, toSavedPosts } from '@/lib/myPosts';
 import { peekInbox } from '@/lib/receivedApi';
 import { cancelledCourseIds, changedPlans, receivedRoute, receivedTimes } from '@/lib/receivedPlans';
 import { timedStops, whenLabel } from '@/lib/planTime';
-import { supabase } from '@/lib/supabase';
+import { SUPABASE_URL, supabase } from '@/lib/supabase';
 import { useForegroundFocus } from '@/lib/useForegroundFocus';
 import { fontSize, fontWeight, lineHeight, radius, spacing, type Colors } from '@/theme/tokens';
 import { useTheme, useThemedStyles } from '@/theme/useTheme';
@@ -41,6 +43,7 @@ import { useTheme, useThemedStyles } from '@/theme/useTheme';
 /**
  * 같이 가기 탭 (/course, 이전 이름 "코스"): 주요 행동은 "코스 만들기" 하나다. 문장 추천·투표는 글자 링크,
  * 친구와 투표·약속 목록은 한 카드의 두 줄로 들어간다. 아래에 보낸 약속·다가오는 코스·지난 코스 목록 (docs/product/ux-simplify.md 3-3절).
+ * 코스를 짤 저장 장소(좌표 있는 안 간 곳)가 없으면 안내 한 장과 "장소 저장하러 가기"만 보이고, 진행 중인 친구·투표·약속 줄만 남긴다 (lib/firstDay.ts togetherView).
  * courses(+course_stops·reviews)는 supabase-js 로 직접 읽는다 (RLS: 본인 행만). 코스를 누르면 /course/[id].
  * 설계: docs/product/course-and-review.md 7절.
  */
@@ -89,16 +92,21 @@ function CourseLogin() {
       alwaysBounceVertical={false}
     >
       <View style={styles.card}>
-        <Text style={styles.title} accessibilityRole="header">
+        <Text style={styles.title} accessibilityRole="header" lineBreakStrategyIOS="hangul-word">
           저장한 곳에{'\n'}같이 가요
         </Text>
-        <Text style={styles.muted}>카카오로 로그인하면 저장한 동네로 하루 코스를 짜고, 친구에게 보내 약속을 잡을 수 있어요.</Text>
+        <Text style={styles.muted} lineBreakStrategyIOS="hangul-word">
+          {TOGETHER_LOGIN_BODY}
+        </Text>
         <KakaoLoginButton onPress={onLogin} loading={busy} />
       </View>
       {error ? <Message tone="error" title="로그인하지 못했어요" body={error} /> : null}
     </ScrollView>
   );
 }
+
+/** 코스를 짤 수 있는지. 탭을 다시 열 때 안내와 목록이 바뀌어 보이지 않게 앱이 켜져 있는 동안 기억한다 */
+let rememberedPlan: { uid: string; canPlan: boolean } | null = null;
 
 function CourseList() {
   const { colors } = useTheme();
@@ -121,20 +129,41 @@ function CourseList() {
   const [draftLabel, setDraftLabel] = useState<string | null>(null);
   const [error, setError] = useState<{ title: string; message: string } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  /** 코스를 짤 저장 장소가 있는지. null = 아직 모르거나 읽지 못함 (그때는 아무것도 숨기지 않는다) */
+  const [plan, setPlan] = useState<{ uid: string; canPlan: boolean } | null>(rememberedPlan);
+  const canPlan = plan !== null && plan.uid === userId ? plan.canPlan : null;
+  /** 보낸 투표 수와 받은 약속·투표가 있는지 (코스를 짤 수 없을 때도 진행 중인 줄을 남기려고) */
+  const [ownPolls, setOwnPolls] = useState(0);
+  const [received, setReceived] = useState(false);
 
   const turn = useRef(0);
   const load = useCallback(async () => {
     if (!supabase) return;
     const mine = ++turn.current;
     const client = supabase;
-    const { data, error: e } = await selectCoursesWithFallback((select) =>
-      client
-        .from('courses')
-        .select(select)
-        .order('created_at', { ascending: false })
-        .order('position', { referencedTable: 'course_stops', ascending: true }),
-    );
+    // 코스를 짤 수 있는지는 코스 만들기 화면(/course/new)과 같은 기준으로 본다 (lib/firstDay.ts canPlanCourse)
+    const postsRead = selectPostsWithFallback((select) =>
+      client.from('posts').select(select).order('created_at', { ascending: false }).order('position', { referencedTable: 'places', ascending: true }),
+    ).catch(() => null);
+    const [{ data, error: e }, postsResult] = await Promise.all([
+      selectCoursesWithFallback((select) =>
+        client
+          .from('courses')
+          .select(select)
+          .order('created_at', { ascending: false })
+          .order('position', { referencedTable: 'course_stops', ascending: true }),
+      ),
+      postsRead,
+    ]);
     if (mine !== turn.current) return;
+    let plannable: boolean | null = null;
+    if (userId !== null && postsResult && !postsResult.error) {
+      plannable = canPlanCourse(toSavedPosts(postsResult.data, SUPABASE_URL));
+      rememberedPlan = { uid: userId, canPlan: plannable };
+      setPlan(rememberedPlan);
+    } else if (postsResult?.error) {
+      console.log(`[course] posts error=${postsResult.error.message}`);
+    }
     if (e) {
       console.log(`[course] list error=${e.message}`);
       setError(describeCourseError(classifyCourseError(e)));
@@ -158,13 +187,17 @@ function CourseList() {
       if (!isReady) return;
       const r = await withPollsAuth((t) => pollsClient.mine(t), authDeps);
       if (mine !== turn.current || !r.ok) return;
+      setOwnPolls(r.polls.length);
       const [visits] = await Promise.all([readVisits(decidedPlaceIds(r.polls)), ownCoursesReady()]);
       if (mine !== turn.current) return;
       const loose = loosePlans(r.polls, visits, data);
       setPlans(loose);
     })().catch(() => undefined);
-    const box = list.some((c) => c.receivedToken && c.status === 'planned') ? await peekInbox().catch(() => null) : null;
-    if (mine !== turn.current || !box) return;
+    // 코스를 짤 수 없을 때도 받은 약속이 있으면 "투표와 약속" 줄을 남기려고 읽는다
+    const box = plannable === false || list.some((c) => c.receivedToken && c.status === 'planned') ? await peekInbox().catch(() => null) : null;
+    if (mine !== turn.current) return;
+    setReceived(inboxHasItems(box));
+    if (!box) return;
     setChanged(new Set(changedPlans(box).map((p) => p.courseId)));
     setCancelled(cancelledCourseIds(box));
     setTimes(receivedTimes(box));
@@ -183,6 +216,9 @@ function CourseList() {
   const upcoming = split.upcoming.filter((c) => !isCancelled(c));
   const past = split.past.filter((c) => !isCancelled(c) || c.status === 'done');
   const ended = [...split.upcoming, ...split.past].filter((c) => isCancelled(c) && c.status !== 'done');
+  const view = togetherView({ canPlan, pollsReady: ready, friends: friendsInProgress(friendState), ownPolls, received, pollDraft: draftLabel !== null });
+  /** 처음 읽기 전에는 안내와 목록 중 무엇을 보일지 몰라 머리 카드를 그리지 않는다 (바뀌어 보이지 않게) */
+  const known = canPlan !== null || courses !== null || error !== null;
 
   return (
     <ScrollView
@@ -192,32 +228,41 @@ function CourseList() {
       contentContainerStyle={styles.padded}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.accent} colors={[colors.accent]} />}
     >
-      <View style={styles.card}>
-        <Text style={styles.title} accessibilityRole="header">
-          저장한 곳에{'\n'}같이 가요
-        </Text>
-        <Text style={styles.muted}>저장한 동네로 하루 코스를 짜고, 친구에게 보내 약속을 잡아요.</Text>
-        <Button label="코스 만들기" onPress={() => router.push('/course/new')} />
-        {ready ? (
-          <TextLink
-            label={draftLabel ?? '문장으로 추천 받고 투표 보내기'}
-            onPress={() => {
-              putHandoffPrompt('');
-              router.push('/poll/new');
-            }}
-          />
-        ) : null}
-      </View>
+      {!known ? null : view.starter ? (
+        <View style={styles.card}>
+          <Text style={styles.title} accessibilityRole="header" lineBreakStrategyIOS="hangul-word">
+            {TOGETHER_STARTER.title}
+          </Text>
+          <Text style={styles.muted} lineBreakStrategyIOS="hangul-word">
+            {TOGETHER_STARTER.body}
+          </Text>
+          <Button label={TOGETHER_STARTER.button} onPress={() => router.navigate('/')} accessibilityHint="홈에서 영상 링크로 장소를 찾아 저장해요" />
+          {view.pollLink ? <PollLink label={draftLabel} /> : null}
+        </View>
+      ) : (
+        <View style={styles.card}>
+          <Text style={styles.title} accessibilityRole="header" lineBreakStrategyIOS="hangul-word">
+            저장한 곳에{'\n'}같이 가요
+          </Text>
+          <Text style={styles.muted} lineBreakStrategyIOS="hangul-word">
+            저장한 동네로 하루 코스를 짜고, 친구에게 보내 약속을 잡아요.
+          </Text>
+          <Button label="코스 만들기" onPress={() => router.push('/course/new')} />
+          {view.pollLink ? <PollLink label={draftLabel} /> : null}
+        </View>
+      )}
 
-      <Card style={styles.hub}>
-        <FriendRow label="친구" value={homeOverlapLine(friendState)} hint="친구를 연결하고 둘 다 찜한 곳을 봐요" onPress={() => router.push('/friends')} />
-        {ready ? (
-          <>
-            <Divider />
+      {known && (view.friendRow || view.pollRow) ? (
+        <Card style={styles.hub}>
+          {view.friendRow ? (
+            <FriendRow label="친구" value={homeOverlapLine(friendState)} hint="친구를 연결하고 둘 다 찜한 곳을 봐요" onPress={() => router.push('/friends')} />
+          ) : null}
+          {view.friendRow && view.pollRow ? <Divider /> : null}
+          {view.pollRow ? (
             <FriendRow label="투표와 약속" value="보낸 투표와 친구에게 받은 약속을 봐요." hint="투표와 약속 목록을 열어요" onPress={() => router.push('/poll')} />
-          </>
-        ) : null}
-      </Card>
+          ) : null}
+        </Card>
+      ) : null}
 
       {error ? (
         <Message tone="error" title={error.title} body={error.message}>
@@ -227,7 +272,7 @@ function CourseList() {
 
       {courses === null && !error ? <ActivityIndicator color={colors.accent} accessibilityLabel="코스 불러오는 중" /> : null}
 
-      {courses !== null && courses.length === 0 && plans.length === 0 ? (
+      {view.emptyNote && courses !== null && courses.length === 0 && plans.length === 0 ? (
         <Text style={styles.muted}>아직 만든 코스가 없어요.</Text>
       ) : null}
 
@@ -240,12 +285,25 @@ function CourseList() {
       {upcoming.length > 0 ? <Section title="다가오는 코스" courses={upcoming} changed={changed} cancelled={cancelled} times={times} /> : null}
       {past.length > 0 ? <Section title="지난 코스" courses={past} changed={changed} cancelled={cancelled} times={times} past /> : null}
       {ended.length > 0 ? <Section title="취소된 약속" courses={ended} changed={changed} cancelled={cancelled} times={times} /> : null}
-      <TextLink label="다른 사람 코스 둘러보기" onPress={() => router.push('/course/explore')} />
+      {known && view.explore ? <TextLink label="다른 사람 코스 둘러보기" onPress={() => router.push('/course/explore')} /> : null}
     </ScrollView>
   );
 }
 
 const NOOP = () => {};
+
+/** 문장 추천·투표로 가는 글자 링크. 쓰던 초안이 있으면 이어 가는 문구 */
+function PollLink({ label }: { label: string | null }) {
+  return (
+    <TextLink
+      label={label ?? '문장으로 추천 받고 투표 보내기'}
+      onPress={() => {
+        putHandoffPrompt('');
+        router.push('/poll/new');
+      }}
+    />
+  );
+}
 
 function Section({ title, courses, changed, cancelled, times, past = false }: { title: string; courses: SavedCourse[]; changed: ReadonlySet<string>; cancelled: ReadonlySet<string>; times: ReadonlyMap<string, string>; past?: boolean }) {
   const styles = useThemedStyles(makeStyles);

@@ -220,3 +220,70 @@ export function createParkingCache() {
 }
 
 export type ParkingCache = ReturnType<typeof createParkingCache>;
+
+// ---------------------------------------------------------------- 한 곳 고르기
+
+/** 요금을 비교하는 주차 시간 (서버 _shared/parking.ts COMPARE_MINUTES 와 같다) */
+const COMPARE_MINUTES = 120;
+/** 장소에서 이 거리 안이면 더 싼 곳을 먼저 보여 준다 (걸어서 5분쯤, 분당 80m) */
+export const CHEAPER_WALK_M = 400;
+/** 더 싼 곳이 더 멀 때, 2시간 요금이 이만큼 이상 싸야 먼저 보여 준다 */
+export const CHEAPER_SAVING_WON = 1000;
+
+/** 2시간 요금 (원). 무료 0, 계산할 수 없으면 null. 하루 최대가 있으면 그 이하 (서버 twoHourWon 과 같은 계산) */
+export function twoHourWon(fee: ParkingFee | null): number | null {
+  if (!fee) return null;
+  if (fee.free) return 0;
+  const { basic_minutes: bm, basic_won: bw, extra_minutes: em, extra_won: ew, day_won: dw } = fee;
+  if (bm === null || bw === null) return null;
+  let won: number;
+  if (bm >= COMPARE_MINUTES) won = bw;
+  else if (em !== null && em > 0 && ew !== null) won = bw + Math.ceil((COMPARE_MINUTES - bm) / em) * ew;
+  else return null;
+  return dw !== null && dw > 0 ? Math.min(won, dw) : won;
+}
+
+export interface ParkingChoice {
+  /** 먼저 보여 줄 한 곳 */
+  main: ParkingLot;
+  /** "다른 주차장"을 눌러야 보이는 곳. 없으면 null */
+  other: ParkingLot | null;
+  /** other 가 main 보다 어떤 점이 나은지. 링크 글자에 쓴다 */
+  otherIs: 'cheaper' | 'closer' | null;
+}
+
+/**
+ * 주차장 한 곳만 보여 주고 나머지는 접는다.
+ * 더 싼 곳(cheaper)을 먼저 보여 주는 경우:
+ *   - 가까운 곳(best)보다 멀지 않을 때, 또는
+ *   - 장소에서 400m(걸어서 5분쯤) 안이고 2시간 요금이 1,000원 이상 쌀 때.
+ * 그 밖에는 가까운 곳을 먼저 보여 준다. 더 싼 곳의 거리를 모르면 가까운 곳이다.
+ * best 가 없으면 null.
+ */
+export function chooseParking(spot: ParkingSpot | null | undefined): ParkingChoice | null {
+  const best = spot?.best;
+  if (!best) return null;
+  const cheaper = spot.cheaper;
+  if (!cheaper) return { main: best, other: null, otherIs: null };
+  const far = cheaper.distance_m;
+  const near = best.distance_m;
+  const bestWon = twoHourWon(best.fee);
+  const cheaperWon = twoHourWon(cheaper.fee);
+  // 서버가 더 싸다고 준 곳이라 요금을 계산하지 못하면 차이는 모른다고 본다
+  const saving = bestWon !== null && cheaperWon !== null ? bestWon - cheaperWon : null;
+  const notFarther = far !== null && near !== null && far <= near;
+  const worthWalk = far !== null && far <= CHEAPER_WALK_M && saving !== null && saving >= CHEAPER_SAVING_WON;
+  return notFarther || worthWalk ? { main: cheaper, other: best, otherIs: 'closer' } : { main: best, other: cheaper, otherIs: 'cheaper' };
+}
+
+/** 접힌 링크 글자. 펼쳤으면 "다른 주차장 접기" */
+export function otherParkingLabel(otherIs: 'cheaper' | 'closer', open: boolean): string {
+  if (open) return '다른 주차장 접기';
+  return otherIs === 'cheaper' ? '더 싼 주차장 보기' : '더 가까운 주차장 보기';
+}
+
+/** 펼친 줄. 더 싼 곳이면 "근처 ○○이 더 싸요 (요금)", 더 가까운 곳이면 "더 가까운 곳 · 이름 120m · 공영 · 요금" */
+export function otherParkingLine(lot: ParkingLot, otherIs: 'cheaper' | 'closer'): string {
+  if (otherIs === 'cheaper') return cheaperLine(lot);
+  return `더 가까운 곳 · ${parkingLine(lot).replace(/^주차 · /, '')}`;
+}

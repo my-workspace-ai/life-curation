@@ -5,11 +5,11 @@ import { useReducedMotion } from 'react-native-reanimated';
 
 import { Button } from '@/components/Button';
 import { ChoiceChips, type Choice } from '@/components/ChoiceChips';
-import { DateChips } from '@/components/DateChips';
 import { CourseMapPreview } from '@/components/CourseMap';
 import { DraftAddLinks, DraftStopLinks } from '@/components/CourseDraftList';
 import { CourseStopRow } from '@/components/CourseStopRow';
 import { KeyboardBlock, KeyboardFormScroll } from '@/components/KeyboardForm';
+import { LinkRow, TextLink } from '@/components/friends/FriendUi';
 import { LoginPrompt } from '@/components/LoginPrompt';
 import { ParkingLine } from '@/components/ParkingLine';
 import { Message } from '@/components/Message';
@@ -18,9 +18,7 @@ import { hasCarOfTransport, initialTransport, shouldAskHasCar, type HasCar } fro
 import { hasCarStore, useHasCar } from '@/lib/carPreferenceStore';
 import {
   classifyCourseError,
-  COURSE_TITLE_MAX,
   courseRegions,
-  defaultCourseTitle,
   describeCourseError,
   SAVE_COURSE_RPC,
   saveCourseArgs,
@@ -37,7 +35,8 @@ import {
   type Transport,
 } from '@/lib/course';
 import { courseMapVisible, courseTotalLabel, previewNotice } from '@/lib/courseMap';
-import { draftOfPlan, newCourseDraft, planWithDraft, swapPool, usableDraft, type EditablePlan } from '@/lib/courseDraft';
+import { draftOfPlan, newCourseDraft, planWithDraft, swapPool, usableDraft, type EditablePlan, type PlannedInputs } from '@/lib/courseDraft';
+import { courseSummary, needsReplan, planInputs, plannedOfDraft, shouldAutoPlan, shouldPlanOnRegion } from '@/lib/courseQuick';
 import { haptic } from '@/lib/haptics';
 import { selectPostsWithFallback, toSavedPosts, type SavedPost } from '@/lib/myPosts';
 import { describePlacesFailure, placesClient, withPlacesAuth } from '@/lib/placesClient';
@@ -56,12 +55,16 @@ const PARTY_CHOICES: Choice[] = [
 ];
 
 /**
- * 코스 만들기 (/course/new): 동네 → 후보 장소 → 칸(점심·볼거리·카페·저녁) → 이동수단 → 날짜·인원 → "코스 짜기"
- * → 미리보기(순서·직선 거리·지도, 칸마다 바꾸기·빼기) → 제목 → "이 코스 저장"(rpc/save_course) → /course/[id].
+ * 코스 만들기 (/course/new). 입력을 먼저 받지 않고 완성된 코스부터 보여 준다 (docs/product/ux-simplify.md 9절).
+ * - 열 때: 이어서 볼 코스(newCourseDraft)가 있으면 그대로 보여 주고, 없으면 저장한 곳이 가장 많은 동네로 한 번 짠다.
+ *   이동수단은 기억한 값(lc.hasCar, 처음이면 걷기)이고 취향은 보내지 않는다 (AI 한도를 쓰지 않게).
+ * - 맨 위: 동네 칩 한 줄(누르면 그 동네로 바로 다시 짠다) + "점심·볼거리·카페·저녁 · 걸어서" 요약 + "바꾸기".
+ *   "바꾸기"를 누르면 코스 구성·이동수단·인원·취향이 펼쳐진다. 짠 코스와 값이 다르면 "다시 짜기"를 보인다(취향 포함).
+ *   펼친 값을 바꿔도 미리보기는 지우지 않고, 저장은 마지막으로 짠 코스로 한다.
+ * - 결과: 순서·직선 거리·지도, 칸마다 바꾸기·빼기·추가. 처음 한 번만 결과 머리 아래에서 "차로 다니세요?"를 묻고,
+ *   답하면 기기에 기억하고(lc.hasCar) 그 이동수단으로 다시 짠다. 자동차 코스면 주차장 한 줄을 붙인다 (places parking action).
+ * - 저장: 이름 칸 없이 기본 이름("성수 코스")으로 "이 코스 저장"(rpc/save_course) → /course/[id]. 날짜는 코스 상세 ⋯에서 정한다.
  * 코스는 places 함수 course action 이 규칙 기반으로 짠다 (docs/api-contract.md "코스 만들기 — course action").
- * 입력을 바꾸면 미리보기를 지운다 (다른 입력으로 짠 코스를 저장하지 않게).
- * 처음 열면 이동수단 위에서 "차로 다니세요?"를 한 번 묻고 기기에 기억한다(lc.hasCar). 칩으로 바꿔도 기억한다.
- * 자동차 코스면 첫 장소와 차로 오는 장소 아래에 주차장 한 줄을 붙인다 (places 함수 parking action).
  */
 export default function NewCourseScreen() {
   const session = useSession();
@@ -126,37 +129,27 @@ function CourseForm({ userId, posts, hasCar }: { userId: string; posts: SavedPos
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
 
+  // 날짜는 이 화면에서 고르지 않는다. 후보는 오늘 기준으로 고른다
+  const regions = useMemo(() => courseRegions(posts, null), [posts]);
+  const none = regions.length === 0;
+
   // 뒤로 밀어 떠났다 와도 고르던 값과 짠 코스를 이어서 보여 준다
-  const [draft] = useState(() => {
-    const today = localDateString(new Date());
-    const kept = newCourseDraft.read(userId);
-    return usableDraft(kept, courseRegions(posts, kept?.date && kept.date >= today ? kept.date : null), today);
-  });
-  const [date, setDate] = useState<string | null>(draft?.date ?? null);
-  // 고른 날짜 전에 끝나는 곳은 후보에서 빠진다
-  const regions = useMemo(() => courseRegions(posts, date), [posts, date]);
-  const none = useMemo(() => courseRegions(posts).length === 0, [posts]);
+  const [draft] = useState(() => usableDraft(newCourseDraft.read(userId), regions, localDateString(new Date())));
+  // 이어서 본 코스에 날짜가 있었으면 그대로 저장에 넘긴다 (새로 짜는 코스는 날짜 없음)
+  const date = draft?.date ?? null;
   const [region, setRegion] = useState<string | null>(draft?.region ?? regions[0]?.region ?? null);
-  const [excluded, setExcluded] = useState<ReadonlySet<string>>(() => new Set(draft?.excluded ?? []));
   const [slots, setSlots] = useState<ReadonlySet<CourseSlot>>(() => new Set(draft?.slots ?? SLOT_ORDER));
   const [transport, setTransport] = useState<Transport>(() => initialTransport(draft?.transport, hasCar));
-  // 처음 한 번만 묻는다. 답하거나 칩을 누르면 닫는다
-  const [askCar, setAskCar] = useState(() => shouldAskHasCar(hasCar, draft !== null));
-  const stackAsk = useWindowDimensions().fontScale >= segmentControl.stackFontScale;
-  const pickTransport = (t: Transport) => {
-    setTransport(t);
-    setAskCar(false);
-    void hasCarStore.set(hasCarOfTransport(t));
-  };
-  const answerCar = (yes: boolean) => {
-    haptic('selection');
-    setTransport(yes ? 'car' : 'walk');
-    setAskCar(false);
-    void hasCarStore.set(yes);
-  };
   const [party, setParty] = useState<string>(draft?.party ?? '');
   const [taste, setTaste] = useState(draft?.taste ?? '');
   const [plan, setPlan] = useState<EditablePlan | null>(draft?.plan ?? null);
+  /** plan 을 짠 값. 펼친 값과 다르면 "다시 짜기"를 보인다 */
+  const [planned, setPlanned] = useState<PlannedInputs | null>(() => plannedOfDraft(draft));
+  /** "바꾸기"로 펼친 상태 */
+  const [open, setOpen] = useState(false);
+  // 처음 한 번만 묻는다. 답하거나 이동수단 칩을 누르면 닫는다
+  const [askCar, setAskCar] = useState(() => shouldAskHasCar(hasCar, draft !== null));
+  const stackAsk = useWindowDimensions().fontScale >= segmentControl.stackFontScale;
   const scroll = useRef<ScrollViewInstance | null>(null);
   const reveal = useRef(false);
   const reduced = useReducedMotion();
@@ -164,37 +157,23 @@ function CourseForm({ userId, posts, hasCar }: { userId: string; posts: SavedPos
   const [planTurn, setPlanTurn] = useState(0);
   const [planning, setPlanning] = useState(false);
   const [planError, setPlanError] = useState<{ title: string; message: string } | null>(null);
-  const [title, setTitle] = useState(draft?.title ?? '');
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<{ title: string; message: string } | null>(null);
+  /** 마지막으로 짜려던 값 ("다시 시도") */
+  const lastAttempt = useRef<PlannedInputs | null>(null);
+  /** 늦게 온 응답이 새 요청의 결과를 덮지 않게 */
+  const turn = useRef(0);
 
-  const current = regions.find((r) => r.region === region) ?? null;
-  const placeIds = (current?.places ?? []).map((p) => p.id).filter((id) => !excluded.has(id));
-
-  // 입력이 바뀌면 미리보기를 지운다
-  const opened = useRef(false);
-  useEffect(() => {
-    // 처음 그릴 때는 이어서 보여 주는 코스를 지우지 않는다
-    if (!opened.current) {
-      opened.current = true;
-      return;
-    }
-    setPlan(null);
-    setPlanError(null);
-    setSaveError(null);
-  }, [region, excluded, slots, transport, taste]);
-
-  // 날짜를 바꿔 빠진 곳이 짠 코스에 있으면 다시 짜게 한다
-  useEffect(() => {
-    const ids = new Set(current?.places.map((p) => p.id));
-    setPlan((p) => (p?.stops.some((s) => s.place_id !== null && !ids.has(s.place_id)) ? null : p));
-  }, [current, plan]);
+  const placesOf = (name: string | null) => regions.find((r) => r.region === name)?.places ?? [];
+  const plannedRegion = planned?.region ?? region;
+  const plannedPlaces = placesOf(plannedRegion);
+  const plannedIds = plannedPlaces.map((p) => p.id);
 
   // 고르던 값을 기억한다. 저장한 뒤에는 지운다
   const saved = useRef(false);
   const touched = useRef(draft !== null);
   const latest = useRef<Parameters<typeof newCourseDraft.keep>[1] | null>(null);
-  latest.current = { region, excluded: [...excluded], slots: [...slots], transport, date, party, taste, plan, title };
+  latest.current = { region, excluded: [], slots: [...slots], transport, date, party, taste, plan, title: '', planned };
   const initial = useRef(JSON.stringify(latest.current));
   touched.current = touched.current || JSON.stringify(latest.current) !== initial.current;
   useEffect(
@@ -204,6 +183,62 @@ function CourseForm({ userId, posts, hasCar }: { userId: string; posts: SavedPos
     },
     [userId],
   );
+
+  /** 결과나 오류 위치로 옮긴다 (펼친 칸 아래에 생길 때) */
+  const onResultLayout = (y: number) => {
+    if (!reveal.current) return;
+    reveal.current = false;
+    scroll.current?.scrollTo({ y: Math.max(0, y - spacing.lg), animated: !reduced });
+  };
+  const fail = (e: { title: string; message: string }, scrollTo: boolean) => {
+    reveal.current = scrollTo;
+    setPlanError(e);
+    AccessibilityInfo.announceForAccessibility(`${e.title}. ${e.message}`);
+  };
+
+  const runPlan = async (inputs: PlannedInputs, scrollTo: boolean) => {
+    const placeIds = placesOf(inputs.region).map((p) => p.id);
+    if (placeIds.length === 0 || inputs.slots.length === 0) return;
+    Keyboard.dismiss();
+    const mine = ++turn.current;
+    lastAttempt.current = inputs;
+    // 다른 동네로 짜면 이전 동네의 코스를 저장하지 않게 지운다
+    if (inputs.region !== planned?.region) {
+      setPlan(null);
+      setPlanned(null);
+    }
+    setPlanning(true);
+    setPlanError(null);
+    setSaveError(null);
+    const r = await withPlacesAuth((t) => placesClient.course(placeIds, inputs.slots, inputs.transport, t, inputs.taste || null), authDeps);
+    if (mine !== turn.current) return;
+    setPlanning(false);
+    if (!r.ok) {
+      const d = describePlacesFailure(r);
+      fail({ title: r.error.code === 'NOT_DEPLOYED' ? '코스 만들기를 아직 쓸 수 없어요' : d.title, message: d.message }, scrollTo);
+      return;
+    }
+    if (r.plan.stops.length === 0) {
+      fail({ title: '코스를 짜지 못했어요', message: '근처에서 맞는 가게를 찾지 못했어요. "바꾸기"에서 칸이나 이동수단을 바꿔 다시 짜 주세요.' }, scrollTo);
+      return;
+    }
+    reveal.current = scrollTo;
+    setPlanTurn((n) => n + 1);
+    setPlan({ ...r.plan, pool: swapPool(posts, new Set(placeIds), r.plan.stops, inputs.transport) });
+    setPlanned(inputs);
+    AccessibilityInfo.announceForAccessibility(`${inputs.region} 코스를 짰어요. ${r.plan.stops.map((s) => s.place_name).join(', ')}`);
+  };
+
+  // 이어서 볼 코스가 없으면 열자마자 한 번 짠다 (취향 없이)
+  const autoPlanned = useRef(false);
+  useEffect(() => {
+    if (autoPlanned.current) return;
+    autoPlanned.current = true;
+    if (!shouldAutoPlan({ resumedPlan: plan !== null, region, placeCount: placesOf(region).length, slotCount: slots.size }) || region === null) return;
+    void runPlan(planInputs({ region, slots, transport, taste }, false), false);
+    // 처음 한 번만
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   if (none) {
     return (
@@ -223,58 +258,50 @@ function CourseForm({ userId, posts, hasCar }: { userId: string; posts: SavedPos
     );
   }
 
-  const toggleSet = <T extends string>(set: ReadonlySet<T>, value: T): Set<T> => {
-    const next = new Set(set);
-    if (next.has(value)) next.delete(value);
-    else next.add(value);
-    return next;
-  };
+  const toggleSlot = (value: CourseSlot) =>
+    setSlots((set) => {
+      const next = new Set(set);
+      if (next.has(value)) next.delete(value);
+      else next.add(value);
+      return next;
+    });
 
-  /** 결과나 오류가 화면 아래에 생기므로 그 위치로 옮기고 낭독기에도 알린다 */
-  const onResultLayout = (y: number) => {
-    if (!reveal.current) return;
-    reveal.current = false;
-    scroll.current?.scrollTo({ y: Math.max(0, y - spacing.lg), animated: !reduced });
+  /** 동네 칩: 고른 동네를 다시 누르면 아무것도 하지 않는다 */
+  const pickRegion = (v: string) => {
+    if (!shouldPlanOnRegion(region, v)) return;
+    setRegion(v);
+    void runPlan(planInputs({ region: v, slots, transport, taste }, false), false);
   };
-  const fail = (e: { title: string; message: string }) => {
-    reveal.current = true;
-    setPlanError(e);
-    AccessibilityInfo.announceForAccessibility(`${e.title}. ${e.message}`);
+  const pickTransport = (t: Transport) => {
+    setTransport(t);
+    setAskCar(false);
+    void hasCarStore.set(hasCarOfTransport(t));
   };
-
-  const makePlan = async () => {
-    if (placeIds.length === 0 || slots.size === 0) return;
-    // 결과와 오류가 버튼 아래에 나온다
-    Keyboard.dismiss();
-    setPlanning(true);
-    setPlanError(null);
-    const orderedSlots = SLOT_ORDER.filter((s) => slots.has(s));
-    const tasteText = taste.trim() || null;
-    const r = await withPlacesAuth((t) => placesClient.course(placeIds, orderedSlots, transport, t, tasteText), authDeps);
-    setPlanning(false);
-    if (!r.ok) {
-      const d = describePlacesFailure(r);
-      fail({
-        title: r.error.code === 'NOT_DEPLOYED' ? '코스 만들기를 아직 쓸 수 없어요' : d.title,
-        message: d.message,
-      });
-      return;
-    }
-    if (r.plan.stops.length === 0) {
-      fail({ title: '코스를 짜지 못했어요', message: '근처에서 맞는 가게를 찾지 못했어요. 칸이나 이동수단을 바꿔 다시 시도해 주세요.' });
-      return;
-    }
-    reveal.current = true;
-    setPlanTurn((n) => n + 1);
-    setPlan({ ...r.plan, pool: swapPool(posts, new Set(placeIds), r.plan.stops, transport) });
-    AccessibilityInfo.announceForAccessibility(`코스를 짰어요. ${r.plan.stops.map((s) => s.place_name).join(', ')}`);
+  /** "차로 다니세요?" 답. 기억하고 그 이동수단으로 바로 다시 짠다 */
+  const answerCar = (yes: boolean) => {
+    haptic('selection');
+    const t: Transport = yes ? 'car' : 'walk';
+    setTransport(t);
+    setAskCar(false);
+    void hasCarStore.set(yes);
+    const at = planned?.region ?? region;
+    if (at !== null && planned?.transport !== t) void runPlan(planInputs({ region: at, slots: planned?.slots ?? slots, transport: t, taste: planned?.taste ?? '' }, true), false);
+  };
+  const replan = () => {
+    if (region === null) return;
+    haptic('selection');
+    void runPlan(planInputs({ region, slots, transport, taste }, true), true);
+  };
+  const retry = () => {
+    if (lastAttempt.current) void runPlan(lastAttempt.current, true);
   };
 
   const save = async () => {
-    if (!plan || !supabase || !region) return;
+    if (!plan || !supabase || !plannedRegion) return;
     setSaving(true);
     setSaveError(null);
-    const args = saveCourseArgs(plan, { title, region, date, partySize: party === '' ? null : Number(party) });
+    // 이름이 비면 saveCourseArgs 가 기본 이름("성수 코스")을 넣는다
+    const args = saveCourseArgs(plan, { title: '', region: plannedRegion, date, partySize: party === '' ? null : Number(party) });
     const { data, error } = await supabase.rpc(SAVE_COURSE_RPC, args);
     setSaving(false);
     if (error || typeof data !== 'string') {
@@ -290,7 +317,7 @@ function CourseForm({ userId, posts, hasCar }: { userId: string; posts: SavedPos
   };
 
   // 바꾸거나 뺀 코스. 서버를 다시 부르지 않는다
-  const edited = plan ? draftOfPlan(plan, new Set(placeIds)) : null;
+  const edited = plan ? draftOfPlan(plan, new Set(plannedIds)) : null;
   const edit = (next: CourseDraft) => {
     haptic('selection');
     setPlan((p) => (p ? planWithDraft(p, next) : p));
@@ -302,97 +329,110 @@ function CourseForm({ userId, posts, hasCar }: { userId: string; posts: SavedPos
   const parking = useParking(plan ? plan.stops : null, plan?.transport ?? 'walk');
   const total = plan ? courseTotalLabel(plan.stops.map((s) => s.leg_distance_m), plan.transport) : null;
   const notice = plan ? previewNotice(plan.stops.length, courseMapVisible(Platform.OS, plan.stops)) : null;
+  const summary = courseSummary({ slots, transport, party });
+  const showReplan = plan !== null && !planning && needsReplan(planned, { region, slots, transport, taste });
+  const uncategorized = uncategorizedNotice(plannedPlaces, plannedIds);
 
   return (
     <KeyboardFormScroll ref={scroll} style={styles.flex} contentContainerStyle={styles.padded}>
       <View style={styles.card}>
         <ChoiceChips
           title="동네"
+          oneLine
+          disabled={saving}
           choices={regions.map((r) => ({ value: r.region, label: `${r.region} ${r.places.length}`, accessibilityLabel: `동네 ${r.region}, 저장한 곳 ${r.places.length}곳` }))}
           selected={new Set(region ? [region] : [])}
-          onToggle={(v) => {
-            setRegion(v);
-            setExcluded(new Set());
-          }}
+          onToggle={pickRegion}
         />
-        {current ? (
-          <ChoiceChips
-            title={`후보 장소 (${placeIds.length}/${current.places.length}곳, 빼려면 누르세요)`}
-            multiple
-            choices={current.places.map((p) => ({ value: p.id, label: p.name, accessibilityLabel: `후보 ${p.name}${p.category ? `, ${p.category}` : ''}` }))}
-            selected={new Set(current.places.filter((p) => !excluded.has(p.id)).map((p) => p.id))}
-            onToggle={(v) => setExcluded((s) => toggleSet(s, v))}
+        <View style={styles.summaryRow}>
+          <Text style={styles.summaryText} lineBreakStrategyIOS="hangul-word" accessibilityLabel={`코스 구성 ${summary}`}>{summary}</Text>
+          <LinkRow>
+            <TextLink
+              label={open ? '접기' : '바꾸기'}
+              accessibilityLabel={open ? '코스 구성·이동수단·인원·취향 접기' : '코스 구성·이동수단·인원·취향 바꾸기'}
+              onPress={() => setOpen((o) => !o)}
+            />
+          </LinkRow>
+        </View>
+        {open ? (
+          <>
+            <ChoiceChips
+              title="코스 구성"
+              multiple
+              choices={SLOT_ORDER.map((s) => ({ value: s, label: SLOT_LABEL[s] }))}
+              selected={slots}
+              onToggle={(v) => toggleSlot(v as CourseSlot)}
+            />
+            <ChoiceChips
+              title="이동수단"
+              choices={TRANSPORTS.map((t) => ({ value: t, label: TRANSPORT_LABEL[t] }))}
+              selected={new Set([transport])}
+              onToggle={(v) => pickTransport(v as Transport)}
+            />
+            <ChoiceChips title="인원" choices={PARTY_CHOICES} selected={new Set([party])} onToggle={setParty} />
+            <KeyboardBlock style={styles.field}>
+              <Text style={styles.label}>취향 (선택)</Text>
+              <TextInput
+                value={taste}
+                onChangeText={setTaste}
+                placeholder="예: 조용한 곳 위주로, 비 오는 날이라 실내로"
+                placeholderTextColor={colors.textTertiary}
+                maxLength={TASTE_MAX}
+                style={styles.input}
+                accessibilityLabel="코스 취향"
+                accessibilityHint="적고 다시 짜기를 누르면 저장한 장소 중 취향에 맞는 곳을 먼저 골라요. 하루 10번까지 쓸 수 있어요"
+              />
+              <Text style={styles.meta} lineBreakStrategyIOS="hangul-word">적고 "다시 짜기"를 누르면 AI가 저장한 장소 중 취향에 맞는 곳을 먼저 골라요 (하루 10번).</Text>
+            </KeyboardBlock>
+          </>
+        ) : null}
+        {slots.size === 0 ? <Text style={styles.hint} lineBreakStrategyIOS="hangul-word">코스 구성에서 칸을 하나 이상 골라 주세요.</Text> : null}
+        {showReplan ? (
+          <Button
+            label="다시 짜기"
+            variant="secondary"
+            accessibilityHint="바꾼 값으로 코스를 다시 짜요. 지금 보이는 코스는 이전 값으로 짠 코스예요"
+            onPress={replan}
+            disabled={saving || slots.size === 0}
           />
         ) : null}
       </View>
 
-      <View style={styles.card}>
-        <ChoiceChips
-          title="코스 구성"
-          multiple
-          choices={SLOT_ORDER.map((s) => ({ value: s, label: SLOT_LABEL[s] }))}
-          selected={slots}
-          onToggle={(v) => setSlots((s) => toggleSet(s, v as CourseSlot))}
-        />
-        {askCar ? (
-          <View style={styles.ask} accessibilityRole="summary">
-            <Text style={styles.askTitle} accessibilityRole="header" lineBreakStrategyIOS="hangul-word">차로 다니세요?</Text>
-            <Text style={styles.meta} lineBreakStrategyIOS="hangul-word">답에 맞춰 이동수단을 골라 둘게요. 설정에서 바꿀 수 있어요.</Text>
-            <View style={[styles.askButtons, stackAsk && styles.askButtonsStacked]}>
-              <View style={stackAsk ? null : styles.flex1}>
-                <Button label="예" variant="secondary" accessibilityLabel="예, 차로 다녀요" onPress={() => answerCar(true)} />
-              </View>
-              <View style={stackAsk ? null : styles.flex1}>
-                <Button label="아니요" variant="secondary" accessibilityLabel="아니요, 차 없이 다녀요" onPress={() => answerCar(false)} />
-              </View>
-            </View>
-          </View>
-        ) : null}
-        <ChoiceChips
-          title="이동수단"
-          choices={TRANSPORTS.map((t) => ({ value: t, label: TRANSPORT_LABEL[t] }))}
-          selected={new Set([transport])}
-          onToggle={(v) => pickTransport(v as Transport)}
-        />
-        <DateChips title="날짜" date={date} onPick={setDate} />
-        <ChoiceChips title="인원" choices={PARTY_CHOICES} selected={new Set([party])} onToggle={setParty} />
-        <KeyboardBlock style={styles.field}>
-          <Text style={styles.label}>취향 (선택)</Text>
-          <TextInput
-            value={taste}
-            onChangeText={setTaste}
-            placeholder="예: 조용한 곳 위주로, 비 오는 날이라 실내로"
-            placeholderTextColor={colors.textTertiary}
-            maxLength={TASTE_MAX}
-            style={styles.input}
-            accessibilityLabel="코스 취향"
-            accessibilityHint="적으면 저장한 장소 중 취향에 맞는 곳을 먼저 골라요. 하루 10번까지 쓸 수 있어요"
-          />
-          <Text style={styles.meta}>적으면 AI가 저장한 장소 중 취향에 맞는 곳을 먼저 골라요 (하루 10번).</Text>
-        </KeyboardBlock>
-      </View>
-
-      {placeIds.length === 0 ? <Text style={styles.hint}>{current ? '후보 장소를 하나 이상 남겨 주세요.' : regions.length === 0 ? '이 날짜에 갈 수 있는 안 간 곳이 없어요.' : '동네를 골라 주세요.'}</Text> : null}
-      {slots.size === 0 ? <Text style={styles.hint}>코스 구성에서 칸을 하나 이상 골라 주세요.</Text> : null}
-      <Button
-        label={planning ? '코스 짜는 중…' : plan ? '다시 짜기' : '코스 짜기'}
-        onPress={() => void makePlan()}
-        disabled={planning || placeIds.length === 0 || slots.size === 0}
-      />
-      {planning ? <ActivityIndicator color={colors.accent} accessibilityLabel="코스 짜는 중" /> : null}
-      {planError ? (
+      {planning ? (
+        <View style={styles.loading}>
+          <ActivityIndicator color={colors.accent} accessibilityLabel="코스 짜는 중" />
+          <Text style={styles.hint}>코스 짜는 중…</Text>
+        </View>
+      ) : null}
+      {planError && !planning ? (
         <View onLayout={(e) => onResultLayout(e.nativeEvent.layout.y)}>
-          <Message tone="error" title={planError.title} body={planError.message} />
+          <Message tone="error" title={planError.title} body={planError.message}>
+            {lastAttempt.current ? <Button label="다시 시도" variant="secondary" onPress={retry} /> : null}
+          </Message>
         </View>
       ) : null}
 
       {plan ? (
         <View key={planTurn} style={styles.section} onLayout={(e) => onResultLayout(e.nativeEvent.layout.y)}>
-          <Text style={styles.sectionTitle} accessibilityRole="header">
-            {`추천 코스 · ${TRANSPORT_LABEL[plan.transport]}${total ? ` · ${total}` : ''}`}
+          <Text style={styles.sectionTitle} accessibilityRole="header" lineBreakStrategyIOS="hangul-word">
+            {`${plannedRegion ? `${plannedRegion} ` : ''}추천 코스 · ${TRANSPORT_LABEL[plan.transport]}${total ? ` · ${total}` : ''}`}
           </Text>
-          {plan.taste.summary ? <Text style={styles.summary}>{plan.taste.summary}</Text> : null}
-          {tasteNotice(plan.taste) ? <Text style={styles.hint}>{tasteNotice(plan.taste)}</Text> : null}
+          {askCar ? (
+            <View style={styles.ask} accessibilityRole="summary">
+              <Text style={styles.askTitle} accessibilityRole="header" lineBreakStrategyIOS="hangul-word">차로 다니세요?</Text>
+              <Text style={styles.meta} lineBreakStrategyIOS="hangul-word">답에 맞춰 코스를 다시 짤게요. 설정에서 바꿀 수 있어요.</Text>
+              <View style={[styles.askButtons, stackAsk && styles.askButtonsStacked]}>
+                <View style={stackAsk ? null : styles.flex1}>
+                  <Button label="예" variant="secondary" accessibilityLabel="예, 차로 다녀요" onPress={() => answerCar(true)} />
+                </View>
+                <View style={stackAsk ? null : styles.flex1}>
+                  <Button label="아니요" variant="secondary" accessibilityLabel="아니요, 차 없이 다녀요" onPress={() => answerCar(false)} />
+                </View>
+              </View>
+            </View>
+          ) : null}
+          {plan.taste.summary ? <Text style={styles.summary} lineBreakStrategyIOS="hangul-word">{plan.taste.summary}</Text> : null}
+          {tasteNotice(plan.taste) ? <Text style={styles.hint} lineBreakStrategyIOS="hangul-word">{tasteNotice(plan.taste)}</Text> : null}
           <CourseMapPreview stops={plan.stops} />
           {notice ? <Text style={styles.meta}>{notice}</Text> : null}
           <Text style={styles.meta}>영업시간은 지도에서 확인해 주세요.</Text>
@@ -403,29 +443,15 @@ function CourseForm({ userId, posts, hasCar }: { userId: string; posts: SavedPos
             </CourseStopRow>
           ))}
           {edited ? <DraftAddLinks draft={edited} disabled={saving} onChange={edit} /> : null}
-          {uncategorizedNotice(current?.places ?? [], placeIds) ? (
-            <Text style={styles.hint}>{uncategorizedNotice(current?.places ?? [], placeIds)}</Text>
-          ) : null}
+          {uncategorized ? <Text style={styles.hint} lineBreakStrategyIOS="hangul-word">{uncategorized}</Text> : null}
           {unfilled.length > 0 ? (
-            <Text style={styles.hint}>
+            <Text style={styles.hint} lineBreakStrategyIOS="hangul-word">
               {`${unfilled.map((s) => SLOT_LABEL[s]).join('·')} 칸은 넣을 곳이 없어 비워 뒀어요.`}
             </Text>
           ) : null}
 
-          <KeyboardBlock style={styles.card}>
-            <Text style={styles.label}>코스 이름</Text>
-            <TextInput
-              value={title}
-              onChangeText={setTitle}
-              placeholder={defaultCourseTitle(region ?? '')}
-              placeholderTextColor={colors.textTertiary}
-              maxLength={COURSE_TITLE_MAX}
-              style={styles.input}
-              accessibilityLabel="코스 이름"
-            />
-            {saveError ? <Message tone="error" title={saveError.title} body={saveError.message} /> : null}
-            <Button label={saving ? '저장 중…' : '이 코스 저장'} onPress={() => void save()} disabled={saving} />
-          </KeyboardBlock>
+          {saveError ? <Message tone="error" title={saveError.title} body={saveError.message} /> : null}
+          <Button label={saving ? '저장 중…' : '이 코스 저장'} onPress={() => void save()} disabled={saving || planning} />
         </View>
       ) : null}
     </KeyboardFormScroll>
@@ -450,6 +476,9 @@ const makeStyles = (c: Colors) =>
     askTitle: { fontSize: fontSize.body, lineHeight: lineHeight.body, fontWeight: fontWeight.semibold, color: c.textPrimary },
     askButtons: { flexDirection: 'row', gap: spacing.sm },
     askButtonsStacked: { flexDirection: 'column' },
+    summaryRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: spacing.sm, rowGap: spacing.xs },
+    summaryText: { flexShrink: 1, fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textSecondary },
+    loading: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
     sectionTitle: { fontSize: fontSize.bodyLarge, fontWeight: fontWeight.bold, color: c.textPrimary },
     hint: { fontSize: fontSize.body, lineHeight: lineHeight.body, color: c.textSecondary },
     label: { fontSize: fontSize.caption, fontWeight: fontWeight.semibold, color: c.textSecondary },

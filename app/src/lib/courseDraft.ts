@@ -44,6 +44,15 @@ export function planWithDraft(plan: EditablePlan, d: CourseDraft): EditablePlan 
   return { ...plan, stops: d.stops, missing: d.missing, pool: d.pool, totalDistanceM: d.stops.reduce((n, s) => n + (s.leg_distance_m ?? 0), 0) };
 }
 
+/** 코스를 짤 때 보낸 값. 펼친 칸의 값과 다르면 "다시 짜기"를 보인다 (courseQuick.ts) */
+export interface PlannedInputs {
+  region: string;
+  slots: CourseSlot[];
+  transport: Transport;
+  /** 보낸 취향. 보내지 않았으면 빈 문자열 */
+  taste: string;
+}
+
 /** 코스 만들기에서 고르던 값과 짠 코스. 뒤로 밀어 화면을 떠나도 잃지 않게 앱이 켜져 있는 동안만 기억한다 */
 export interface NewCourseDraft {
   region: string | null;
@@ -55,6 +64,8 @@ export interface NewCourseDraft {
   taste: string;
   plan: EditablePlan | null;
   title: string;
+  /** plan 을 짠 값. 없으면 region·slots·taste 와 plan.transport 로 본다 */
+  planned?: PlannedInputs | null;
 }
 
 export const newCourseDraft = createMemoryDraft<NewCourseDraft>(30 * 60_000);
